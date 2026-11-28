@@ -15,25 +15,32 @@ import { data, Link } from "react-router";
 
 import type { BackupsStatus, HostOpenRun } from "../../../src/web/api.ts";
 import type { Route } from "./+types/machine";
+import { ActionButton } from "../components/atoms/action-button.tsx";
+import { BlockHead } from "../components/atoms/block-head.tsx";
+import { DefLine } from "../components/atoms/def-line.tsx";
+import { EntityLink, type EntityKind } from "../components/atoms/entity-link.tsx";
+import { RelTime } from "../components/atoms/rel-time.tsx";
+import { StateMark } from "../components/atoms/state-mark.tsx";
 import { Crumbs } from "../components/crumbs.tsx";
 import { BoxWord, LedgerFacts, LiveFacts, Unknown } from "../components/machines.tsx";
-import { ListHead, OrderNote } from "../components/list-table.tsx";
-import { CopiesLine, Definitions, LookList, OnScheduleTable, ProjectsTable, RunsHereTable, TableGloss, TermsHelp, TimeNote } from "../components/machine-lists.tsx";
+import { OrderNote } from "../components/list-table.tsx";
+import { CopiesLine, LookList, OnScheduleTable, ProjectsTable, RunsHereTable, TableGloss, TermsHelp, TimeNote } from "../components/machine-lists.tsx";
 import { RunTable } from "../components/runs.tsx";
 import { Sentence } from "../components/sentence.tsx";
 import { Machine, StatusStrip, SyncRemote } from "../components/system.tsx";
-import { Empty, Fold, Section, Status, Time } from "../components/ui.tsx";
+import { Empty, Fold, Section } from "../components/ui.tsx";
 import { groupByWorkspace, LEGEND, type Group } from "../lib/fleet.ts";
 import { uptimeText } from "../lib/format.ts";
-import { copyRows, onSchedule, onScheduleTitle, runsHereRows } from "../lib/lists.ts";
+import { copyRows, onSchedule, onScheduleCount, runsHereRows } from "../lib/lists.ts";
 import { lookItems } from "../lib/look.ts";
 import { machineAttention, machineFacts, machineRituals, machineSentence, type MachineFacts } from "../lib/machines.ts";
 import { needCounts } from "../lib/home.ts";
 import { href, itemTarget, machineCrumbs } from "../lib/paths.ts";
 import { machineWord, peersOf } from "../lib/peers.ts";
+import { badgeMark, machineState } from "../lib/state-marks.ts";
 import { backupWord } from "../lib/state-words.ts";
 import { statusOf, workspacesOf } from "../lib/status.ts";
-import { LABELS, MACHINE_PAGE_TERMS, STATE_WORDS, TERMS } from "../lib/terms.ts";
+import { LABELS, MACHINE_PAGE_TERMS, TERMS } from "../lib/terms.ts";
 import { activityRun, itemSlug, openAsks } from "../lib/view.ts";
 
 export { RouteError as ErrorBoundary } from "../components/route-error.tsx";
@@ -95,25 +102,28 @@ function ShowAll({ group, to }: { group: Group<unknown>; to: string }): React.Re
   );
 }
 
+/** The noun of an open run's item: "ritual/slug" is a ritual, else a vigil. */
+function itemKind(item: string): EntityKind {
+  return item.startsWith("ritual/") ? "ritual" : "vigil";
+}
+
 function RunGroups({ groups }: { groups: readonly Group<TitledRun>[] }): React.ReactNode {
   if (groups.length === 0) return <Empty>No run is open here.</Empty>;
   return groups.map((group) => (
     <div key={group.workspace} className="fl-group">
       <h3 className="fl-group-name">
-        <Link to={href({ to: "overview", ws: group.workspace })}>{group.workspace}</Link>
+        <EntityLink kind="workspace" name={group.workspace} to={href({ to: "overview", ws: group.workspace })} />
       </h3>
       <ul className="sy-list panel">
         {group.rows.map((run) => (
           <li key={run.run} className="sy-item">
             <p className="sy-item-head">
-              <Link to={href(itemTarget(run.project, run.item))} className="sy-name">
-                {run.title}
-              </Link>
-              <Status tone={run.phase === "held" ? "wait" : "run"} label={run.phase === "held" ? STATE_WORDS.waits : "Running"} />
+              <EntityLink kind={itemKind(run.item)} name={run.title} to={href(itemTarget(run.project, run.item))} className="sy-name" />
+              <StateMark state={run.phase === "held" ? "waits" : "running"} />
               <span className="text-muted">
-                started <Time iso={run.startedAt} />
+                started <RelTime iso={run.startedAt} />
               </span>
-              <Link to={href({ to: "run", ws: run.project, run: run.run })}>Open the run</Link>
+              <ActionButton to={href({ to: "run", ws: run.project, run: run.run })}>Open the run</ActionButton>
             </p>
           </li>
         ))}
@@ -149,7 +159,7 @@ function FactsRow({ facts }: { facts: MachineFacts }): React.ReactNode {
       <div>
         <dt>{LABELS.lastActivity}</dt>
         <dd>
-          <Time iso={facts.lastSeen} />
+          <RelTime iso={facts.lastSeen} />
         </dd>
       </div>
       <div>
@@ -159,7 +169,7 @@ function FactsRow({ facts }: { facts: MachineFacts }): React.ReactNode {
             <span className="text-muted">no backup line</span>
           ) : (
             <>
-              <Status tone={backup.tone} label={backup.label} /> <Time iso={facts.backup.lastOkAt} />
+              <StateMark {...badgeMark(backup)} /> <RelTime iso={facts.backup.lastOkAt} />
             </>
           )}
         </dd>
@@ -208,43 +218,45 @@ export default function MachinePage({ loaderData }: Route.ComponentProps): React
       <header className="page-head page-head-tight">
         <Crumbs trail={machineCrumbs(name)} />
         <h1 className="page-title mp-title">
-          <span className="mp-name">{name}</span>
-          <Status tone={word.tone} label={word.label} />
+          <span className="mp-name">
+            <EntityLink kind="machine" name={name} />
+          </span>
+          <StateMark state={machineState(facts.state)} label={word.label} tone={word.tone} />
           {facts.self ? <span className="mt-this">this machine</span> : null}
         </h1>
         <Sentence className="mp-sentence" parts={machineSentence(facts)} />
-        <Definitions terms={["ritual", "workspace"]} className="def-line" />
+        <DefLine terms={["ritual", "workspace"]} />
       </header>
-      <Section title={LABELS.needsLook} id="look">
+      <Section title={LABELS.needsLook} id="look" icon="failed">
         <LookList items={look} />
       </Section>
       <FactsRow facts={facts} />
-      <Section title="Workspaces on this machine" id="workspaces">
+      <Section title="Workspaces on this machine" id="workspaces" icon="workspace">
         <div className="stack">
           <p className="fl-legend">{LEGEND}</p>
-          <ListHead title={LABELS.runsHere} count={runsHere.length} order="worst first" />
+          <BlockHead icon="workspace" label={LABELS.runsHere} count={runsHere.length} order="worst first" />
           <TableGloss rows={runsHere} />
           {runsHere.length === 0 ? <Empty>This machine runs no workspace.</Empty> : <RunsHereTable rows={runsHere} openRuns caption={`Workspaces ${name} runs, worst first`} />}
           <div id="copies" className="mp-copies">
-            <ListHead title="Copies" count={copies.length} order="by name; they run on other machines" />
+            <BlockHead icon="workspace" label="Copies" count={copies.length} order="by name; they run on other machines" />
             <CopiesLine copies={copies} />
           </div>
         </div>
       </Section>
-      <Section title={`${LABELS.ritualsHere} (${String(facts.rituals)})`} id="rituals">
+      <Section title={`${LABELS.ritualsHere} (${String(facts.rituals)})`} id="rituals" icon="ritual">
         {facts.rituals === 0 ? (
           <Empty>{`darius starts no ${TERMS.ritual.word} here.`}</Empty>
         ) : (
           <div className="stack">
-            <ListHead title={onScheduleTitle(quiet.length, facts.rituals)} order={LABELS.onScheduleOrder} />
+            <BlockHead icon="schedule" label={LABELS.onSchedule} count={onScheduleCount(quiet.length, facts.rituals)} order={LABELS.onScheduleOrder} />
             {quiet.length === 0 ? <Empty>{`None: every ${TERMS.ritual.word} here is under ${LABELS.needsLook}.`}</Empty> : <OnScheduleTable rituals={quiet} caption={`Rituals on schedule on ${name}, next due first`} />}
           </div>
         )}
       </Section>
-      <Section title={runningFrom === "live" ? "Running now" : "Running now, from the ledgers"} id="running">
+      <Section title={runningFrom === "live" ? "Running now" : "Running now, from the ledgers"} id="running" icon="run">
         <RunGroups groups={running} />
       </Section>
-      <Section title="Recent runs here" id="recent" aside={<OrderNote>newest first</OrderNote>}>
+      <Section title="Recent runs here" id="recent" icon="run" aside={<OrderNote>newest first</OrderNote>}>
         <RunTable runs={recent} showProject className="lt-capped" caption={`Recent runs on ${name}, newest first`} empty="No run ran here yet." answerWord />
       </Section>
       {store === null ? null : <StoreAndDisks store={store} />}
@@ -260,7 +272,7 @@ export default function MachinePage({ loaderData }: Route.ComponentProps): React
                 <li key={`${step.version}/${step.at}`} className="sy-item">
                   <p className="sy-item-head">
                     <span className="sy-name">{step.version}</span>
-                    <Time iso={step.at} />
+                    <RelTime iso={step.at} />
                   </p>
                 </li>
               ))}

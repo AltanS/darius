@@ -17,11 +17,13 @@ import { Link } from "react-router";
 
 import type { RootData } from "../root.tsx";
 import { FinderButton, type FinderState } from "./finder.tsx";
+import { StateMark } from "./atoms/state-mark.tsx";
 import { KindIcon } from "./kind.tsx";
 import { Gem, NavIcon, type NavIconName } from "./nav-icons.tsx";
 import { WorkspaceGlyph } from "./workspace-icon.tsx";
 import { healthWord } from "../lib/fleet.ts";
 import { clockTime } from "../lib/format.ts";
+import { healthState } from "../lib/state-marks.ts";
 import { machinesRowText, stateSplit } from "../lib/machines.ts";
 import { href, type Branch, type LitRow, type Section } from "../lib/paths.ts";
 import { NO_TABS, type TabCounts, type WorkspaceEntry } from "../lib/scope.ts";
@@ -165,7 +167,7 @@ function WorkspaceRow({ entry, open }: { entry: WorkspaceEntry; open: boolean })
   const word = healthWord(entry.health);
   return (
     <Link to={href({ to: "overview", ws: entry.name })} className={`places-row places-ws${open ? " open" : ""}`} title={`${entry.name}: ${word.label}`}>
-      <span className={`places-dot tone-${word.tone}`} aria-hidden="true" />
+      <StateMark state={healthState(entry.health)} label={word.label} tone={word.tone} size="dot" icon said className="places-dot" />
       <WorkspaceGlyph icon={entry.icon} className="places-ico" fallback={<NavIcon name="workspace" size={18} className="places-ico" />} />
       <span className="places-name">{entry.name}</span>
       <span className="sr-only">{`, ${word.label}`}</span>

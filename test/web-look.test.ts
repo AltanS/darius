@@ -29,11 +29,12 @@ function ritual(slug: string, state: FleetDjinn["state"], change: Partial<FleetD
 const UNREACHABLE: Attention = { key: "unreachable", lead: "Did not answer", text: "Its darius serve did not answer (timeout).", command: "darius setup --systemd" };
 const SANDBOX: Attention = { key: "sandbox", lead: "Sandbox check failed", text: "Its last sandbox check failed.", command: "darius box check" };
 
-/** One item as plain text: the lead, the sentence, the command, the next step. */
+/** One item as plain text: the lead, the subject (the ritual and its workspace), the sentence, the command, the next step. */
 function say(item: LookItem): string {
   const command = item.command === null ? "" : ` Run ${item.command}.`;
   const action = item.action === null ? "" : ` ${item.action.text}`;
-  return `${item.lead}: ${sentenceText(item.parts, AGO)}${command}${action}`;
+  const subject = item.subject === null ? "" : `${item.subject.title}, ${item.subject.workspace}. `;
+  return `${item.lead}: ${subject}${sentenceText(item.parts, AGO)}${command}${action}`;
 }
 
 function items(): LookItem[] {
@@ -72,8 +73,29 @@ test("Needs a look: every button goes where the step is done; the sentences carr
   assert.deepEqual(late?.action?.to, { to: "ritual", ws: "example", slug: "integrity" });
   assert.deepEqual(machine?.action?.to, { to: "machine", host: "host-b", hash: "look" });
   assert.deepEqual(items().flatMap((item) => item.parts.filter((part: Part) => part.kind === "link")), [], "only the button is a link");
+  assert.deepEqual(waits?.subject, { title: "SEO steward", ritual: { to: "ritual", ws: "example", slug: "seo" }, workspace: "example", workspaceTarget: { to: "overview", ws: "example" } }, "the subject is the ritual and its workspace, drawn as entity links");
+  assert.deepEqual(items().map((item) => item.state), ["waits", "failed", "late", "failed"], "each item wears the state mark of its lead");
+  assert.equal(machine?.subject, null, "a problem of the machine has no subject");
   assert.deepEqual(look.glossedTerms(items()), ["sandboxCheck"]);
   assert.equal(new Set(items().map((item) => item.id)).size, 4, "every anchor is unique");
+});
+
+test("Needs a look: ritual items of one state share a card, a state with one ritual stays a card of one, a problem of the machine keeps its own card", () => {
+  const many = look.lookItems({
+    machine: "host-b",
+    rituals: [
+      { workspace: "a", ritual: ritual("one", "idle", { lastOutcome: "failed", lastAt: "T1", lastRun: "R1" }), ask: null },
+      { workspace: "b", ritual: ritual("two", "idle", { lastOutcome: "failed", lastAt: "T2", lastRun: "R2" }), ask: null },
+      { workspace: "c", ritual: ritual("three", "late", { nextDueAt: "T-due" }), ask: null },
+      { workspace: "d", ritual: ritual("four", "idle", { lastOutcome: "failed", lastAt: "T4", lastRun: "R4" }), ask: null },
+    ],
+    attention: [SANDBOX, UNREACHABLE],
+    page: "machines",
+  });
+  const cards = look.lookCards(many);
+  assert.deepEqual(cards.map((card: ReturnType<typeof look.lookCards>[number]) => [card.state, card.lead, card.items.length]), [["failed", "Failed", 3], ["late", "Late", 1], ["failed", "Sandbox check failed", 1], ["offline", "Did not answer", 1]]);
+  assert.deepEqual(cards.flatMap((card: ReturnType<typeof look.lookCards>[number]) => card.items.map((item: LookItem) => item.id)).toSorted(), many.map((item: LookItem) => item.id).toSorted(), "every item is in exactly one card");
+  assert.deepEqual(look.lookCards([]), []);
 });
 
 test("Needs a look: the other wordings, and a machine page links no machine item to itself", () => {
@@ -134,13 +156,22 @@ test("the headline: each machine problem is named in a short sentence, a link to
   assert.equal(headline(down, ["unreachable"], 0), "The machine is not online. host-c did not answer. darius starts no ritual.");
 });
 
-test("the Why of a workspace that needs you: the count and exactly its parts, each a link; the parts sum to the count", () => {
-  const why = look.needParts([{ kind: "answer", count: 2 }, { kind: "vigil", count: 2 }, { kind: "candle", count: 1 }], "w");
-  assert.equal(sentenceText(why.parts, AGO), "5 items need you: 2 runs to answer, 2 flagged vigils, 1 lit candle");
-  assert.deepEqual(why.parts[3], { kind: "link", text: "2 flagged vigils", to: { to: "section", ws: "w", section: "vigils" } });
-  assert.deepEqual(why.glossed, ["vigil", "candle"]);
-  assert.equal(sentenceText(look.needParts([{ kind: "failed", count: 1 }], "w").parts, AGO), "1 item needs you: 1 failed ritual");
-  assert.deepEqual(look.needParts([], "w").parts, []);
+test("the Why of a workspace that needs you: the parts of the count, each a noun in a state with a link; the parts sum to the count", () => {
+  const strip = look.needItems([{ kind: "answer", count: 2 }, { kind: "vigil", count: 2 }, { kind: "candle", count: 1 }], "w");
+  assert.deepEqual(strip.map((item: ReturnType<typeof look.needItems>[number]) => item.text), ["2 runs to answer", "2 flagged vigils", "1 lit candle"]);
+  assert.equal(look.countTotal(strip), 5, "the parts sum to the badge of Places");
+  assert.equal(look.countLead(strip), "5 items need you");
+  assert.deepEqual(strip[1], { kind: "vigil", count: 2, term: "vigil", icon: null, state: "flagged", after: false, text: "2 flagged vigils", to: { to: "section", ws: "w", section: "vigils" } });
+  assert.deepEqual(look.needGlossed(strip), ["vigil", "candle"]);
+  assert.deepEqual(strip.map((item: ReturnType<typeof look.needItems>[number]) => item.icon), ["waits", null, null], "a run to answer wears the bubble; a vigil and a candle wear their nouns' icons");
+  const one = look.needItems([{ kind: "failed", count: 1 }], "w");
+  assert.deepEqual(one.map((item: ReturnType<typeof look.needItems>[number]) => item.text), ["1 failed ritual"]);
+  assert.equal(look.countLead(one), "1 item needs you");
+  const all = look.needItems([{ kind: "answer", count: 1 }, { kind: "failed", count: 3 }, { kind: "stuck", count: 2 }, { kind: "vigil", count: 1 }, { kind: "candle", count: 2 }, { kind: "unreadable", count: 1 }], "w");
+  assert.deepEqual(all.map((item: ReturnType<typeof look.needItems>[number]) => item.text), ["1 run to answer", "3 failed rituals", "2 stuck runs", "1 flagged vigil", "2 lit candles", "1 unreadable store"]);
+  assert.equal(look.countTotal(all), 10, "every kind counts into the sum");
+  assert.equal(all.at(-1)?.to, null, "an unreadable store has no list to link to");
+  assert.deepEqual(look.needItems([], "w"), []);
 });
 
 test("the reasons of a workspace: at most the three worst, in the order of the health rules; the caller shows and n more", () => {
@@ -150,8 +181,12 @@ test("the reasons of a workspace: at most the three worst, in the order of the h
   assert.equal(shown.more, 3);
   assert.equal(look.reasonParts(reasons.slice(0, 3), "w").more, 0);
   assert.equal(sentenceText(look.reasonParts(reasons.slice(0, 3), "w").parts, AGO), "1 high candle lit, 3 vigils flagged and 2 rituals failed twice");
-  const links = shown.parts.flatMap((part: Part) => (part.kind === "link" ? [part] : []));
-  assert.deepEqual(links[1], { kind: "link", text: "3 vigils flagged", to: { to: "section", ws: "w", section: "vigils" }, title: "vigil: a one-time check that waits for a date or an event" });
+  const links = shown.parts.flatMap((part: Part) => (part.kind === "link" || part.kind === "term" ? [part] : []));
+  assert.deepEqual(links[1], { kind: "term", term: "vigil", text: "3 vigils flagged", to: { to: "section", ws: "w", section: "vigils" }, title: "vigil: a one-time check that waits for a date or an event" }, "a reason that names a noun carries its icon, and still links to its list");
+  assert.deepEqual(links[2], { kind: "term", term: "ritual", text: "2 rituals failed twice", to: { to: "section", ws: "w", section: "rituals" } }, "a ritual reason is explained nowhere, so it has no title");
+  assert.equal(look.reasonNoun("2 vigils flagged"), "vigil");
+  assert.equal(look.reasonNoun("1 run held"), "run");
+  assert.equal(look.reasonNoun("unreadable"), null);
   assert.deepEqual(look.reasonParts(["2 open findings", "1 candle lit", "1 vigil due"], "w").glossed, ["finding", "candle", "vigil"], "the words the shown reasons use");
 });
 

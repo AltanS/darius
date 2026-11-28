@@ -7,16 +7,20 @@
  * name, then the other cells as small labelled values.
  *
  *     State      Name (muted phrase)               Where     When       extras
- *     ■ late     Nightly report  demo-shop          -         2 h ago
+ *     (clock) late   (ritual) Nightly report  demo-shop   -   2 h ago
  */
 
 import { Link } from "react-router";
 
+import type { WorkspaceIcon } from "../../../src/web/api.ts";
 import { useClock } from "../lib/clock.tsx";
-import { relativeTime } from "../lib/format.ts";
 import { fullMoment } from "../lib/lists.ts";
+import { badgeMark, type StateKey } from "../lib/state-marks.ts";
 import type { Rail } from "../lib/state-words.ts";
 import type { Badge } from "../lib/tone.ts";
+import { EntityLink, type EntityKind } from "./atoms/entity-link.tsx";
+import { RelTime } from "./atoms/rel-time.tsx";
+import { StateMark } from "./atoms/state-mark.tsx";
 
 /** A column of a list table: its header word and the kind of cell under it. */
 export interface Column {
@@ -67,18 +71,16 @@ export function ListRow({ children, rail = null, className }: ListRowProps): Rea
 
 interface StateCellProps {
   state: Badge;
-  /** A hollow dot: a state with no verdict yet (no run, not asked). */
-  hollow?: boolean;
+  /** The state's own mark, when the page knows it: a workspace health, a machine state. Else the mark of the badge's tone. */
+  mark?: StateKey;
 }
 
-/** The state: the square dot and one word, in its tone. A fixed width, so the names start at one x. */
-export function StateCell({ state, hollow = false }: StateCellProps): React.ReactNode {
+/** The state: the icon of its mark and one word, in its tone. A fixed width, so the names start at one x. */
+export function StateCell({ state, mark }: StateCellProps): React.ReactNode {
+  const own = badgeMark(state);
   return (
     <td className="lt-c lt-state">
-      <span className={`lt-word tone-${state.tone}`}>
-        <span className={hollow ? "fl-dot is-hollow" : "fl-dot"} aria-hidden="true" />
-        {state.label}
-      </span>
+      <StateMark state={mark ?? own.state} label={own.label} tone={own.tone} className="lt-word" />
     </td>
   );
 }
@@ -88,8 +90,10 @@ interface NameCellProps {
   title: string;
   /** Where the row goes; without it the title is plain text. */
   to?: string;
-  /** Something before the title: a workspace icon. */
-  lead?: React.ReactNode;
+  /** What the name is: the title then carries the icon of its noun, as an entity link (a ritual, a workspace). */
+  entity?: EntityKind;
+  /** The icon of the workspace, when the entity is a workspace that has one. */
+  workspaceIcon?: WorkspaceIcon | null;
   /** At most one muted phrase: beside the title, or under it with `below`. */
   phrase?: React.ReactNode;
   below?: boolean;
@@ -102,17 +106,17 @@ interface NameCellProps {
 }
 
 /** The name: the title as the row's link, and at most one muted phrase. */
-export function NameCell({ title, to, lead, phrase, below = false, marks, sub, wrap = false }: NameCellProps): React.ReactNode {
-  const name = to === undefined ? <span className="lt-title" title={title}>{title}</span> : (
-    <Link to={to} className="lt-title lt-link" title={title}>
+export function NameCell({ title, to, entity, workspaceIcon, phrase, below = false, marks, sub, wrap = false }: NameCellProps): React.ReactNode {
+  const className = to === undefined ? "lt-title" : "lt-title lt-link";
+  const plain = to === undefined ? <span className={className} title={title}>{title}</span> : (
+    <Link to={to} className={className} title={title}>
       {title}
     </Link>
   );
   return (
     <td className={`lt-c lt-name${below ? " lt-below" : ""}${wrap ? " lt-wrap" : ""}`}>
       <div className="lt-namebox">
-        {lead}
-        {name}
+        {entity === undefined ? plain : <EntityLink kind={entity} name={title} to={to} workspaceIcon={workspaceIcon} className={className} title={title} bare />}
         {marks === undefined || marks === null ? null : <span className="lt-marks">{marks}</span>}
         {phrase === undefined || phrase === null ? null : <span className="lt-phrase">{phrase}</span>}
       </div>
@@ -157,32 +161,11 @@ export function Count({ n }: { n: number }): React.ReactNode {
   return n === 0 ? <Dash /> : <span className="lt-n">{n}</span>;
 }
 
-/** A relative time ("6 h ago", "in 3 h") with the absolute local time in its title. */
+/** A relative time ("6 h ago", "in 3 h") with the absolute local time in its title: the one `RelTime`. */
 export function When({ iso }: { iso: string | null }): React.ReactNode {
-  const { now, offset } = useClock();
+  const { offset } = useClock();
   if (iso === null) return <Dash />;
-  return (
-    <time dateTime={iso} title={fullMoment(iso, offset)}>
-      {relativeTime(iso, now)}
-    </time>
-  );
-}
-
-interface ListHeadProps {
-  title: string;
-  /** "newest first". */
-  order: string;
-  count?: number;
-}
-
-/** The heading line of a list inside a block: its name, its count, and its order, small and muted. */
-export function ListHead({ title, order, count }: ListHeadProps): React.ReactNode {
-  return (
-    <h3 className="lt-head">
-      <span className="lt-head-title">{count === undefined ? title : `${title} (${String(count)})`}</span>
-      <span className="lt-order">{order}</span>
-    </h3>
-  );
+  return <RelTime iso={iso} title={fullMoment(iso, offset)} />;
 }
 
 /** The order of a list in a section heading line: small and muted. */

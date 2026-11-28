@@ -2,7 +2,9 @@
 
 import { useClock } from "../lib/clock.tsx";
 import { relativeAge, relativeDate, relativeTime } from "../lib/format.ts";
+import type { GlyphName } from "../lib/glyphs.ts";
 import type { Tone } from "../lib/tone.ts";
+import { Icon } from "./icon.tsx";
 
 interface StatusProps {
   tone: Tone;
@@ -27,14 +29,16 @@ interface TimeProps {
   iso: string | null;
   /** Show the age ("25 min") with no "ago", for a sentence that adds its own word. */
   age?: boolean;
+  /** The words on hover; the ISO time by default. The lists show the local moment. */
+  title?: string;
 }
 
 /** A relative time with the absolute ISO time on hover. */
-export function Time({ iso, age = false }: TimeProps): React.ReactNode {
+export function Time({ iso, age = false, title }: TimeProps): React.ReactNode {
   const { now } = useClock();
   if (iso === null) return <span className="text-muted">never</span>;
   return (
-    <time dateTime={iso} title={iso}>
+    <time dateTime={iso} title={title ?? iso}>
       {age ? relativeAge(iso, now) : relativeTime(iso, now)}
     </time>
   );
@@ -54,6 +58,7 @@ export function DateLabel({ iso }: TimeProps): React.ReactNode {
 interface SectionProps {
   title: string;
   id?: string;
+  icon?: GlyphName;
   aside?: React.ReactNode;
   children: React.ReactNode;
 }
@@ -61,14 +66,19 @@ interface SectionProps {
 interface SectHeadProps {
   title: string;
   aside?: React.ReactNode;
+  /** The icon of what the section is about, before the label (0.144.0). */
+  icon?: GlyphName;
 }
 
 /** A section label between two rules that end in the small square tick of a D2 panel. */
-export function SectHead({ title, aside }: SectHeadProps): React.ReactNode {
+export function SectHead({ title, aside, icon }: SectHeadProps): React.ReactNode {
   return (
     <header className="sect">
       <span className="sect-rule sect-rule-start" aria-hidden="true" />
-      <h2 className="label">{title}</h2>
+      <h2 className="label">
+        {icon === undefined ? null : <Icon name={icon} size={14} className="label-ico" />}
+        {title}
+      </h2>
       <span className="sect-rule" aria-hidden="true" />
       {aside === undefined ? null : <div className="sect-aside">{aside}</div>}
     </header>
@@ -76,10 +86,10 @@ export function SectHead({ title, aside }: SectHeadProps): React.ReactNode {
 }
 
 /** A titled part of a page: the section label, then its content. */
-export function Section({ title, id, aside, children }: SectionProps): React.ReactNode {
+export function Section({ title, id, aside, icon, children }: SectionProps): React.ReactNode {
   return (
     <section id={id} className="section">
-      <SectHead title={title} aside={aside} />
+      <SectHead title={title} aside={aside} icon={icon} />
       {children}
     </section>
   );

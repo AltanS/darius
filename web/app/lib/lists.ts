@@ -10,7 +10,8 @@ import type { FleetDjinn, FleetLast, FleetWorkspace, HostOpenRun, RunRow } from 
 import { clockTime, dayGap, dayName, hostDate, nextDay, roughDuration } from "./format.ts";
 import { HEALTHS, healthWord } from "./fleet.ts";
 import type { NeedPart } from "./home.ts";
-import { LABELS, STATE_WORDS } from "./terms.ts";
+import { healthState, type StateKey } from "./state-marks.ts";
+import { STATE_WORDS } from "./terms.ts";
 import { outcomeTone, type Badge } from "./tone.ts";
 
 // --- the rituals of a machine --------------------------------------------------------------------
@@ -79,9 +80,9 @@ export function withProblems(rituals: readonly PlacedRitual[]): Array<PlacedRitu
     .toSorted((left, right) => order.indexOf(left.problem) - order.indexOf(right.problem) || byText(nextKey(left), nextKey(right)) || byKey(left, right));
 }
 
-/** "On schedule (9 of 11)": the rituals on schedule of all that darius starts here; the others are the ones above. "On schedule (11)" when all are. */
-export function onScheduleTitle(quiet: number, rituals: number): string {
-  return quiet === rituals ? `${LABELS.onSchedule} (${String(rituals)})` : `${LABELS.onSchedule} (${String(quiet)} of ${String(rituals)})`;
+/** The number of the On schedule heading: the rituals on schedule of all that darius starts here, "9 of 11"; the others are the ones above. "11" when all are on schedule. */
+export function onScheduleCount(quiet: number, rituals: number): string {
+  return quiet === rituals ? String(rituals) : `${String(quiet)} of ${String(rituals)}`;
 }
 
 /** The "Next" cell of a ritual: when it is due next, or how late it is, with the full local moment for a title. */
@@ -199,6 +200,8 @@ export interface RunsHereRow {
   name: string;
   icon: FleetWorkspace["icon"];
   health: Badge;
+  /** The state mark of that health (0.144.0): its icon and tone. */
+  state: StateKey;
   /** Its reasons, worst first: "2 vigils flagged"; empty for OK. */
   reasons: string[];
   /** The things that need you there: the one count of its badge in Places (`needCounts`), the sum of `needParts`. */
@@ -234,6 +237,7 @@ export function runsHereRows(name: string, workspaces: readonly FleetWorkspace[]
         name: workspace.name,
         icon: workspace.icon,
         health: healthWord(workspace.health),
+        state: healthState(workspace.health),
         reasons: workspace.health === "ok" ? [] : workspace.reasons,
         needs: (needs[workspace.name] ?? []).reduce((sum, part) => sum + part.count, 0),
         needParts: [...(needs[workspace.name] ?? [])],
@@ -249,13 +253,14 @@ export function runsHereRows(name: string, workspaces: readonly FleetWorkspace[]
 export interface CopyRow {
   name: string;
   health: Badge;
+  state: StateKey;
 }
 
 /** The copies a machine keeps, by name. */
 export function copyRows(name: string, workspaces: readonly FleetWorkspace[]): CopyRow[] {
   return workspaces
     .filter((workspace) => workspace.places.some((place) => place.host === name && place.kind === "copy"))
-    .map((workspace) => ({ name: workspace.name, health: healthWord(workspace.health) }))
+    .map((workspace) => ({ name: workspace.name, health: healthWord(workspace.health), state: healthState(workspace.health) }))
     .toSorted((left, right) => left.name.localeCompare(right.name));
 }
 

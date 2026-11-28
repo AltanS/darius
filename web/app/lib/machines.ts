@@ -11,7 +11,7 @@ import type { FleetHost, FleetLast, FleetWorkspace, HostBackup, HostBoxCheck, Ho
 import { onSchedule, runsHereRows, type OpenAsk, type PlacedRitual, type RunsHereRow } from "./lists.ts";
 import type { NeedPart } from "./home.ts";
 import { lookItems, type LookItem } from "./look.ts";
-import { age, counted, plain, time, type Part } from "./sentence.ts";
+import { age, counted, plain, termPart, time, type Part } from "./sentence.ts";
 import { TERMS, termCount } from "./terms.ts";
 
 /** At most this many workspace names in a machine sentence, then "and n more". */
@@ -101,15 +101,17 @@ function stateParts(facts: MachineFacts): Part[] {
   return [plain(`darius did not ask ${facts.name}.`), ...seen];
 }
 
-/** "host-a runs 2 workspaces and starts 11 rituals for them." The copies are in the line under the workspace table. */
+/** "host-a runs 2 workspaces and starts 11 rituals for them." The copies are in the line under the workspace table. The nouns carry their icons. */
 function workParts(facts: MachineFacts): Part[] {
   const runs = facts.runs.length;
   const rituals = facts.rituals;
   const them = runs === 1 ? "it" : "them";
+  const workspaces = termPart("workspace", termCount("workspace", runs));
+  const starts = termPart("ritual", termCount("ritual", rituals));
   if (runs === 0 && rituals === 0) return [plain(`${facts.name} runs no ${TERMS.workspace.word}.`)];
-  if (runs === 0) return [plain(`${facts.name} runs no ${TERMS.workspace.word}; it starts ${termCount("ritual", rituals)}.`)];
-  if (rituals === 0) return [plain(`${facts.name} runs ${termCount("workspace", runs)}; darius starts no ${TERMS.ritual.word} for ${them}.`)];
-  return [plain(`${facts.name} runs ${termCount("workspace", runs)} and starts ${termCount("ritual", rituals)} for ${them}.`)];
+  if (runs === 0) return [plain(`${facts.name} runs no ${TERMS.workspace.word}; it starts `), starts, plain(".")];
+  if (rituals === 0) return [plain(`${facts.name} runs `), workspaces, plain(`; darius starts no ${TERMS.ritual.word} for ${them}.`)];
+  return [plain(`${facts.name} runs `), workspaces, plain(" and starts "), starts, plain(` for ${them}.`)];
 }
 
 /** "Nothing is running now; the last run started 8 h ago." Open runs only when the machine answered. */
@@ -119,9 +121,13 @@ function nowParts(facts: MachineFacts): Part[] {
   if (open === null) return last === null ? [] : [plain(" The last run started "), time(last), plain(".")];
   const running = open.filter((run) => run.phase === "running").length;
   const held = open.filter((run) => run.phase === "held").length;
-  const words = [running === 0 ? "" : `${counted(running, "run", "runs")} ${running === 1 ? "is" : "are"} running`, held === 0 ? "" : `${counted(held, "run", "runs")} ${held === 1 ? "waits" : "wait"} for your answer`].filter((word) => word !== "");
-  const now = words.length === 0 ? "Nothing is running now" : `${words.join(" and ")} now`;
-  return last === null ? [plain(` ${now}.`)] : [plain(` ${now}; the last run started `), time(last), plain(".")];
+  const bits: Part[][] = [];
+  if (running > 0) bits.push([termPart("run", termCount("run", running)), plain(` ${running === 1 ? "is" : "are"} running`)]);
+  if (held > 0) bits.push([termPart("run", termCount("run", held)), plain(` ${held === 1 ? "waits" : "wait"} for your answer`)]);
+  const now: Part[] = [];
+  for (const [index, bit] of bits.entries()) now.push(...(index === 0 ? [] : [plain(" and ")]), ...bit);
+  now.push(plain(bits.length === 0 ? "Nothing is running now" : " now"));
+  return last === null ? [plain(" "), ...now, plain(".")] : [plain(" "), ...now, plain("; the last run started "), time(last), plain(".")];
 }
 
 /**

@@ -902,7 +902,7 @@ test("a failed run: both pages say what happens next, then who acknowledged it; 
   // Every page shows an acknowledged failure quietly: grey "Failed, seen", never the failure colour.
   for (const path of ["/all", "/rituals", "/runs", "/w/demo", "/w/demo/rituals/daily-report", `/w/demo/runs/${FAILED}`]) {
     const page = await read(path, seen);
-    assert.match(page, /<span class="(?:status|rw-state|lt-word) tone-idle">(?:<span class="fl-dot" aria-hidden="true"><\/span>)?Failed, seen<\/span>/u, `${path}: the grey word`);
+    assert.match(page, /<span class="(?:status|rw-state) tone-idle">Failed, seen<\/span>|<span class="state-mark tone-idle(?: lt-word)?"><svg class="state-mark-ico"[^>]*>.*?<\/svg><span class="state-mark-word">Failed, seen<\/span><\/span>/su, `${path}: the grey word`);
     for (const red of ["tone-bad", "edge-bad", "ink-bad"]) assert.equal(page.includes(red), false, `${path}: no ${red}`);
   }
   const card = await read("/w/demo", seen);
@@ -2565,7 +2565,7 @@ test("an emoji icon is a span with aria-hidden in Places, the workspace list and
   const all = await pageWith(ctx, "/all");
   const row = placesRow(all);
   assert.match(row, /<span class="ws-icon places-ico ws-icon-emoji" aria-hidden="true">🎯<\/span><span class="places-name">demo<\/span>/u);
-  assert.doesNotMatch(row, /<svg/u, "the emoji takes the place of the generic workspace icon");
+  assert.doesNotMatch(row, /<svg class="nav-icon/u, "the emoji takes the place of the generic workspace icon (the health mark is its own svg)");
   assert.match(all, /<a class="rw-title" href="\/w\/demo"[^>]*><span class="ws-icon ws-title-icon ws-icon-emoji" aria-hidden="true">🎯<\/span>demo<\/a>/u);
   assert.match(all, /<a class="places-row places-primary[^"]*"[^>]*href="\/all"[^>]*><svg class="nav-icon places-ico"/u, "the Overview row keeps its own icon");
   const workspace = await pageWith(ctx, "/w/demo");
@@ -2585,7 +2585,7 @@ test("an image icon is an img of the endpoint with an empty alt, a fixed size, l
 test("no icon gives today's markup: the generic workspace icon in Places, the bare name in the list and the top bar", async () => {
   const all = await pageWith(iconContext(null), "/all");
   assert.doesNotMatch(all, /ws-icon/u);
-  assert.match(placesRow(all), /^<a [^>]*><span class="places-dot[^"]*" aria-hidden="true"><\/span><svg class="nav-icon places-ico"[^>]*>.*<\/svg><span class="places-name">demo<\/span>/su);
+  assert.match(placesRow(all), /^<a [^>]*><span class="state-mark tone-[a-z]+ state-mark-dot places-dot" aria-hidden="true"><svg class="state-mark-ico"[^>]*>.*?<\/svg><span class="sr-only">[^<]*<\/span><\/span><svg class="nav-icon places-ico"[^>]*>.*<\/svg><span class="places-name">demo<\/span>/su);
   assert.match(all, /<a class="rw-title" href="\/w\/demo"[^>]*>demo<\/a>/u);
   assert.match(await pageWith(iconContext(null), "/w/demo"), /<span class="topbar-now">demo<\/span>/u);
   assert.equal(await pageWith(iconContext(null), "/all"), await pageWith(context, "/all"), "an explicit null and the fixture render the same bytes");

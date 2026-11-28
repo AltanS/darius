@@ -11,9 +11,13 @@ import { Link } from "react-router";
 
 import type { FleetDjinn, FleetWorkspace, WorkspaceHealth } from "../../../src/web/api.ts";
 import { healthWord, shownReasons, workspaceSentence } from "../lib/fleet.ts";
+import { reasonNoun } from "../lib/look.ts";
+import { healthState } from "../lib/state-marks.ts";
 import { href } from "../lib/paths.ts";
 import { LABELS, STATE_WORDS } from "../lib/terms.ts";
 import { outcomeTone, type Tone } from "../lib/tone.ts";
+import { StateMark } from "./atoms/state-mark.tsx";
+import { Term } from "./atoms/term.tsx";
 import { Crumbs } from "./crumbs.tsx";
 import { Sentence } from "./sentence.tsx";
 import { Status, Time } from "./ui.tsx";
@@ -23,15 +27,10 @@ interface HealthProps {
   health: WorkspaceHealth;
 }
 
-/** The health word with a square dot in its colour. */
+/** The health word with its state mark: the shape and the colour say the same thing as the word. */
 export function HealthWord({ health }: HealthProps): React.ReactNode {
   const word = healthWord(health);
-  return (
-    <span className={`fl-health tone-${word.tone}`}>
-      <span className="fl-dot" aria-hidden="true" />
-      <span className="fl-word">{word.label}</span>
-    </span>
-  );
+  return <StateMark state={healthState(health)} label={word.label} tone={word.tone} />;
 }
 
 interface ReasonsProps {
@@ -39,13 +38,21 @@ interface ReasonsProps {
   max?: number;
 }
 
-/** The counted reasons, at most `max`, then "+n". */
+/** The counted reasons, at most `max`, then "+n". A reason that names a noun carries its icon. */
 export function Reasons({ reasons, max = 2 }: ReasonsProps): React.ReactNode {
   if (reasons.length === 0) return null;
   const { shown, more } = shownReasons(reasons, max);
   return (
     <span className="fl-reasons" title={reasons.join(", ")}>
-      {shown.join(", ")}
+      {shown.map((reason, index) => {
+        const noun = reasonNoun(reason);
+        return (
+          <span key={reason}>
+            {index === 0 ? null : ", "}
+            {noun === null ? reason : <Term kind={noun} text={reason} />}
+          </span>
+        );
+      })}
       {more === 0 ? null : <span className="fl-more">{` +${String(more)}`}</span>}
     </span>
   );

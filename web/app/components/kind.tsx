@@ -6,14 +6,11 @@
  * gives it a name for screen readers.
  */
 
-import { GLYPH_GRID, GLYPH_STROKE, GLYPHS } from "../lib/glyphs.ts";
 import type { Kind } from "../lib/kind.ts";
+import { Icon } from "./icon.tsx";
 
 /** What an icon can draw: a kind, or the manual modifier. */
 export type Glyph = Kind | "manual";
-
-/** The strokes of each icon, in a 16 by 16 box: the shared glyphs (`lib/glyphs.ts`). */
-const PATHS = { ritual: GLYPHS.ritual, manual: GLYPHS.manual, vigil: GLYPHS.vigil } as const satisfies Record<Glyph, readonly string[]>;
 
 interface KindIconProps {
   kind: Glyph;
@@ -24,14 +21,7 @@ interface KindIconProps {
   className?: string;
 }
 
-/** The icon of a kind, in the kind's colour. */
+/** The icon of a kind, in the kind's colour. A thin wrapper over `Icon`; the strokes are in `lib/glyphs.ts`. */
 export function KindIcon({ kind, size = 16, titled = false, className }: KindIconProps): React.ReactNode {
-  const named = titled ? { role: "img", "aria-label": kind } : { "aria-hidden": true };
-  return (
-    <svg className={`kind-icon kind-${kind}${className === undefined ? "" : ` ${className}`}`} width={size} height={size} viewBox={`0 0 ${GLYPH_GRID} ${GLYPH_GRID}`} fill="none" stroke="currentColor" strokeWidth={GLYPH_STROKE} strokeLinecap="round" strokeLinejoin="round" focusable="false" {...named}>
-      {PATHS[kind].map((path) => (
-        <path key={path} d={path} />
-      ))}
-    </svg>
-  );
+  return <Icon name={kind} size={size} label={titled ? kind : undefined} className={`kind-icon kind-${kind}${className === undefined ? "" : ` ${className}`}`} />;
 }

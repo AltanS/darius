@@ -143,7 +143,7 @@ test("Places: three primary rows in order, one lit row, one open branch, one-lin
   assert.doesNotMatch(all, /all clear|places-group|This host/u);
   const names = [...all.matchAll(/class="places-row places-ws[^"]*"[^>]*>.*?<span class="places-name">([^<]+)</gu)].map((match) => match[1]);
   assert.deepEqual(names.slice(0, 3), ["broken-store", "demo-shop", "mail-relay"], "worst health first");
-  assert.match(all, /places-dot tone-bad" aria-hidden="true"><\/span>.*?broken-store<\/span><span class="sr-only">, Unreadable<\/span><span class="places-word tone-bad">unreadable<\/span>/u, "unreadable keeps its word");
+  assert.match(all, /state-mark tone-bad state-mark-dot places-dot" aria-hidden="true"><svg class="state-mark-ico" width="12" height="12"[^>]*>.*?<\/svg><span class="sr-only">Unreadable<\/span><\/span>.*?broken-store<\/span><span class="sr-only">, Unreadable<\/span><span class="places-word tone-bad">unreadable<\/span>/u, "unreadable keeps its word");
   assert.match(all, /title="demo-shop: Failing"/u, "the dot has the same health as the Workspaces table");
   assert.match(all, /class="places-foot"><ul class="places-foot-rows">.*Profiles.*Settings/u, "Profiles and Settings sit in the foot");
 
@@ -212,7 +212,7 @@ test("/all: the Overview line under the date links the health split and the mach
 test("the workspace page: trail, the name as the title with its health, the status sentence, counts and the rituals darius starts, Needs you with its count", async () => {
   const html = markup((await page("/w/demo-shop")).body);
   assert.match(html, /<nav aria-label="Breadcrumb" class="crumbs"><ol class="crumbs-list"><li class="crumb crumb-back"><a href="\/workspaces"[^>]*>Workspaces<\/a><\/li><li class="crumb crumb-here"><span aria-current="page">demo-shop<\/span>/u);
-  assert.match(html, /<h1 class="page-title ws-title">.*?<span class="ws-title-name">demo-shop<\/span><span class="fl-health tone-bad">/u);
+  assert.match(html, /<h1 class="page-title ws-title">.*?<span class="ws-title-name">demo-shop<\/span><span class="state-mark tone-bad"><svg class="state-mark-ico"[^>]*>.*?<\/svg><span class="state-mark-word">Failing<\/span>/u, "the health word with its state mark");
   assert.match(textOf(html), /Failing: 2 high candles lit, 2 vigils flagged, 1 run failed and 4 more\. Runs on demo\. Copies on host-b and host-c\./u);
   assert.ok(html.indexOf("ws-sentence") < html.indexOf("fl-counts"), "the counts follow the sentence");
   for (const label of ["Rituals", "Vigils", "Candles", "Findings"]) assert.ok(html.includes(`fl-count-label">${label}<`), label);
@@ -244,21 +244,22 @@ test("/machines: machines then rituals in the headline, words defined in view, t
   assert.ok(html.includes('id="look-demo-late-atlas-docs-sitemap-check"') && html.includes('id="look-host-c-unreachable"'), "the anchors exist");
   const headline = /<p class="fl-headline">(.*?)<\/p>/su.exec(html)?.[1] ?? "";
   assert.doesNotMatch(textOf(headline), /things? need|workspace/u, "no rival total, no workspace count in the headline");
-  assert.match(html, /<\/p><p class="def-line"><span>A <strong class="def-word">ritual<\/strong> is recurring work that darius starts by itself, on a schedule\.<\/span><span> A <strong class="def-word">workspace<\/strong> is a project that darius tracks\.<\/span><\/p>/u, "the two words defined right under the headline, each word in semibold");
+  assert.match(html, /<\/p><p class="def-line"><span class="def-item"><svg class="def-ico"[^>]*>.*?<\/svg>A <strong class="def-word">ritual<\/strong> is recurring work that darius starts by itself, on a schedule\.<\/span><span class="def-item"><svg class="def-ico"[^>]*>.*?<\/svg>A <strong class="def-word">workspace<\/strong> is a project that darius tracks\.<\/span><\/p>/su, "the two words defined right under the headline, each with its icon and its word in semibold");
   assert.match(html, /The machines run different darius versions: demo, demo-next\./u);
   const blocks = html.split('<li class="mb panel"').slice(1);
   assert.equal(blocks.length, 4, "one block per machine");
   const [demo = "", hostB = "", hostC = "", hostD = ""] = blocks;
-  assert.match(demo, /<h2 class="mb-name"><a href="\/machines\/demo"[^>]*>demo<\/a><\/h2><span class="mt-this">this machine<\/span>/u, "the name links to the page, with the mark");
-  assert.ok(placeOf(demo, "mb-sentence") < placeOf(demo, "Rituals that need a look (5)") && placeOf(demo, "Rituals that need a look (5)") < placeOf(demo, "Workspaces it runs") && placeOf(demo, "Workspaces it runs") < placeOf(demo, "On schedule") && placeOf(demo, "On schedule") < placeOf(demo, "mb-facts"));
+  assert.match(demo, /<h2 class="mb-name"><span class="entity entity-machine"><svg class="entity-ico entity-ico-machine"[^>]*>.*?<\/svg><a href="\/machines\/demo"[^>]*>demo<\/a><\/span><\/h2><span class="mt-this">this machine<\/span>/su, "the name links to the page, with the icon of a machine and the mark");
+  assert.ok(placeOf(demo, "mb-sentence") < placeOf(demo, "Rituals that need a look") && placeOf(demo, "Rituals that need a look") < placeOf(demo, "Workspaces it runs") && placeOf(demo, "Workspaces it runs") < placeOf(demo, "On schedule") && placeOf(demo, "On schedule") < placeOf(demo, "mb-facts"));
   assert.match(textOf(demo), /demo runs 7 workspaces and starts 10 rituals for them\. 2 runs are running now; the last run started /u, "two short sentences");
   // Needs a look: rituals, then the machine itself; each count is the rows under it; one button each.
-  const leads = [...demo.matchAll(/<strong class="nl-lead">([^<]+): <\/strong>/gu)].map((match) => match[1]);
-  assert.deepEqual(leads, ["Waits for your answer", "Failed", "Failed", "Failed", "Late"], "no workspace card: health is in the table");
+  const leads = [...demo.matchAll(/<div class="att-lead"><span class="state-mark[^"]*"><svg[^>]*>.*?<\/svg><span class="state-mark-word">([^<]+)<\/span>/gsu)].map((match) => match[1]);
+  assert.deepEqual(leads, ["Waits for your answer", "Failed", "Late"], "the three failed rituals share one card; no workspace card: health is in the table");
+  assert.equal([...demo.matchAll(/<li id="look-demo-failed-[^"]+" class="att-row">/gu)].length, 3, "the failed card has one row for each ritual");
   assert.match(textOf(demo), /Late: Sitemap check, atlas-docs\. It was due on \d+ \w+; it has not run yet\.Open ritual/u);
-  assert.match(demo, /<a class="nl-action" href="\/w\/mail-relay\/runs\/[0-9A-Z]+"[^>]*>Open run<\/a>/u, "the next step is a button");
-  assert.match(hostB, /Waits for your answer: <\/strong><span>Price sync, demo-shop\. <\/span><span>It asked 2 questions <\/span>.*?<a class="nl-action" href="\/w\/demo-shop\/runs\/[0-9A-Z]+"[^>]*>Answer<\/a>/su, "a held run waits for your answer");
-  assert.match(textOf(hostB), /The machine itself \(3\)A sandbox check is a test that the run sandbox on this machine works\./u, "the word is defined before the items that use it");
+  assert.match(demo, /<a class="act-btn act-btn-cover" href="\/w\/mail-relay\/runs\/[0-9A-Z]+"[^>]*>Open run<\/a>/u, "the next step is a button");
+  assert.match(hostB, /<span class="state-mark-word">Waits for your answer<\/span>.*?<a class="att-above" href="\/w\/demo-shop\/rituals\/[^"]+"[^>]*>Price sync<\/a>.*?<a class="att-above att-ws" href="\/w\/demo-shop"[^>]*>demo-shop<\/a>.*?<span>It asked 2 questions <\/span>.*?<a class="act-btn act-btn-cover" href="\/w\/demo-shop\/runs\/[0-9A-Z]+"[^>]*>Answer<\/a>/su, "a held run waits for your answer: the ritual and its workspace are entity links");
+  assert.match(textOf(hostB), /The machine itself 3A sandbox check is a test that the run sandbox on this machine works\./u, "the word is defined before the items that use it");
   assert.match(textOf(hostB), /Sandbox check failed: Its last sandbox check failed\. Run darius box check\.Open machine/u);
   assert.match(textOf(hostC), /Did not answer: Its darius serve did not answer \(connection refused\)\./u);
   assert.match(hostD, /<p class="nl-none">Nothing needs a look here\.<\/p>/u, "a machine with nothing to look at says so in one line");
@@ -266,15 +267,15 @@ test("/machines: machines then rituals in the headline, words defined in view, t
   const places = placesOf(body);
   const shopBadge = /<span class="places-name">demo-shop<\/span><span class="sr-only">[^<]*<\/span><span class="tab-bdg tone-wait" title="(\d+) need you">/u.exec(places)?.[1];
   assert.ok(shopBadge !== undefined, "demo-shop has a badge in Places");
-  assert.match(demo, new RegExp(`data-label="Why"><span>${shopBadge ?? "x"} items need you: </span><a class="lt-above lt-why-link" href="/w/demo-shop/runs"[^>]*>2 runs to answer</a>`, "u"), "the Why cell and the badge show one number");
+  assert.match(demo, new RegExp(`data-label="Why"><span class="count-strip"><span class="sr-only">${shopBadge ?? "x"} items need you: </span><a class="term term-run term-link lt-above lt-why-link" href="/w/demo-shop/runs"[^>]*><svg class="term-ico term-ico-state"[^>]*>.*?</svg><span class="term-text">2 runs to answer</span></a>`, "su"), "the Why cell and the badge show one number, the parts a strip of nouns with their icons");
   assert.match(textOf(demo), /demo-shop8 items need you: 2 runs to answer, 1 failed ritual, 2 flagged vigils, 3 lit candles3running/u, "exactly the parts of the count, no health reason");
   assert.match(textOf(demo), /mail-relay1 ritual failed twice1failed/u, "a workspace with nothing that needs you keeps its health reasons");
-  assert.match(textOf(demo), /Workspaces it runs \(7\)worst firstA vigil is a one-time check that waits for a date or an event\. A candle is a problem that needs your decision\./u, "the words of the rows, defined before the rows");
+  assert.match(textOf(demo), /Workspaces it runs 7 worst firstA vigil is a one-time check that waits for a date or an event\.A candle is a problem that needs your decision\./u, "the words of the rows, defined before the rows");
   assert.deepEqual([...hostB.matchAll(/<th scope="col"[^>]*>([^<]+)<\/th>/gu)].map((match) => match[1]), ["Health", "Workspace", "Why", "Rituals", "Last run", "Ritual", "Workspace", "Last run", "Next"]);
   assert.match(hostB, /<td class="lt-c lt-text lt-wrap" data-label="Why"><span>no activity in 14 days<\/span><\/td><td class="lt-c lt-num" data-label="Rituals"><span class="lt-muted">none<\/span><\/td>/u, "no need-you count: only the reasons; none when no ritual");
   assert.match(textOf(hostB), /Also keeps a copy of 1 workspace that runs on other machines: demo-shop\./u, "the copies in one muted line");
   // The rituals on schedule: no State column, never one of Needs a look again, next due first, at most five.
-  assert.match(textOf(demo), /On schedule \(5 of 10\)next due first/u);
+  assert.match(textOf(demo), /On schedule 5 of 10 next due first/u);
   const quiet = demo.slice(demo.indexOf("lt-rituals"), demo.indexOf("</table>", demo.indexOf("lt-rituals")));
   assert.doesNotMatch(quiet, /Sitemap check|Bounce scan|lt-state/u);
   assert.match(quiet, /<td class="lt-c lt-name lt-wrap">/u, "a title wraps, never cut");
@@ -287,38 +288,38 @@ test("/machines: machines then rituals in the headline, words defined in view, t
   assert.match(html, /title="did not answer"/u, "an unknown value is a muted dash");
   for (const label of ["Load (1, 5, 15 min)", "Sandbox check", "Last activity"]) assert.equal(blocks.filter((one) => one.includes(`<dt>${label}</dt>`)).length, 4, label);
   assert.match(html, /<p class="time-note">Times are in UTC[+-]\d\d:\d\d, the zone of the machine that serves this page; now <time[^>]*>\w{3} \d\d:\d\d<\/time>\.<\/p>/u);
-  assert.match(html, /<details class="terms"><summary>What do these words mean\?<\/summary>.*<dt>finding<\/dt>/su);
+  assert.match(html, /<details class="terms"><summary>What do these words mean\?<\/summary>.*<dt><span class="term term-finding"><svg class="term-ico"[^>]*>.*?<\/svg><span class="term-text">finding<\/span><\/span><\/dt>/su);
 });
 
 test("/machines/:host: trail, title, the sentence, Needs a look first, facts, Runs here, Copies, rituals on schedule, recent runs; this machine adds Store and disks", async () => {
   const b = markup((await page("/machines/host-b")).body);
   assert.match(b, /<a href="\/machines"[^>]*>Machines<\/a>/u);
   assert.match(textOf(b), /host-b runs 2 workspaces and starts 2 rituals for them\. 1 run waits for your answer now; the last run started /u);
-  assert.match(b, /<p class="def-line"><span>A <strong class="def-word">ritual<\/strong> is recurring work/u);
+  assert.match(b, /<p class="def-line"><span class="def-item"><svg class="def-ico"[^>]*>.*?<\/svg>A <strong class="def-word">ritual<\/strong> is recurring work/su);
   assert.doesNotMatch(textOf(b.slice(0, b.indexOf('<details class="terms">'))), /djinn/iu, "no djinn on a machine page but in the words list");
   assert.match(b, /id="look"/u);
   assert.ok(b.indexOf('id="look"') < b.indexOf("mp-facts"), "Needs a look comes first");
   assert.match(textOf(b), /Other darius version: It runs darius demo-next, and this machine runs demo\. Run darius update --hosts\./u);
   assert.match(textOf(b), /Backup stale: Its backup is stale: no upload for 50 h\./u);
   assert.doesNotMatch(b, /Open machine/u, "a machine item has no link to the page it is on");
-  assert.match(textOf(b), /Needs a lookRituals that need a look \(1\).*The machine itself \(3\)/su);
+  assert.match(textOf(b), /Needs a lookRituals that need a look 1.*The machine itself 3/su);
   for (const label of ["darius", "Up", "Load (1, 5, 15 min)", "Sandbox check", "Last activity", "Last backup"]) assert.ok(b.includes(`<dt>${label}</dt>`), label);
   assert.match(b, /Workspaces on this machine/u);
-  assert.match(textOf(b), /Runs here \(2\)worst first/u);
-  assert.match(textOf(b), /Copies \(1\)by name; they run on other machines/u);
+  assert.match(textOf(b), /Runs here 2 worst first/u);
+  assert.match(textOf(b), /Copies 1 by name; they run on other machines/u);
   const runsHere = b.slice(b.indexOf("Runs here"), b.indexOf('id="copies"'));
   assert.deepEqual([...runsHere.matchAll(/<th scope="col"[^>]*>([^<]+)<\/th>/gu)].map((match) => match[1]), ["Health", "Workspace", "Why", "Rituals", "Open runs", "Last run"]);
   assert.deepEqual([...runsHere.matchAll(/class="lt-title lt-link" title="([^"]+)"/gu)].map((match) => match[1]), ["infra-notes", "archive-2025"], "only the ones it runs, worst first");
-  assert.match(b, /<ul class="lt-copies"><li class="tone-bad"><span class="fl-dot" aria-hidden="true"><\/span><a href="\/w\/demo-shop"[^>]*>demo-shop<\/a><span class="lt-copy-word">Failing<\/span><\/li>/u, "a copy: the dot, the name as the link, then the health word when it is not OK");
+  assert.match(b, /<ul class="lt-copies"><li class="tone-bad"><span class="entity entity-workspace"><svg class="entity-ico entity-ico-workspace"[^>]*>.*?<\/svg><a href="\/w\/demo-shop"[^>]*>demo-shop<\/a><\/span><span class="state-mark tone-bad lt-copy-word"><svg class="state-mark-ico"[^>]*>.*?<\/svg><span class="state-mark-word">Failing<\/span><\/span><\/li>/su, "a copy: the workspace as an entity link, then the health mark when it is not OK");
   const self0 = markup((await page("/machines/demo")).body);
-  assert.match(self0, /<li class="tone-ok"><span class="fl-dot" aria-hidden="true"><\/span><a href="\/w\/status-page"[^>]*>status-page<\/a><span class="sr-only">, OK<\/span><\/li>/u, "an OK copy shows no word");
+  assert.match(self0, /<li class="tone-ok"><span class="entity entity-workspace"><svg class="entity-ico entity-ico-workspace"[^>]*>.*?<\/svg><a href="\/w\/status-page"[^>]*>status-page<\/a><\/span><span class="sr-only">, OK<\/span><\/li>/su, "an OK copy shows no word");
   assert.match(textOf(b), /Rituals that darius starts here \(2\)/u);
-  assert.match(textOf(b), /On schedule \(1 of 2\)next due first/u);
+  assert.match(textOf(b), /On schedule 1 of 2 next due first/u);
   assert.ok(b.includes("Price sync") && b.includes("Certificate scan"));
   assert.match(textOf(b), /Recent runs here/u);
   assert.match(b, /Recent runs on host-b, newest first/u, "the runs that ran on host-b");
   const recent = b.slice(b.indexOf("Recent runs on host-b"));
-  assert.match(recent, /<span class="lt-word tone-wait"><span class="fl-dot" aria-hidden="true"><\/span>waits for your answer<\/span>/u, "a held run says the word of the machine lists");
+  assert.match(recent, /<span class="state-mark tone-wait lt-word"><svg class="state-mark-ico"[^>]*>.*?<\/svg><span class="state-mark-word">waits for your answer<\/span><\/span>/su, "a held run says the word of the machine lists, with its mark");
   assert.doesNotMatch(textOf(recent.slice(0, recent.indexOf("</table>"))), /\bHeld\b|Asks you/u);
   assert.match(textOf(recent), /by operator/u, "a run started by hand says who");
   assert.doesNotMatch(b, /Store and disks|checkout/u, "Store and disks is only on the page of this machine");
@@ -336,7 +337,7 @@ test("/machines/:host: trail, title, the sentence, Needs a look first, facts, Ru
   const html = markup(self.body);
   assert.match(html, /<span class="mt-this">this machine<\/span>/u);
   for (const text of ["Store and disks", "Store disk", "Backups disk", "Projects and syncs", "Open the backups", "Running now", "Rituals that darius starts here", "Details: live facts, ledgers, versions", "demo-old", "bun 1.3.0"]) assert.ok(html.includes(text), text);
-  assert.match(html, /<h3 class="fl-group-name"><a href="\/w\/demo-shop"[^>]*>demo-shop<\/a><\/h3>/u, "Running now is grouped by workspace");
+  assert.match(html, /<h3 class="fl-group-name"><span class="entity entity-workspace"><svg class="entity-ico entity-ico-workspace"[^>]*>.*?<\/svg><a href="\/w\/demo-shop"[^>]*>demo-shop<\/a><\/span><\/h3>/su, "Running now is grouped by workspace");
   // The rituals on schedule: all of them on a machine page, none of Needs a look.
   const rituals = html.slice(html.indexOf('id="rituals"'));
   const table = rituals.slice(0, rituals.indexOf("</table>"));

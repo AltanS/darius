@@ -6,9 +6,20 @@
  */
 
 import type { Target } from "./paths.ts";
+import type { StateKey } from "./state-marks.ts";
+import type { TermKey } from "./terms.ts";
 
-/** A link may carry a `title`: the plain definition of a word in it ("a vigil is ..."), never the only place of a needed meaning. */
-export type Part = { kind: "text"; text: string } | { kind: "link"; text: string; to: Target; title?: string } | { kind: "time"; iso: string; age: boolean };
+/**
+ * A link may carry a `title`: the plain definition of a word in it ("a vigil is ..."), never the only place of a needed meaning.
+ * A `term` is a noun of the app with its icon (the `Term` atom), a link when it has a `to`; a `state` is a state mark in front of
+ * a phrase (the `StateMark` atom, the icon tinted, the words in the text colour). Both carry their words in `text`.
+ */
+export type Part =
+  | { kind: "text"; text: string }
+  | { kind: "link"; text: string; to: Target; title?: string }
+  | { kind: "time"; iso: string; age: boolean }
+  | { kind: "term"; term: TermKey; text: string; to?: Target; title?: string }
+  | { kind: "state"; state: StateKey; text: string };
 
 export function plain(value: string): Part {
   return { kind: "text", text: value };
@@ -16,6 +27,18 @@ export function plain(value: string): Part {
 
 export function link(value: string, to: Target, title?: string): Part {
   return title === undefined ? { kind: "link", text: value, to } : { kind: "link", text: value, to, title };
+}
+
+/** A noun with its icon: "2 workspaces". A link when it has a place to go. */
+export function termPart(term: TermKey, text: string, to?: Target, title?: string): Part {
+  const base = { kind: "term", term, text } as const;
+  if (to === undefined) return title === undefined ? base : { ...base, title };
+  return title === undefined ? { ...base, to } : { ...base, to, title };
+}
+
+/** A phrase that starts with the mark of a state: "Both machines are online." */
+export function statePart(state: StateKey, text: string): Part {
+  return { kind: "state", state, text };
 }
 
 export function time(iso: string): Part {

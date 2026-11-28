@@ -5,24 +5,28 @@
  * is one edit. Pure.
  */
 
+import type { GlyphName } from "./glyphs.ts";
+
 export interface Term {
   word: string;
   plural: string;
   definition: string;
+  /** The glyph of the noun (`lib/glyphs.ts`): every page draws this noun with it, never another (0.144.0). */
+  icon: GlyphName;
 }
 
 export const TERMS = {
-  machine: { word: "machine", plural: "machines", definition: "a computer that runs darius" },
-  workspace: { word: "workspace", plural: "workspaces", definition: "a project that darius tracks" },
-  ritual: { word: "ritual", plural: "rituals", definition: "recurring work that darius starts by itself, on a schedule" },
-  djinn: { word: "djinn", plural: "djinns", definition: "the unattended session darius starts to perform a ritual" },
-  run: { word: "run", plural: "runs", definition: "one execution of a ritual" },
-  vigil: { word: "vigil", plural: "vigils", definition: "a one-time check that waits for a date or an event" },
-  candle: { word: "candle", plural: "candles", definition: "a problem that needs your decision" },
-  finding: { word: "finding", plural: "findings", definition: "an item a run reported, kept until it is fixed or closed" },
-  copy: { word: "copy", plural: "copies", definition: "a workspace this machine can show but does not run" },
-  sandboxCheck: { word: "sandbox check", plural: "sandbox checks", definition: "a test that the run sandbox on this machine works" },
-  late: { word: "late", plural: "late", definition: "its due time has passed and it has not run" },
+  machine: { word: "machine", plural: "machines", definition: "a computer that runs darius", icon: "machine" },
+  workspace: { word: "workspace", plural: "workspaces", definition: "a project that darius tracks", icon: "workspace" },
+  ritual: { word: "ritual", plural: "rituals", definition: "recurring work that darius starts by itself, on a schedule", icon: "ritual" },
+  djinn: { word: "djinn", plural: "djinns", definition: "the unattended session darius starts to perform a ritual", icon: "run" },
+  run: { word: "run", plural: "runs", definition: "one execution of a ritual", icon: "run" },
+  vigil: { word: "vigil", plural: "vigils", definition: "a one-time check that waits for a date or an event", icon: "vigil" },
+  candle: { word: "candle", plural: "candles", definition: "a problem that needs your decision", icon: "candle" },
+  finding: { word: "finding", plural: "findings", definition: "an item a run reported, kept until it is fixed or closed", icon: "finding" },
+  copy: { word: "copy", plural: "copies", definition: "a workspace this machine can show but does not run", icon: "workspace" },
+  sandboxCheck: { word: "sandbox check", plural: "sandbox checks", definition: "a test that the run sandbox on this machine works", icon: "ok" },
+  late: { word: "late", plural: "late", definition: "its due time has passed and it has not run", icon: "late" },
 } as const satisfies Record<string, Term>;
 
 export type TermKey = keyof typeof TERMS;
@@ -31,6 +35,29 @@ export type TermKey = keyof typeof TERMS;
 export function termCount(key: TermKey, count: number): string {
   const term = TERMS[key];
   return `${String(count)} ${count === 1 ? term.word : term.plural}`;
+}
+
+/**
+ * A noun as a phrase: "ritual", "2 rituals", "2 flagged vigils", "2 runs to
+ * answer". The state goes before the noun, or after it with `after`. The
+ * count picks the singular or the plural; without a count the singular.
+ */
+export interface PhraseInput {
+  key: TermKey;
+  count?: number;
+  /** An adjective: "flagged", "lit", "failed". */
+  state?: string;
+  /** Put the state after the noun ("runs to answer"). */
+  after?: boolean;
+  /** The plural with no count: "rituals". */
+  plural?: boolean;
+}
+
+export function termPhrase({ key, count, state, after = false, plural = false }: PhraseInput): string {
+  const term = TERMS[key];
+  const noun = count === undefined ? (plural ? term.plural : term.word) : count === 1 ? term.word : term.plural;
+  const withState = state === undefined ? noun : after ? `${noun} ${state}` : `${state} ${noun}`;
+  return count === undefined ? withState : `${String(count)} ${withState}`;
 }
 
 function capital(text: string): string {

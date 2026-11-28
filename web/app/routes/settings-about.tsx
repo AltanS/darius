@@ -41,6 +41,11 @@ export default function SettingsAbout({ loaderData }: Route.ComponentProps): Rea
             {profiles === 0 ? "None yet" : `${profiles} ${profiles === 1 ? "profile" : "profiles"}`}
           </Link>
         </SettingRow>
+        <SettingRow label="Design" help="Every atom of the app in every state: the reference for a new page.">
+          <Link to={href({ to: "host", page: "kit" })} className="st-value st-value-link">
+            UI kit
+          </Link>
+        </SettingRow>
       </SettingsCard>
     </div>
   );

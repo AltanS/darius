@@ -3352,13 +3352,6 @@
     font-size: 12.5px;
   }
 
-  .places-dot {
-    flex: none;
-    width: 8px;
-    height: 8px;
-    background: var(--tone);
-  }
-
   .places-word {
     flex: none;
     font-size: 12px;
@@ -6155,26 +6148,49 @@
 
   /* --- workspaces and machines (0.140.0, 0.141.0): health words, the tables, the machine page ------ */
 
-  .fl-health {
+  /* The state mark (0.144.0): an icon and a word in the colour of the tone. The shape says the state too. */
+
+  .state-mark {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     font-size: 13px;
     font-weight: 600;
+    letter-spacing: 0;
+    text-transform: none;
     white-space: nowrap;
     color: var(--tone);
   }
 
-  .fl-dot {
+  .state-mark-ico {
     flex: none;
+  }
+
+  /* Inside a sentence: the icon is tinted, the words keep the text colour. */
+
+  .state-mark-ink {
+    font-size: inherit;
+    font-weight: inherit;
+    color: inherit;
+  }
+
+  .state-mark-ink > .state-mark-ico {
+    color: var(--tone);
+  }
+
+  /* The small form: a square pip (or a 12 px icon), the word for screen readers only. */
+
+  .state-mark-dot {
+    flex: none;
+    gap: 0;
+    line-height: 0;
+  }
+
+  .state-mark-pip {
+    display: block;
     width: 8px;
     height: 8px;
     background: var(--tone);
-  }
-
-  .fl-dot.is-hollow {
-    background: none;
-    box-shadow: inset 0 0 0 1px var(--tone);
   }
 
   .fl-headline {
@@ -6638,7 +6654,7 @@
     overflow-wrap: anywhere;
   }
 
-  .mp-title .status {
+  .mp-title .state-mark {
     font-family: var(--font-sans);
     letter-spacing: 0;
     text-transform: none;
@@ -6710,7 +6726,7 @@
     overflow-wrap: anywhere;
   }
 
-  .ws-title .fl-health {
+  .ws-title .state-mark {
     font-family: var(--font-sans);
     letter-spacing: 0;
     text-transform: none;
@@ -7449,7 +7465,6 @@
 
   .lt-copy-word {
     font-size: 12px;
-    color: var(--color-muted);
   }
 
   /* A machine page: the sentence reads as wide as on the Machines page; the legend keeps its distance from the list under it. */
@@ -7542,42 +7557,113 @@
     list-style: none;
   }
 
-  .nl-item {
+  .att {
     position: relative;
     display: grid;
-    grid-template-columns: 16px minmax(0, 1fr) auto;
-    gap: 10px;
+    grid-template-columns: 12.5rem minmax(0, 1fr);
+    gap: 6px 14px;
     align-items: start;
-    max-width: 100ch;
-    padding: 8px 12px;
+    max-width: 110ch;
+    padding: 9px 12px;
     border: 1px solid var(--color-sand);
     background: color-mix(in srgb, var(--tone) 6%, var(--color-surface));
   }
 
-  .nl-item:hover {
+  .att:hover {
     border-color: var(--tone);
   }
 
-  .nl-icon {
-    margin-top: 3px;
-    color: var(--tone);
+  .att-lead {
+    padding-top: 1px;
+    font-size: 14px;
   }
 
-  .nl-text {
+  .att-lead .state-mark {
+    align-items: flex-start;
+    font-size: 14px;
+    font-weight: 700;
+    white-space: normal;
+  }
+
+  .att-lead .state-mark-ico {
+    margin-top: 2px;
+  }
+
+  /* One item of a card: the sentence and its button. Cards of several items stack their rows under one lead. */
+
+  .att-row {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 14px;
+    align-items: start;
+    min-width: 0;
+  }
+
+  .att-rows {
+    display: grid;
+    gap: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .att-rows > .att-row + .att-row {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid color-mix(in srgb, var(--tone) 30%, transparent);
+  }
+
+  .att-body {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .att-subject {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 14px;
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+  }
+
+  .att-subject a {
+    color: var(--color-parchment);
+    text-decoration: none;
+  }
+
+  .att-subject a:hover {
+    color: var(--color-gold-hi);
+    text-decoration: underline;
+  }
+
+  .att-subject .att-ws {
+    font-weight: 400;
+    color: var(--color-muted);
+  }
+
+  .att-text {
     margin: 0;
     font-size: 15px;
     line-height: 1.5;
     overflow-wrap: anywhere;
   }
 
-  .nl-lead {
-    font-weight: 700;
-    color: var(--tone);
+  .att-text code {
+    font-size: 13px;
   }
 
-  /* The next step: a small bordered button at the right end, the only gold in the item. */
+  .att-above {
+    position: relative;
+    z-index: 1;
+  }
 
-  .nl-action {
+  /* The next step (ActionButton): a small bordered button, the only gold in an item. */
+
+  .act-btn {
     align-self: center;
     padding: 3px 12px;
     border: 1px solid var(--color-gold);
@@ -7588,24 +7674,16 @@
     text-decoration: none;
   }
 
-  .nl-item:hover .nl-action {
+  .act-btn:hover,
+  .att-row:hover .act-btn {
     background: color-mix(in srgb, var(--color-gold) 14%, transparent);
     color: var(--color-gold-hi);
   }
 
-  .nl-action::after {
+  .act-btn-cover::after {
     content: "";
     position: absolute;
     inset: 0;
-  }
-
-  .nl-above {
-    position: relative;
-    z-index: 1;
-  }
-
-  .nl-text code {
-    font-size: 13px;
   }
 
   .nl-help,
@@ -7618,10 +7696,6 @@
 
   .nl-none {
     margin: 0;
-  }
-
-  .nl-head {
-    color: var(--color-muted);
   }
 
   .nl-group + .nl-group {
@@ -7649,6 +7723,193 @@
 
   .lt-gloss {
     margin: 0 0 6px;
+  }
+
+  .def-item {
+    display: block;
+  }
+
+  .def-ico {
+    display: inline-block;
+    margin-right: 5px;
+    vertical-align: -2px;
+    color: var(--color-muted);
+  }
+
+  /* Term (0.144.0): a noun with its icon. The icon is tinted by the noun, the words keep the text colour. */
+
+  .term {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 5px;
+    vertical-align: baseline;
+  }
+
+  .term-ico {
+    flex: none;
+    align-self: center;
+    color: var(--color-muted);
+  }
+
+  .term-ritual > .term-ico {
+    color: var(--color-ritual);
+  }
+
+  .term-vigil > .term-ico {
+    color: var(--color-vigil);
+  }
+
+  .term-candle > .term-ico {
+    color: var(--color-gold);
+  }
+
+  .term > .term-ico-state {
+    color: var(--color-muted);
+  }
+
+  .term-link:hover > .term-ico {
+    color: var(--color-gold-hi);
+  }
+
+  /* EntityLink: the name of a thing with the icon of its noun. */
+
+  .entity {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .entity-ico {
+    flex: none;
+    color: var(--color-muted);
+  }
+
+  .entity-ico-ritual {
+    color: var(--color-ritual);
+  }
+
+  .entity-ico-vigil {
+    color: var(--color-vigil);
+  }
+
+  .entity-ico-candle {
+    color: var(--color-gold);
+  }
+
+  .lt-namebox > .entity-ico {
+    align-self: center;
+  }
+
+  /* BlockHead: the heading of a list inside a block, with its icon, count and order. */
+
+  .block-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 8px;
+    margin: 0 0 6px;
+    font: 600 12px/1.4 var(--font-sans);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--color-muted);
+  }
+
+  .block-head-ico {
+    flex: none;
+  }
+
+  .block-head-count {
+    font-weight: 600;
+    letter-spacing: 0;
+    color: var(--color-parchment);
+  }
+
+  .block-head-order {
+    font-size: 12px;
+    font-weight: 400;
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--color-muted);
+  }
+
+  .block-head-order::before {
+    content: "\00b7";
+    margin-right: 8px;
+  }
+
+  .label-ico {
+    margin-right: 6px;
+    vertical-align: -2px;
+  }
+
+  /* The UI kit page (0.144.0). */
+
+  .kit-stack {
+    display: grid;
+    gap: 14px;
+  }
+
+  .kit-case {
+    display: grid;
+    gap: 6px;
+    padding: 12px 14px;
+    border: 1px solid var(--color-sand);
+  }
+
+  .kit-label {
+    margin: 0;
+    font-size: 12px;
+    color: var(--color-muted);
+  }
+
+  .kit-demo {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 22px;
+  }
+
+  .kit-demo > .nl-list,
+  .kit-demo > .block-head {
+    flex: 1 1 100%;
+  }
+
+  .kit-grid,
+  .kit-glyphs {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+    gap: 8px 18px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .kit-grid > li {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    font-size: 14px;
+  }
+
+  .kit-glyphs {
+    grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr));
+  }
+
+  .kit-glyphs > li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--color-parchment);
+  }
+
+  /* CountStrip: terms in a row, each with its count. */
+
+  .count-strip {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 2px 16px;
   }
 
   /*
@@ -7772,15 +8033,19 @@
     color: var(--color-muted);
   }
 
-  /* A phone: the button of a "needs a look" item goes under its sentence. */
+  /* A phone: an item stacks: the state, the subject and the sentence, then the button under them. */
 
   @media (max-width: 720px) {
-    .nl-item {
-      grid-template-columns: 16px minmax(0, 1fr);
+    .att,
+    .att-row {
+      grid-template-columns: minmax(0, 1fr);
     }
 
-    .nl-action {
-      grid-column: 2;
+    .att-lead .state-mark {
+      align-items: center;
+    }
+
+    .act-btn-cover {
       justify-self: start;
     }
   }

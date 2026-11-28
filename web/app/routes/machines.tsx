@@ -14,11 +14,14 @@
 import { Link } from "react-router";
 
 import type { Route } from "./+types/machines";
+import { BlockHead } from "../components/atoms/block-head.tsx";
+import { DefLine } from "../components/atoms/def-line.tsx";
+import { EntityLink } from "../components/atoms/entity-link.tsx";
+import { RelTime } from "../components/atoms/rel-time.tsx";
+import { StateMark } from "../components/atoms/state-mark.tsx";
 import { BoxWord, Unknown } from "../components/machines.tsx";
 import { Sentence } from "../components/sentence.tsx";
-import { ListHead } from "../components/list-table.tsx";
-import { Definitions, LookList, OnScheduleTable, RunsHereTable, TableGloss, TermsHelp, TimeNote } from "../components/machine-lists.tsx";
-import { Time } from "../components/ui.tsx";
+import { LookList, OnScheduleTable, RunsHereTable, TableGloss, TermsHelp, TimeNote } from "../components/machine-lists.tsx";
 import { uptimeText } from "../lib/format.ts";
 import { machinesHeadline } from "../lib/look.ts";
 import { machineBlock, machineNames, machineSentence, SENTENCE_NAMES, type MachineBlock } from "../lib/machines.ts";
@@ -27,7 +30,8 @@ import { differentVersions, machineWord, peersOf } from "../lib/peers.ts";
 import { statusOf, workspacesOf } from "../lib/status.ts";
 import { LABELS, MACHINE_PAGE_TERMS, TERMS } from "../lib/terms.ts";
 import { needCounts } from "../lib/home.ts";
-import { onScheduleTitle } from "../lib/lists.ts";
+import { onScheduleCount } from "../lib/lists.ts";
+import { machineState } from "../lib/state-marks.ts";
 import { openAsks } from "../lib/view.ts";
 
 export { RouteError as ErrorBoundary } from "../components/route-error.tsx";
@@ -51,14 +55,10 @@ export async function loader({ context }: Route.LoaderArgs) {
 
 export const meta: Route.MetaFunction = () => [{ title: "Machines | darius" }];
 
-function StateWord({ facts }: { facts: MachineBlock["facts"] }): React.ReactNode {
+/** The state of a machine: the icon of its mark and its word, in the tone of the word. */
+function MachineState({ facts }: { facts: MachineBlock["facts"] }): React.ReactNode {
   const word = machineWord(facts.state);
-  return (
-    <span className={`fl-health tone-${word.tone}`}>
-      <span className={facts.state === "offline" || facts.state === "checking" ? "fl-dot is-hollow" : "fl-dot"} aria-hidden="true" />
-      <span className="fl-word">{word.label}</span>
-    </span>
-  );
+  return <StateMark state={machineState(facts.state)} label={word.label} tone={word.tone} />;
 }
 
 /** "Also keeps a copy of 12 workspaces that run on other machines: a, b, c, d and 8 more": each name a link to its workspace. */
@@ -92,7 +92,7 @@ function RunsGroup({ block }: { block: MachineBlock }): React.ReactNode {
   const total = block.runs.length + block.moreRuns;
   return (
     <div className="mb-group">
-      <ListHead title={LABELS.workspacesItRuns} count={total} order="worst first" />
+      <BlockHead icon="workspace" label={LABELS.workspacesItRuns} count={total} order="worst first" />
       <TableGloss rows={block.runs} />
       {total === 0 ? <p className="text-muted">It runs no workspace.</p> : <RunsHereTable rows={block.runs} caption={`Workspaces ${block.facts.name} runs, worst first`} />}
       {block.moreRuns === 0 ? null : (
@@ -112,7 +112,7 @@ function OnScheduleGroup({ block }: { block: MachineBlock }): React.ReactNode {
   const more = onScheduleTotal - onSchedule.length;
   return (
     <div className="mb-group">
-      <ListHead title={onScheduleTitle(onScheduleTotal, facts.rituals)} order={LABELS.onScheduleOrder} />
+      <BlockHead icon="schedule" label={LABELS.onSchedule} count={onScheduleCount(onScheduleTotal, facts.rituals)} order={LABELS.onScheduleOrder} />
       {onScheduleTotal === 0 ? <p className="text-muted">None: every ritual here is under Needs a look.</p> : <OnScheduleTable rituals={onSchedule} caption={`Rituals on schedule on ${facts.name}, next due first`} />}
       {more <= 0 ? null : (
         <p className="mb-more">
@@ -147,7 +147,7 @@ function FactsRow({ facts }: { facts: MachineBlock["facts"] }): React.ReactNode 
       </div>
       <div>
         <dt>{LABELS.lastActivity}</dt>
-        <dd>{facts.lastSeen === null ? <Unknown /> : <Time iso={facts.lastSeen} />}</dd>
+        <dd>{facts.lastSeen === null ? <Unknown /> : <RelTime iso={facts.lastSeen} />}</dd>
       </div>
     </dl>
   );
@@ -158,9 +158,9 @@ function MachineBlockView({ block }: { block: MachineBlock }): React.ReactNode {
   return (
     <li className="mb panel" id={`machine-${facts.name}`}>
       <div className="mb-head">
-        <StateWord facts={facts} />
+        <MachineState facts={facts} />
         <h2 className="mb-name">
-          <Link to={href({ to: "machine", host: facts.name })}>{facts.name}</Link>
+          <EntityLink kind="machine" name={facts.name} to={href({ to: "machine", host: facts.name })} />
         </h2>
         {facts.self ? <span className="mt-this">this machine</span> : null}
       </div>
@@ -183,7 +183,7 @@ export default function MachinesPage({ loaderData }: Route.ComponentProps): Reac
       <header className="page-head page-head-tight">
         <h1 className="page-title">Machines</h1>
         <Sentence className="fl-headline" parts={headline} />
-        <Definitions terms={["ritual", "workspace"]} className="def-line" />
+        <DefLine terms={["ritual", "workspace"]} />
       </header>
       {versions.length === 0 ? null : (
         <p className="page-warn tone-late" role="status">

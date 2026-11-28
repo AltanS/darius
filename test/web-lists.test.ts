@@ -80,8 +80,8 @@ test("the rituals on schedule: next due first, one with no schedule last; the on
 });
 
 test("the On schedule heading: the rituals on schedule of all that darius starts there", () => {
-  assert.equal(lists.onScheduleTitle(9, 11), "On schedule (9 of 11)");
-  assert.equal(lists.onScheduleTitle(11, 11), "On schedule (11)");
+  assert.equal(lists.onScheduleCount(9, 11), "9 of 11");
+  assert.equal(lists.onScheduleCount(11, 11), "11");
 });
 
 test("the Next text: the future is always a day word and a time, with the full local moment for the title; late by, due now; null with no schedule", () => {

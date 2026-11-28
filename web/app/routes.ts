@@ -39,6 +39,8 @@ export default [
   route("machines", "routes/machines.tsx"),
   route("machines/:host", "routes/machine.tsx"),
   route("runs", "routes/runs.tsx", { id: "runs-all" }),
+  // The UI kit (0.144.0): every atom in every state. Not in the navigation; Settings, About links to it.
+  route("kit", "routes/kit.tsx"),
   route("profiles", "routes/profiles.tsx"),
   // Old addresses, kept as 301 redirects: the first status page (0.9.0), the /p/ project pages, and the pages 0.141.0 renamed.
   route("fleet", "routes/moved.tsx", { id: "moved-fleet" }),

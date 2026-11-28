@@ -18,6 +18,8 @@ from it.
 **Keep [`docs/glossary.md`](docs/glossary.md) true.** A change of a term, or of a word the web app
 or the CLI shows, updates the glossary in the same commit.
 
+A page shows a ritual, vigil, candle, finding, run, machine or workspace through the atoms in `web/app/components/atoms`; do not hand-draw them. The table and the kit are in [`docs/ui-atoms.md`](docs/ui-atoms.md).
+
 ## Status
 
 darius is at phase 2 of the migration in `docs/concept.md`, with parts of later phases built. The

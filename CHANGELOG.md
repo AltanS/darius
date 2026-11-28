@@ -2,6 +2,25 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.144.0] - 2026-11-27
+
+### Added
+
+- **One icon system.** `web/app/lib/glyphs.ts` is the one table of strokes, and `Icon` draws it. `KindIcon` and `NavIcon` are thin wrappers over it. Each noun in `terms.ts` names its icon, and each state in `state-marks.ts` names its icon, tone and word. New glyphs: waits, late, failed, ok, schedule, stuck, unreadable, online, offline, quiet and checking.
+- **Nine atoms** in `web/app/components/atoms`: `Term`, `StateMark`, `ActionButton`, `Attention`, `EntityLink`, `CountStrip`, `DefLine`, `BlockHead` and `RelTime`. The Machines pages are built from them, and they show up in the Workspaces table, the Places dots, the Needs you cards of the Overview and the state column of the run lists. `docs/ui-atoms.md` lists each atom and where it is used.
+- **The UI kit at `/kit`.** Every atom in every state, in the theme of the app. It is not in the navigation; Settings, About links to it.
+
+### Changed
+
+- **The Why of a workspace is a strip of counts** with icons: "2 runs to answer, 2 flagged vigils, 1 lit candle". The parts still sum to the badge in Places.
+- **A state is a shape and a colour.** A health word, a machine state and a run state show their icon beside the word, so no two states differ by colour alone. The health dots in Places carry the small state icon.
+- **Running prose has no icons.** The headline, the machine sentence and the defined words keep words only; icons stay in lists, tables, headings and the count strip. A definition line starts with the icon of its noun, one definition per line.
+- **Needs a look groups items of one state.** Rituals of the same state on a machine share one card: the state is said once and each ritual is a row with its own button. One item stays a card of one.
+
+### Tests
+
+- New `test/web-atoms.test.ts`: the glyph table has no duplicate names or shapes, every noun and state has an icon, the state icons are distinct, a term follows its count, the parts of a count strip sum to the badge, and the kit page shows every atom. The look, hosts and app tests follow the new markup.
+
 ## [0.143.0] - 2026-11-26
 
 ### Added

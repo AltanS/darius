@@ -15,8 +15,10 @@ import { withProblems, type PlacedRitual, type RitualProblem } from "./lists.ts"
 import type { Attention, AttentionKey } from "./machines.ts";
 import type { Section, Target } from "./paths.ts";
 import type { NeedPart } from "./home.ts";
-import { age, counted, link, plain, time, type Part } from "./sentence.ts";
-import { MACHINE_PAGE_TERMS as TERM_ORDER, TERMS, type TermKey } from "./terms.ts";
+import { age, counted, link, plain, statePart, termPart, time, type Part } from "./sentence.ts";
+import type { GlyphName } from "./glyphs.ts";
+import { STATE_MARKS, type StateKey } from "./state-marks.ts";
+import { MACHINE_PAGE_TERMS as TERM_ORDER, termPhrase, TERMS, type TermKey } from "./terms.ts";
 
 export type LookKind = RitualProblem | "machine";
 
@@ -31,7 +33,11 @@ export interface LookItem {
   id: string;
   /** "Waits for your answer", "Late", "Failing". */
   lead: string;
-  /** The sentence after the lead: what and why. */
+  /** The state the lead is the word of: its icon and tone (0.144.0). */
+  state: StateKey;
+  /** The ritual the item is about, with its workspace; null for a machine item. The page draws it as two entity links. */
+  subject: { title: string; ritual: Target; workspace: string; workspaceTarget: Target } | null;
+  /** The sentence after the lead and the subject: what and why. */
   parts: Part[];
   /** The command that fixes a machine item, when one does. */
   command: string | null;
@@ -42,6 +48,12 @@ export interface LookItem {
 }
 
 const LEADS = { waits: "Waits for your answer", failed: "Failed", late: "Late" } as const satisfies Record<RitualProblem, string>;
+
+/** The state of each ritual problem: the same word, the same icon as everywhere. */
+const PROBLEM_STATES = { waits: "waits", failed: "failed", late: "late" } as const satisfies Record<RitualProblem, StateKey>;
+
+/** The state of each problem of a machine itself. */
+const CAUSE_STATES = { unreachable: "offline", retired: "quiet", version: "late", sandbox: "failed", "backup-stale": "late", "backup-failed": "failed" } as const satisfies Record<AttentionKey, StateKey>;
 
 /** "complete" reads "completed", "abandoned" reads "was abandoned". */
 function endedPhrase(outcome: string | null): string {
@@ -74,40 +86,48 @@ function lateSince(ritual: FleetDjinn): string | null {
 
 function ritualItem(machine: string, placed: PlacedRitual & { problem: RitualProblem }): LookItem {
   const { ritual, workspace, problem } = placed;
-  const head = [plain(`${ritual.title}, ${workspace}. `)];
-  const base = { kind: problem, machine, cause: null, id: anchor(machine, problem, workspace, ritual.slug), lead: LEADS[problem], command: null, glossed: [] };
+  const subject = { title: ritual.title, ritual: ritualTarget(placed), workspace, workspaceTarget: { to: "overview", ws: workspace } } as const;
+  const base = { kind: problem, machine, cause: null, id: anchor(machine, problem, workspace, ritual.slug), lead: LEADS[problem], state: PROBLEM_STATES[problem], subject, command: null, glossed: [] };
   const run = runTarget(placed);
   if (problem === "waits") {
     const asked = placed.ask === null ? [plain("Its run stopped to ask you.")] : [plain(`It asked ${counted(placed.ask.questions, "question", "questions")} `), time(placed.ask.at), plain(".")];
-    return { ...base, parts: [...head, ...asked], action: { text: "Answer", to: run ?? ritualTarget(placed) } };
+    return { ...base, parts: asked, action: { text: "Answer", to: run ?? ritualTarget(placed) } };
   }
   if (problem === "failed") {
     const failed = ritual.lastAt === null ? [plain("Its last run failed")] : [plain("Its last run failed "), time(ritual.lastAt)];
     const since = lateSince(ritual);
     // A ritual that failed and is late says both, under the worse word.
     const when = since === null ? [...failed, plain(".")] : [...failed, plain(", and it has been late for "), age(since), plain(".")];
-    return { ...base, parts: [...head, ...when], action: run === null ? { text: "Open ritual", to: ritualTarget(placed) } : { text: "Open run", to: run } };
+    return { ...base, parts: when, action: run === null ? { text: "Open ritual", to: ritualTarget(placed) } : { text: "Open run", to: run } };
   }
   const due = ritual.nextDueAt === null ? (ritual.nextDue === null ? [plain("It is late")] : [plain(`It was due on ${shortDate(ritual.nextDue)}`)]) : [plain("Due "), time(ritual.nextDueAt)];
   const last = ritual.lastAt === null ? [plain("; it has not run yet.")] : [plain(`; its last run ${endedPhrase(ritual.lastOutcome)} `), time(ritual.lastAt), plain(".")];
-  return { ...base, parts: [...head, ...due, ...last], action: { text: "Open ritual", to: ritualTarget(placed) } };
+  return { ...base, parts: [...due, ...last], action: { text: "Open ritual", to: ritualTarget(placed) } };
 }
 
-/** Where a reason of a workspace points, and the word it explains. */
+/** Where a reason of a workspace points, and the noun it is about (the icon it is drawn with). */
 interface ReasonTarget {
   to: Target | null;
+  /** The noun of the reason, for its icon. */
+  noun: TermKey | null;
+  /** The word the page explains under the list: only a vigil, a candle and a finding are explained. */
   term: TermKey | null;
 }
 
 /** Where a reason of a workspace points, and the word it explains: "2 vigils flagged" goes to the vigils. */
 function reasonTarget(reason: string, ws: string): ReasonTarget {
   const section = (name: Section, query?: Record<string, string>): Target => (query === undefined ? { to: "section", ws, section: name } : { to: "section", ws, section: name, query });
-  if (/\bcandles?\b/u.test(reason)) return { to: section("candles"), term: "candle" };
-  if (/\bvigils?\b/u.test(reason)) return { to: section("vigils"), term: "vigil" };
-  if (/\bfindings?\b/u.test(reason)) return { to: section("findings"), term: "finding" };
-  if (/\bruns? (held|waits?)\b/u.test(reason)) return { to: section("runs", { state: "held" }), term: null };
-  if (/\b(rituals?|runs?)\b/u.test(reason)) return { to: section("rituals"), term: null };
-  return { to: null, term: null };
+  if (/\bcandles?\b/u.test(reason)) return { to: section("candles"), noun: "candle", term: "candle" };
+  if (/\bvigils?\b/u.test(reason)) return { to: section("vigils"), noun: "vigil", term: "vigil" };
+  if (/\bfindings?\b/u.test(reason)) return { to: section("findings"), noun: "finding", term: "finding" };
+  if (/\bruns? (held|waits?)\b/u.test(reason)) return { to: section("runs", { state: "held" }), noun: "run", term: null };
+  if (/\b(rituals?|runs?)\b/u.test(reason)) return { to: section("rituals"), noun: /\brituals?\b/u.test(reason) ? "ritual" : "run", term: null };
+  return { to: null, noun: null, term: null };
+}
+
+/** The noun a reason of a workspace is about ("2 vigils flagged" is about vigils), for its icon; null when it names none. */
+export function reasonNoun(reason: string): TermKey | null {
+  return reasonTarget(reason, "").noun;
 }
 
 /** The reasons of a workspace as sentence parts, the words they explain, and how many reasons it left out. */
@@ -121,7 +141,7 @@ export interface ReasonParts {
 /** At most this many reasons of a workspace in a list (0.143.0): the worst ones, in the order of the health rules. */
 export const MAX_REASONS = 3;
 
-/** The reasons of a workspace, each a link when it has a place to go; a vigil or a candle reason carries the definition in its title. */
+/** The reasons of a workspace, each a link when it has a place to go and a noun's icon when it names one; a vigil or a candle reason carries the definition in its title. */
 export function reasonParts(reasons: readonly string[], ws: string, capitalFirst = false, max = MAX_REASONS): ReasonParts {
   const glossed: TermKey[] = [];
   const { shown, more } = shownReasons(reasons, max);
@@ -131,10 +151,11 @@ export function reasonParts(reasons: readonly string[], ws: string, capitalFirst
     if (index > 0) parts.push(plain(index === shown.length - 1 && more === 0 ? " and " : ", "));
     // The first reason starts a sentence.
     const reason = index === 0 && capitalFirst ? phrase.charAt(0).toUpperCase() + phrase.slice(1) : phrase;
-    const { to, term } = reasonTarget(reason, ws);
+    const { to, noun, term } = reasonTarget(reason, ws);
     if (term !== null && !glossed.includes(term)) glossed.push(term);
-    if (to === null) parts.push(plain(reason));
-    if (to !== null) parts.push(term === null ? link(reason, to) : link(reason, to, `${TERMS[term].word}: ${TERMS[term].definition}`));
+    const title = term === null ? undefined : `${TERMS[term].word}: ${TERMS[term].definition}`;
+    if (noun !== null) parts.push(termPart(noun, reason, to ?? undefined, title));
+    if (noun === null) parts.push(to === null ? plain(reason) : link(reason, to));
   }
   return { parts, glossed, more };
 }
@@ -146,11 +167,37 @@ function machineItem(machine: string, item: Attention, page: "machines" | "machi
     cause: item.key,
     id: anchor(machine, item.key),
     lead: item.lead,
+    state: CAUSE_STATES[item.key],
+    subject: null,
     parts: [plain(item.text)],
     command: item.command,
     action: page === "machine" ? null : { text: "Open machine", to: { to: "machine", host: machine, hash: "look" } },
     glossed: item.key === "sandbox" ? ["sandboxCheck"] : [],
   };
+}
+
+/** Items that share one card: one state, one lead. */
+export interface LookCard {
+  state: StateKey;
+  lead: string;
+  items: LookItem[];
+}
+
+/**
+ * The items as cards (0.144.0): ritual items of the same state on a machine
+ * share one card, so the state is said once and each ritual is a row inside
+ * it; a state with one ritual item stays a card of one. A problem of the
+ * machine itself keeps its own card, because each has its own lead ("Backup
+ * stale", "Other darius version"). Cards keep the order of the first item.
+ */
+export function lookCards(items: readonly LookItem[]): LookCard[] {
+  const cards: LookCard[] = [];
+  for (const item of items) {
+    const shared = item.subject === null ? undefined : cards.find((card) => card.state === item.state && card.items.every((one) => one.subject !== null));
+    if (shared === undefined) cards.push({ state: item.state, lead: item.lead, items: [item] });
+    if (shared !== undefined) shared.items.push(item);
+  }
+  return cards;
 }
 
 export interface LookInput {
@@ -175,34 +222,61 @@ export function lookItems({ machine, rituals, attention, page }: LookInput): Loo
 
 // --- what the need-you count of a workspace is made of ----------------------------------------------
 
+/** One thing of the need-you count: a number of a noun in a state, and where its list is. */
+export interface CountItem {
+  kind: NeedPart["kind"];
+  count: number;
+  /** The noun; null for what no noun names (an unreadable store). */
+  term: TermKey | null;
+  /** The icon of the part: the mark of its state when the state is what the person acts on (a bubble for a run to answer), else the noun's own. Decided here, once. */
+  icon: GlyphName | null;
+  /** The state word of the noun: "flagged", "lit", "to answer". */
+  state: string | null;
+  /** The state word goes after the noun ("runs to answer"). */
+  after: boolean;
+  /** The words: "2 flagged vigils". */
+  text: string;
+  /** The list it counts; null where there is none. */
+  to: Target | null;
+}
+
 const NEED_WORDS = {
-  answer: { one: "run to answer", many: "runs to answer", section: "runs", term: "run" },
-  failed: { one: "failed ritual", many: "failed rituals", section: "rituals", term: "ritual" },
-  stuck: { one: "stuck run", many: "stuck runs", section: "runs", term: "run" },
-  vigil: { one: "flagged vigil", many: "flagged vigils", section: "vigils", term: "vigil" },
-  candle: { one: "lit candle", many: "lit candles", section: "candles", term: "candle" },
-  unreadable: { one: "unreadable store", many: "unreadable stores", section: null, term: null },
-} as const satisfies Record<NeedPart["kind"], { one: string; many: string; section: Section | null; term: TermKey | null }>;
+  answer: { term: "run", icon: STATE_MARKS.waits.icon, state: "to answer", after: true, section: "runs" },
+  failed: { term: "ritual", icon: STATE_MARKS.failed.icon, state: "failed", after: false, section: "rituals" },
+  stuck: { term: "run", icon: STATE_MARKS.stuck.icon, state: "stuck", after: false, section: "runs" },
+  vigil: { term: "vigil", icon: null, state: "flagged", after: false, section: "vigils" },
+  candle: { term: "candle", icon: null, state: "lit", after: false, section: "candles" },
+  unreadable: { term: null, icon: null, state: null, after: false, section: null },
+} as const satisfies Record<NeedPart["kind"], { term: TermKey | null; icon: GlyphName | null; state: string | null; after: boolean; section: Section | null }>;
 
 /**
- * The Why of a workspace that needs you: its need-you count, then exactly
- * what that count is made of, each part a link to its section. The parts
- * sum to the count: "5 items need you: 2 runs to answer, 2 flagged vigils,
- * 1 lit candle". Empty with no part.
+ * What the need-you count of a workspace is made of, one item per kind, each
+ * with a link to its list. The items sum to the count (`countTotal`): "2
+ * runs to answer, 2 flagged vigils, 1 lit candle". Empty with no part.
  */
-export function needParts(parts: readonly NeedPart[], ws: string): ReasonParts {
-  const total = parts.reduce((sum, part) => sum + part.count, 0);
-  if (total === 0) return { parts: [], glossed: [], more: 0 };
-  const glossed: TermKey[] = [];
-  const out: Part[] = [plain(`${counted(total, "item needs", "items need")} you: `)];
-  for (const [index, part] of parts.entries()) {
+export function needItems(parts: readonly NeedPart[], ws: string): CountItem[] {
+  return parts.map((part) => {
     const words = NEED_WORDS[part.kind];
-    if (index > 0) out.push(plain(", "));
-    const text = `${String(part.count)} ${part.count === 1 ? words.one : words.many}`;
-    if (words.term !== null && (words.term === "vigil" || words.term === "candle") && !glossed.includes(words.term)) glossed.push(words.term);
-    out.push(words.section === null ? plain(text) : link(text, { to: "section", ws, section: words.section }));
-  }
-  return { parts: out, glossed, more: 0 };
+    const to: Target | null = words.section === null ? null : { to: "section", ws, section: words.section };
+    if (words.term === null) return { kind: part.kind, count: part.count, term: null, icon: null, state: null, after: false, text: `${String(part.count)} ${part.count === 1 ? "unreadable store" : "unreadable stores"}`, to };
+    return { kind: part.kind, count: part.count, term: words.term, icon: words.icon, state: words.state, after: words.after, text: termPhrase({ key: words.term, count: part.count, state: words.state, after: words.after }), to };
+  });
+}
+
+/** The sum of the counts of a strip: the number of the badge in Places. */
+export function countTotal(items: readonly CountItem[]): number {
+  return items.reduce((sum, item) => sum + item.count, 0);
+}
+
+/** "5 items need you": what a screen reader hears before the strip. */
+export function countLead(items: readonly CountItem[]): string {
+  return counted(countTotal(items), "item needs", "items need") + " you";
+}
+
+/** The words the items of a strip explain, once each: a vigil and a candle. */
+export function needGlossed(items: readonly CountItem[]): TermKey[] {
+  const terms = new Set<TermKey | null>(items.filter((item) => item.term === "vigil" || item.term === "candle").map((item) => item.term));
+  return TERM_ORDER.filter((key) => terms.has(key));
 }
 
 /** The words the items of a list explain, once each, in the order of the terms. */
@@ -240,9 +314,11 @@ function machineParts(items: readonly LookItem[], states: readonly (PeerState | 
   const online = states.filter(isOnline).length;
   const problems = items.filter((item) => item.kind === "machine");
   const lead: Part[] = [];
-  if (online === total) lead.push(plain(total === 1 ? "The machine is online." : total === 2 ? "Both machines are online." : `All ${String(total)} machines are online.`));
-  if (online < total && total === 1) lead.push(plain("The machine is not online."));
-  if (online < total && total > 1) lead.push(plain(`${String(online)} of ${counted(total, TERMS.machine.word, TERMS.machine.plural)} ${online === 1 ? "is" : "are"} online.`));
+  // The mark of the first sentence: online when all answer, else the mark of the machines that do not.
+  const missing: StateKey = states.some((state) => state === "unreachable" || state === "offline") ? "offline" : "checking";
+  if (online === total) lead.push(statePart("online", total === 1 ? "The machine is online." : total === 2 ? "Both machines are online." : `All ${String(total)} machines are online.`));
+  if (online < total && total === 1) lead.push(statePart(missing, "The machine is not online."));
+  if (online < total && total > 1) lead.push(statePart(missing, `${String(online)} of ${counted(total, TERMS.machine.word, TERMS.machine.plural)} ${online === 1 ? "is" : "are"} online.`));
   if (problems.length <= NAMED_PROBLEMS) {
     for (const item of problems) {
       const words = item.cause === null ? `${item.machine} has a problem` : PROBLEM_WORDS[item.cause](item.machine);
@@ -270,15 +346,15 @@ function ritualParts(items: readonly LookItem[], onSchedule: number, machineCoun
   const rituals = items.filter((item) => item.kind !== "machine");
   if (rituals.length === 0) {
     if (onSchedule === 0) return [plain(` darius starts no ${TERMS.ritual.word}.`)];
-    return [plain(onSchedule === 1 ? " The 1 ritual is on schedule." : ` All ${String(onSchedule)} ${TERMS.ritual.plural} are on schedule.`)];
+    return [plain(" "), statePart("schedule", onSchedule === 1 ? "The 1 ritual is on schedule." : `All ${String(onSchedule)} ${TERMS.ritual.plural} are on schedule.`)];
   }
   const lead = `${counted(rituals.length, TERMS.ritual.word, TERMS.ritual.plural)} ${rituals.length === 1 ? "needs" : "need"} a look`;
   const machines = [...new Set(rituals.map((item) => item.machine))];
   const [only] = machines;
-  if (machineCount === 1 && only !== undefined) return [plain(" "), link(lead, block(only)), plain(".")];
-  if (machines.length === 1 && only !== undefined) return [plain(` ${lead}, `), link(`all on ${only}`, block(only)), plain(".")];
+  if (machineCount === 1 && only !== undefined) return [plain(" "), termPart("ritual", lead, block(only)), plain(".")];
+  if (machines.length === 1 && only !== undefined) return [plain(" "), termPart("ritual", `${lead},`), plain(" "), link(`all on ${only}`, block(only)), plain(".")];
   const parts = machines.flatMap((machine, index) => [plain(index === 0 ? "" : ", "), link(`${String(rituals.filter((item) => item.machine === machine).length)} on ${machine}`, block(machine))]);
-  return [plain(` ${lead}: `), ...parts, plain(".")];
+  return [plain(" "), termPart("ritual", `${lead}:`), plain(" "), ...parts, plain(".")];
 }
 
 export interface HeadlineInput {

@@ -5,9 +5,11 @@ import { Link } from "react-router";
 import type { MdBlock } from "../../../src/web/api.ts";
 import type { NextLine } from "../lib/agenda.ts";
 import type { Ask, Card, DoneRow, NowRun, NowStart, Piece, Segment } from "../lib/home.ts";
+import { badgeMark } from "../lib/state-marks.ts";
 import { RUNNING } from "../lib/state-words.ts";
 import type { Excerpt } from "../lib/view.ts";
 import { AckButton } from "./ack.tsx";
+import { StateMark } from "./atoms/state-mark.tsx";
 import { KindWord } from "./chip.tsx";
 import { CheckNow } from "./check-now.tsx";
 import { Command } from "./command.tsx";
@@ -19,7 +21,7 @@ import { AskForm, EarlierAsks, HeldForm } from "./ask-form.tsx";
 import { Elapsed, Pill } from "./pulse.tsx";
 import { Receipt } from "./receipt.tsx";
 import { Row, RowList } from "./row.tsx";
-import { Fold, Status } from "./ui.tsx";
+import { Fold } from "./ui.tsx";
 
 interface PiecesProps {
   pieces: readonly Piece[];
@@ -244,7 +246,7 @@ export function CardView({ card, canWrite }: CardViewProps): React.ReactNode {
           {card.meta2 === null ? null : <p className="card-meta">{card.meta2}</p>}
         </div>
         <div className="hc-side">
-          {card.word.ink === "plain" || card.word.ink === "mute" ? null : <Status tone={card.word.ink} label={card.word.text} />}
+          {card.word.ink === "plain" || card.word.ink === "mute" ? null : <StateMark {...badgeMark({ tone: card.word.ink, label: card.word.text })} />}
           {card.side === null ? null : <span className={`card-when${card.side.ink === "plain" ? "" : ` ink-${card.side.ink}`}`}>{card.side.text}</span>}
         </div>
       </div>
