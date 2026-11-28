@@ -491,10 +491,10 @@ function assertScriptsCarryNonce(body: string, path: string): void {
 }
 
 const PAGES: ReadonlyArray<readonly [string, readonly string[]]> = [
-  ["/all", ["Two things need you.", "Needs you", `darius run answer ${HELD} 1 &quot;your answer&quot; --project demo`, `darius run answer ${HELD} 2`, "Guard soak", "seen by", "owner on phone", "testhost"]],
-  ["/findings", ["Findings", "Findings that need you of every project, worst first.", "needs you (2)", "open (4)", "all (6)", "Broken &lt;script&gt;alert(1)&lt;/script&gt; link", "Tax rate missing", "needs code", "reopened", `/w/demo/runs/${DONE}`, "Detail and history", "Close"]],
+  ["/all", ["1 run to answer", "1 flagged vigil", "Needs you", `darius run answer ${HELD} 1 &quot;your answer&quot; --project demo`, `darius run answer ${HELD} 2`, "Guard soak", "seen by", "owner on phone", "testhost"]],
+  ["/findings", ["Findings", "2 findings to decide", "needs you (2)", "open (4)", "all (6)", "Broken &lt;script&gt;alert(1)&lt;/script&gt; link", "Tax rate missing", "Needs code", "reopened", `/w/demo/runs/${DONE}`, "Detail and history", "Close"]],
   ["/findings?view=all", ["Closed by web:op on 27 Sep: known", "Reopen the finding: Shut thing", "27 Sep, closed by web:op: known", "27 Sep, closed by web:op<", "Reopened by the run of 28 Sep, now high"]],
-  ["/w/demo/findings", ["Findings", "Findings that need you in demo, worst first.", "Tax rate missing"]],
+  ["/w/demo/findings", ["Findings", "to decide", "Tax rate missing"]],
   ["/runs", ["Runs", `/w/demo/runs/${DONE}`, `/w/demo/runs/${FAILED}`, "Failed", "Complete"]],
   ["/w/demo/runs?state=failed", [`/w/demo/runs/${FAILED}`]],
   ["/w/demo/runs", ["Runs", `/w/demo/runs/${DONE}`, "All runs in demo, newest first."]],
@@ -529,11 +529,11 @@ const PAGES: ReadonlyArray<readonly [string, readonly string[]]> = [
   ],
   ["/milestones", ["demo", "/w/demo/milestones", "M7/02", "3 archived"]],
   ["/profiles", ["careful", "opus", "headless"]],
-  ["/all", ["Two things need you.", "Needs you", "Guard soak"]],
+  ["/all", ["1 run to answer", "1 flagged vigil", "Needs you", "Guard soak"]],
   ["/w/demo", ["/home/test/demo", "/w/demo/rituals/daily-report", "Latest reports", "Recent runs", "synced"]],
   ["/vigils", ["Vigils", "Coming up", "Guard soak", "step 1 failed, exit 1, 06:31", "/w/demo/vigils/soak"]],
   ["/w/demo/vigils", ["Vigils", "Guard soak", "Check broken"]],
-  ["/rituals", ["Rituals", "Coming up", "/w/demo/rituals/daily-report", "Recent runs", "All runs"]],
+  ["/rituals", ["Rituals", "Coming up", "/w/demo/rituals/daily-report", "Recent runs"]],
   ["/w/demo/rituals", ["Rituals", "/w/demo/rituals/daily-report", "/w/demo/runs"]],
   ["/milestones", ["Milestones"]],
   ["/w/demo/milestones", ["Milestones"]],
@@ -662,26 +662,33 @@ test("a late manual ritual sits in the quiet Off group of Coming up, not in Over
   assert.ok(coming.includes("Done by hand") && coming.includes("manual"), "the late manual ritual is still a row of Coming up, marked manual");
   assert.equal(coming.includes("4 days late") || coming.includes("Overdue"), false, "it is not late: it cannot run");
   assert.ok(coming.indexOf("Off") !== -1 && coming.indexOf("Off") < coming.indexOf("Done by hand"), "under the Off label");
-  assert.equal(segment(body, "late"), null, "and the late segment of the strip does not count it");
+  assert.equal(/\blate\b/u.test(calmOf(body)), false, "and the late count of the calm line does not count it");
   const workspacePage = await (await handler(new Request("http://darius.test/w/demo/rituals"), { ...context, status: () => busy })).text();
   assert.ok(workspacePage.replaceAll("<!-- -->", "").includes("Done by hand"), "the workspace section lists it in the same Coming up");
   const runs = await (await handler(new Request("http://darius.test/runs?imported=1"), { ...context, status: () => busy })).text();
   assert.ok(runs.includes(imported.run), "the runs page shows them on request");
 });
 
-test("the Candles, Vigils and Rituals titles start with the mark of their kind, the same glyph as the tab (0.134.0)", async () => {
+test("every list page's title starts with the mark of its noun, the same glyph as the tab (0.134.0, 0.145.0)", async () => {
+  const { GLYPHS } = await import("../web/app/lib/glyphs.ts");
   const marks = [
-    ["/candles", "Candles", "candle-ico"],
-    ["/w/demo/candles", "Candles", "candle-ico"],
-    ["/vigils", "Vigils", "kind-vigil"],
-    ["/w/demo/vigils", "Vigils", "kind-vigil"],
-    ["/rituals", "Rituals", "kind-ritual"],
-    ["/w/demo/rituals", "Rituals", "kind-ritual"],
+    ["/candles", "Candles", "candle"],
+    ["/w/demo/candles", "Candles", "candle"],
+    ["/vigils", "Vigils", "vigil"],
+    ["/w/demo/vigils", "Vigils", "vigil"],
+    ["/rituals", "Rituals", "ritual"],
+    ["/w/demo/rituals", "Rituals", "ritual"],
+    ["/findings", "Findings", "finding"],
+    ["/w/demo/findings", "Findings", "finding"],
+    ["/milestones", "Milestones", "milestone"],
+    ["/w/demo/milestones", "Milestones", "milestone"],
+    ["/w/demo", "demo", "workspace"],
   ] as const;
-  for (const [path, title, mark] of marks) {
+  for (const [path, title, glyph] of marks) {
     const body = (await get(path)).body.replaceAll("<!-- -->", "");
     const h1 = /<h1 class="page-title has-title-icon">(.*?)<\/h1>/su.exec(body)?.[1] ?? "";
-    assert.match(h1, new RegExp(`^<svg class="[^"]*${mark}[^"]*" width="24" height="24" viewBox="0 0 16 16"[^>]*aria-hidden="true"`, "u"), `${path}: the mark leads the title`);
+    assert.match(h1, /^<svg width="24" height="24" viewBox="0 0 16 16"[^>]*aria-hidden="true"/u, `${path}: the mark leads the title`);
+    assert.ok(h1.includes(`<path d="${GLYPHS[glyph][0]}"`), `${path}: the mark is the glyph of ${glyph}`);
     assert.ok(h1.endsWith(`</svg>${title}`), `${path}: the title stays text`);
   }
 });
@@ -730,6 +737,12 @@ function comingOf(body: string): string {
   return body.slice(start, body.indexOf("</section>", start));
 }
 
+/** The Needs a look block of the Rituals or Vigils page (0.145.0): from its id to the start of Coming up. */
+function lookOf(body: string): string {
+  const start = body.indexOf('id="attention"');
+  return start === -1 ? "" : body.slice(start, body.indexOf('id="coming-up"', start));
+}
+
 function h1Of(body: string): string {
   return (/<h1\b[^>]*>(.*?)<\/h1>/su.exec(body)?.[1] ?? "").replaceAll(/<[^>]+>/gu, "").replaceAll("<!-- -->", "");
 }
@@ -740,7 +753,7 @@ test("the workspace pages split rituals like the home page: djinns follow a skil
   const split: HostStatus = { ...STATUS, projects: [{ ...project, rituals: [...project.rituals, heartbeat] }] };
   const read = async (path: string): Promise<string> => await (await handler(new Request(`http://darius.test${path}`), { ...context, status: () => split })).text();
   const section = await read("/w/demo/rituals");
-  assert.ok(comingOf(section).includes("Heartbeat check"), "a scheduled check is listed in the Rituals section");
+  assert.ok(section.includes("Heartbeat check"), "a scheduled check is listed in the Rituals section (in Needs a look when it needs a look, else in Coming up)");
   const overview = await read("/w/demo");
   const reports = overview.indexOf('id="reports"');
   assert.ok(reports !== -1, "the Overview has Latest reports");
@@ -776,9 +789,9 @@ test("a run open far past the run timeout shows as possibly stuck, against the s
   const nowRows = home.slice(home.indexOf('id="now"'), home.indexOf("<aside"));
   assert.match(nowRows, new RegExp(`/w/demo/runs/${FRESH}`, "u"), "Now lists the fresh run");
   assert.doesNotMatch(nowRows, new RegExp(STUCK, "u"), "the stuck run has its card in Needs you, not a row in Now");
-  assert.match(needs, new RegExp(`id="stuck-${STUCK}".*href="/w/demo/runs/${STUCK}".*stuck, 12 h`, "su"), "a Needs you card that opens the run");
+  assert.match(needs, new RegExp(`id="stuck-${STUCK}".*href="/w/demo/runs/${STUCK}".*Running for 12 h`, "su"), "a Needs you row that opens the run and says how long it ran");
   assert.doesNotMatch(needs, new RegExp(FRESH, "u"), "none for the fresh run");
-  assert.ok(home.includes("Three things need you."), "held, stuck and flagged count");
+  assert.equal(headlineOf(home), "1 run to answer, 1 stuck run and 1 flagged vigil need you.", "held, stuck and flagged count");
 });
 
 test("the run page title: the report heading for a complete run, the ritual title otherwise", async () => {
@@ -790,32 +803,38 @@ test("the run page title: the report heading for a complete run, the ritual titl
   }
 });
 
-test("Places counts the things that need you, like the verdict: not questions", async () => {
+test("Places counts the things that need you, like the headline: not questions", async () => {
   const page = await get("/w/demo");
   assert.ok(page.body.includes("2 needs you") || page.body.includes("2 need you"), "the workspace entry names the number");
   assert.match(page.body, /<span class="places-need">2 need you<\/span>/u, "All workspaces says 2 need you");
-  assert.equal(h1Of((await get("/all")).body), "Two things need you.", "the same number as the verdict");
+  assert.equal(headlineOf((await get("/all")).body), "1 run to answer and 1 flagged vigil need you.", "the same number as the badges");
 });
 
-/** The count of one segment of the home status strip, or null when the segment is absent. */
-function segment(body: string, label: string): string | null {
-  return new RegExp(`<span class="pill-n">(\\d+)</span><span class="pill-l">${label}</span>`, "u").exec(body)?.[1] ?? null;
+/** The headline sentence under the title of an Overview (0.145.0), as plain text: the counted parts and the calm end. */
+function headlineOf(body: string): string {
+  return (/<p class="fl-headline headline">(.*?)<\/p>/su.exec(body.replaceAll("<!-- -->", ""))?.[1] ?? "").replaceAll(/<[^>]+>/gu, "");
 }
 
-test("the busy home page: the verdict in words, the status strip, one card per thing, the health line", async () => {
+/** The calm line under the headline (0.145.0): the running, late and due counts, the next item and the machines, as plain text. */
+function calmOf(body: string): string {
+  return (/<p class="ov-calm text-muted">(.*?)<\/p>/su.exec(body.replaceAll("<!-- -->", ""))?.[1] ?? "").replaceAll(/<[^>]+>/gu, "");
+}
+
+test("the busy home page: the headline with its counted parts, one Attention row per thing, the calm line, the health line", async () => {
   const body = (await get("/all")).body.replaceAll("<!-- -->", "");
-  assert.equal(h1Of(body), "Two things need you.");
-  assert.match(body, /<h1 class="verdict-h ink-bad">/u, "a flagged vigil makes the verdict red");
-  assert.ok(body.includes('<a href="#needs" class="pill tone-wait">'), "the strip links the held card");
-  assert.ok(body.includes('href="#flagged-demo-soak"'), "the strip links the flagged card");
-  assert.equal(segment(body, "need you"), "1");
-  assert.equal(segment(body, "flagged"), "1");
-  assert.equal(segment(body, "running"), null, "a zero is left out");
-  assert.equal(segment(body, "failed"), null);
+  assert.equal(headlineOf(body), "1 run to answer and 1 flagged vigil need you.");
+  assert.equal(h1Of(body), "Overview", "the title is the page, not a verdict");
+  assert.equal(body.includes("verdict-h"), false, "no verdict in words");
+  assert.equal(body.includes("pulse-line"), false, "no status strip: the headline is the one summary");
+  assert.ok(body.includes('<a class="term term-run term-link" href="/all#needs"'), "each counted part links to the Needs you block");
+  assert.match(body, /<section class="section sec-needs" id="needs">.*?Needs you.*?<span class="block-head-count"> 2<\/span>/su, "the block counts the same two");
+  assert.match(body, /<li id="held-[A-Z0-9]+" class="att tone-wait">.*?Waits for your answer/su, "the held run is an Attention card");
+  assert.ok(body.includes('id="flagged-demo-soak"'), "the flagged vigil is a row with its anchor");
+  assert.equal(calmOf(body).includes("running"), false, "a zero is left out of the calm line");
   assert.match(body.replaceAll(/<[^>]+>/gu, ""), /Timer ok, last run 1 h ago\. Synced 5 min ago\./u, "the newest run the timer started, and the sync");
   assert.equal(body.includes("Watch"), false, "no gauges");
   assert.equal(body.includes("Recent runs"), false, "the run list lives on /runs");
-  assert.equal(body.match(/<article id="[a-z]+-/gu)?.length, 2, "one card per thing: the held run and the flagged vigil");
+  assert.equal(body.match(/<li id="(?:held|flagged)-[^"]+" class="att(?: tone-[a-z]+)?"/gu)?.length, 2, "one row per thing: the held run and the flagged vigil");
   assert.equal(body.includes(`/w/demo/runs/${DONE}`), false, "an older run of a held djinn does not show");
 });
 
@@ -837,17 +856,14 @@ test("the quiet home page: Nothing needs you, the last night card, and the self-
     ],
   };
   const body = (await (await handler(new Request("http://darius.test/all"), { ...context, status: () => quiet })).text()).replaceAll("<!-- -->", "");
-  assert.equal(h1Of(body), "Nothing needs you.");
-  assert.match(body, /<h1 class="verdict-h ink-ok">/u);
-  assert.ok(body.includes('<p class="verdict-sub">Mon 28 Sep, 11:00</p>'), "the sub line is the host clock only");
-  assert.match(body, /class="nextup".*?<span class="nextup-t">Daily &lt;script&gt;alert\(1\)&lt;\/script&gt; report<\/span><span class="nextup-w">tomorrow<\/span>/su, "the Next line: what is next, derived from nextDue");
+  assert.equal(headlineOf(body), "Nothing needs you.");
+  assert.match(calmOf(body), /Next: Daily &lt;script&gt;alert\(1\)&lt;\/script&gt; report, tomorrow\./u, "the Next item ends the calm line: what is next, derived from nextDue");
   assert.equal(body.includes('id="needs"'), false, "nothing needs you: no Needs you section, and no Quiet line");
   assert.equal(body.includes("Quiet."), false);
   assert.ok(body.includes("Last ritual run 1 h ago, complete."), "the last run moved into the health line");
   assert.ok(body.includes("Done lately"), "the completed djinn");
   assert.equal(body.includes("Findings heading"), false, "Done lately rows carry no report excerpt (ui-next)");
-  assert.equal(segment(body, "flagged"), null, "the self-test vigil does not count");
-  assert.equal(segment(body, "need you"), null, "a zero segment does not render");
+  assert.equal(body.includes("flagged vigil"), false, "the self-test vigil does not count");
   assert.ok(body.includes("Self-test: heartbeat ran 1 h ago. 1 vigil flagged."), "one muted line at the end of Places");
   assert.equal(body.includes("date failed"), false, "no card for the self-test vigil");
   const page = await (await handler(new Request("http://darius.test/w/darius-selftest"), { ...context, status: () => quiet })).text();
@@ -885,11 +901,13 @@ test("a failed run: both pages say what happens next, then who acknowledged it; 
   }
   const done = await read(`/w/demo/runs/${DONE}`, open);
   assert.equal(done.includes("What happens next"), false, "a complete run has no next step");
-  assert.match(await read("/w/demo", open), /id="reports".*<li class="rw rw-rail tone-bad">.*<span class="rw-state tone-bad">Failed<\/span>/su, "the latest-report row shows an open failure in the failure colour, with a rail");
+  assert.match(await read("/w/demo", open), /id="reports".*<tr class="lt-row lt-rail tone-bad">.*<span class="state-mark tone-bad[^"]*">.*?<span class="state-mark-word">Failed<\/span>/su, "the latest-report row shows an open failure in the failure colour, with a rail");
   const needed = await read("/all", open);
-  assert.equal(h1Of(needed), "One thing needs you.");
+  assert.equal(headlineOf(needed), "1 failed ritual needs you.");
   assert.ok(needed.includes(`id="failed-demo-daily-report"`), "an open failure needs the operator");
-  assert.match(comingOf(await read("/rituals", open)), /Tomorrow.*<li class="rw rw-rail tone-bad">.*<span class="rw-state tone-bad">Failed<\/span>/su, "Coming up puts the failed djinn tomorrow, in the failure colour");
+  const rituals = await read("/rituals", open);
+  assert.match(lookOf(rituals), /<span class="state-mark tone-bad">.*?<span class="state-mark-word">Failed<\/span>.*Its last run failed today/su, "Needs a look leads with the failed ritual, in the failure colour");
+  assert.equal(comingOf(rituals).includes("Failed"), false, "a problem shows once: Coming up leaves the failed ritual out");
 
   const seen = setup(ack);
   for (const path of [`/w/demo/runs/${FAILED}`, "/w/demo/rituals/daily-report"]) {
@@ -903,17 +921,18 @@ test("a failed run: both pages say what happens next, then who acknowledged it; 
   for (const path of ["/all", "/rituals", "/runs", "/w/demo", "/w/demo/rituals/daily-report", `/w/demo/runs/${FAILED}`]) {
     const page = await read(path, seen);
     assert.match(page, /<span class="(?:status|rw-state) tone-idle">Failed, seen<\/span>|<span class="state-mark tone-idle(?: lt-word)?"><svg class="state-mark-ico"[^>]*>.*?<\/svg><span class="state-mark-word">Failed, seen<\/span><\/span>/su, `${path}: the grey word`);
-    for (const red of ["tone-bad", "edge-bad", "ink-bad"]) assert.equal(page.includes(red), false, `${path}: no ${red}`);
+    // The state chips of the Runs filter are controls, not the failure: each has the mark of its state.
+    const items = page.replace(/<nav aria-label="Filter".*?<\/nav>/su, "");
+    for (const red of ["tone-bad", "edge-bad", "ink-bad"]) assert.equal(items.includes(red), false, `${path}: no ${red}`);
   }
   const card = await read("/w/demo", seen);
-  assert.match(card, /id="reports".*<li class="rw">.*Failed, seen.*Acknowledged by owner at 10:30: known &lt;script&gt;alert\(1\)&lt;\/script&gt; outage\./su, "the latest-report row is grey and has no rail, with the acknowledgement");
+  assert.match(card, /id="reports".*<tr class="lt-row">.*Acknowledged by owner at 10:30: known &lt;script&gt;alert\(1\)&lt;\/script&gt; outage\..*Failed, seen/su, "the latest-report row is grey and has no rail, with the acknowledgement");
   const home = await read("/all", seen);
-  assert.equal(h1Of(home), "Nothing needs you.");
+  assert.equal(headlineOf(home), "Nothing needs you.");
   const coming = comingOf(await read("/rituals", seen));
-  assert.match(coming, /<li class="rw">.*<span class="rw-state tone-idle">Failed, seen<\/span>/su, "Coming up says so, in grey");
+  assert.match(coming, /<li class="rw">.*<span class="state-mark tone-idle">.*?<span class="state-mark-word">Failed, seen<\/span>/su, "Coming up says so, in grey");
   assert.equal(coming.includes("tone-bad"), false, "no failure colour in Coming up");
   assert.equal(home.includes(`id="failed-`), false, "no Needs you card");
-  assert.match(home, /<h1 class="verdict-h ink-ok">/u);
   assert.match(home, /Done lately.*<li id="done-demo-daily-report" class="rw">/su, "a plain Done lately row");
   assert.equal(home.includes("known &lt;script&gt;alert(1)&lt;/script&gt; outage"), false, "a Done lately row is one line: the acknowledgement text is not repeated (ui-next)");
 });
@@ -923,7 +942,7 @@ test("the ritual page says where a pinned ritual runs", async () => {
   const pinned = { ...project.rituals[0]!, host: "host-b" };
   const ctx: WebContext = { ...context, ritual: (name, slug) => (name === "demo" && slug === "daily-report" ? { ...RITUAL, row: pinned } : null) };
   const page = (await (await handler(new Request("http://darius.test/w/demo/rituals/daily-report"), ctx)).text()).replaceAll("<!-- -->", "");
-  assert.ok(page.includes(`Runs on <code class="inline-code">host-b</code> only; the timer of any other machine skips it.`));
+  assert.match(page, /Runs on <span class="entity entity-machine">.*?<a href="\/machines\/host-b"[^>]*>host-b<\/a><\/span> only; the timer of any other machine skips it\./su, "the machine is an entity link to its page");
   assert.equal((await get("/w/demo/rituals/daily-report")).body.includes("Runs on"), false, "no pin, no line");
 });
 
@@ -940,16 +959,16 @@ test("a manual ritual reads \"manual ritual\" with the hand, has a note box with
   const manual = { ...project.rituals[0]!, slug: "by-hand", title: "Done by hand", mode: "off", skill: null, heldRun: null, overdueDays: 13, nextDue: "2026-09-15" };
   const ctx: WebContext = { ...context, ritual: (name, slug) => (name === "demo" && slug === "by-hand" ? { ...RITUAL, row: manual, policy: { ...RITUAL.policy, mode: "off" } } : null) };
   const page = (await (await handler(new Request("http://darius.test/w/demo/rituals/by-hand"), ctx)).text()).replaceAll("<!-- -->", "");
-  assert.match(page, /<span class="kind-word c-manual"><svg class="kind-icon kind-manual"[^>]*>.*?<\/svg>manual ritual<\/span>/su, "one coloured word with the hand: manual ritual");
+  assert.match(page, /<span class="term term-ritual"><svg class="term-ico term-ico-state"[^>]*>.*?<\/svg><span class="term-text">manual ritual<\/span><\/span>/su, "one word with the hand: manual ritual");
   assert.equal(page.includes("chip-x c-ritual"), false, "no kind chip boxes");
-  assert.ok(page.includes('<span class="rw-state tone-late">13 days late</span>'), "the state word in the vocabulary");
+  assert.match(page, /<span class="state-mark tone-late"><svg [^>]*>.*?<\/svg><span class="state-mark-word">13 days late<\/span>/su, "the state word in the vocabulary");
   assert.ok(page.includes('<h1 class="page-title page-title-sans">'), "the title is sans");
   assert.ok(page.includes("darius does not start this ritual (mode off). You run it by hand; darius tracks the schedule."), "the note box");
   assert.ok(page.includes('<code class="inline-code">darius ritual set by-hand --mode report ...</code>'), "and the way to let darius run it");
   assert.match(page, /<details class="fold scroll-mt-20" open=""><summary>Instructions<\/summary>/u, "Instructions are open for a ritual done by hand");
   assert.match(page, /<details class="fold scroll-mt-20"><summary>Rules/u, "Rules stay closed");
   const auto = (await get("/w/demo/rituals/daily-report")).body;
-  assert.ok(auto.includes('<span class="kind-word c-ritual">'), "an automatic ritual reads ritual");
+  assert.match(auto, /<span class="term term-ritual"><svg [^>]*>.*?<\/svg><span class="term-text">ritual<\/span>/su, "an automatic ritual reads ritual");
   assert.equal(auto.includes("c-manual"), false, "and has no manual mark");
   assert.match(auto, /<details class="fold scroll-mt-20"><summary>Instructions/u, "its instructions stay closed");
 });
@@ -1041,7 +1060,7 @@ test("a run with a result: the banner, tiles, the question with the ack command,
   const page = await readPage(`/w/demo/runs/${ASKS}`, ctx);
   assert.equal(page.includes(EVIL), false, "result text never becomes a script");
   assert.equal(h1Of(page), "Findings heading", "the report heading stays the title");
-  assert.ok(page.includes('<span class="rw-state tone-wait">Waits for your answer</span>'), "the run state asks");
+  assert.match(page, /<span class="state-mark tone-wait"><svg [^>]*>.*?<\/svg><span class="state-mark-word">Waits for your answer<\/span>/su, "the run state asks");
 
   const result = page.indexOf('<h2 class="label">Result</h2>');
   const questions = page.indexOf('<h2 class="label">Questions for you</h2>');
@@ -1050,7 +1069,7 @@ test("a run with a result: the banner, tiles, the question with the ack command,
   const report = page.indexOf('<h2 class="label">Report</h2>');
   assert.ok(result !== -1 && result < questions && questions < found && found < changed && changed < report, JSON.stringify([result, questions, found, changed, report]));
 
-  assert.match(page, /<div class="card card-accent result-banner edge-wait"><span class="status tone-wait">.*?Needs attention<\/span>/su, "the banner in the waiting tone, with the word");
+  assert.match(page, /<div class="card card-accent result-banner edge-wait"><span class="state-mark tone-wait">.*?Needs attention<\/span>/su, "the banner in the waiting tone, with the word");
   assert.ok(page.includes("37 posts checked &lt;script&gt;alert(1)&lt;/script&gt;; 1 critical fixed, 1 question."), "the summary as text");
   assert.match(textOf(page), /Posts checked37/u);
   assert.match(page, /<div class="tile tone-late">.*?Stale cards.*?2<span class="tile-u">cards<\/span>.*?warning/su, "a toned tile says its tone in words");
@@ -1059,7 +1078,8 @@ test("a run with a result: the banner, tiles, the question with the ack command,
   assert.ok(asked.includes("Delete the two old landing pages &lt;script&gt;alert(1)&lt;/script&gt; now?"));
   assert.ok(asked.includes("Recommended:") && asked.includes("Yes, delete them."));
   assert.ok(asked.includes(`darius run ack ${ASKS} --answer 1=&quot;your answer&quot; --project demo`), "the command that records the decision");
-  assert.ok(asked.includes("card card-accent next edge-wait"));
+  assert.ok(asked.includes('class="att tone-wait"') && asked.includes("1 question waits for your answer."), "the question is an Attention card in the waiting tone, with its sentence");
+  assert.ok(/<details class="att-foot" open="">\s*<summary class="act-btn att-foot-sum">Answer<\/summary>/u.test(asked), "its Answer form is the open foot of the row");
 
   const items = textOf(between(page, found, changed));
   const order = ["site-a", "Broken link on the pricing page", "Wrong opening hours", "Minor typo", "site-c", "Price table outdated", "Other items", "Loose item"].map((text) => items.indexOf(text));
@@ -1173,7 +1193,7 @@ const EARLIER: AskSeed[] = [
 test("older open asks of the same ritual fold under the newest card: a count, an answer form each, and one confirm with the real count", async () => {
   const ctx = stackContext(EARLIER);
   const home = await readPage("/all", ctx);
-  assert.equal(h1Of(home), "Two things need you.", "the ritual shows once, the other ritual's ask is its own card");
+  assert.equal(headlineOf(home), "2 runs to answer need you.", "the ritual shows once, the other ritual's ask is its own card");
   const card = cardOf(home, `asks-${ASK_ID(9)}`);
   assert.ok(card.includes("<summary>3 earlier asks</summary>"), "the acknowledged, the other ritual's and the no-question runs do not count");
   const fold = between(card, card.indexOf("<summary>3 earlier asks</summary>"), card.length);
@@ -1212,7 +1232,7 @@ test("when the newest run asks nothing, the newest older open ask is the card, s
     { id: ASK_ID(10), at: "2026-09-26T08:10:00.000Z", questions: 1 },
   ];
   const home = await readPage("/all", stackContext(seeds));
-  assert.equal(h1Of(home), "One thing needs you.");
+  assert.equal(headlineOf(home), "1 run to answer needs you.");
   const card = cardOf(home, `asks-${ASK_ID(11)}`);
   assert.ok(card.includes("Send answer") && card.includes("<summary>1 earlier ask</summary>") && card.includes(`href="/w/demo/runs/${ASK_ID(10)}"`));
   assert.equal(home.includes(`id="asks-${ASK_ID(10)}"`), false);
@@ -1378,7 +1398,7 @@ test("a held run without a question shows no form", async () => {
   const home = await readPage("/all", heldContext({ questions: [], holdFrom: 0 }));
   const card = cardOf(home, `held-${HELD}`);
   assert.equal(card.includes("<form"), false);
-  assert.ok(card.includes("The run waits for your answer, but it has no question"));
+  assert.ok(card.includes("but it has no question. Resume or close it from the command line."));
 });
 
 test("the held form's rules: the current hold, the body Answer and resume posts, the notice", () => {
@@ -1500,27 +1520,26 @@ test("a result without questions shows no question card and no ack command", asy
   const quiet: RunResult = { ...RESULT, status: "ok", questions: [], items: [], actions: [], metrics: [] };
   const ctx: WebContext = { ...context, run: (name, run) => (name === "demo" && run === DONE ? runDetail(RUNS[2]!, quiet) : null) };
   const page = await readPage(`/w/demo/runs/${DONE}`, ctx);
-  assert.match(page, /<div class="card card-accent result-banner edge-ok"><span class="status tone-ok">.*?Result ok<\/span>/su);
+  assert.match(page, /<div class="card card-accent result-banner edge-ok"><span class="state-mark tone-ok">.*?Result ok<\/span>/su);
   for (const absent of ["Questions for you", "What it found", "What it changed", "darius run ack"]) assert.equal(page.includes(absent), false, absent);
 });
 
 test("a run that asks: an Asks you card on home, tags in the lists, and no page calls it complete", async () => {
   const ctx = asksContext(null);
   const home = await readPage("/all", ctx);
-  assert.equal(h1Of(home), "One thing needs you.");
-  assert.match(home, /<h1 class="verdict-h ink-wait">/u, "the waiting tone");
-  assert.ok(home.includes('<a href="#needs" class="pill tone-wait">') && home.includes(`<article id="asks-${ASKS}"`), "the strip links the Needs you section, which holds the card");
-  const cardAt = home.indexOf(`<article id="asks-${ASKS}"`);
-  const card = between(home, cardAt, home.indexOf("</article>", cardAt));
-  assert.ok(card.includes("card-accent edge-wait"), "a waiting edge");
+  assert.equal(headlineOf(home), "1 run to answer needs you.");
+  assert.ok(home.includes('href="/all#needs"') && home.includes(`id="asks-${ASKS}"`), "the headline links the Needs you block, which holds the card");
+  const card = cardOf(home, `asks-${ASKS}`);
+  assert.ok(card.includes('class="att tone-wait"'), "a waiting card");
   assert.ok(card.includes("Waits for your answer"));
   assert.ok(card.includes(`href="/w/demo/runs/${ASKS}"`), "it opens the run");
   assert.ok(card.includes("Daily &lt;script&gt;alert(1)&lt;/script&gt; report"), "the ritual label");
-  assert.ok(card.includes("demo, by timer, 1 question"), "the question count");
+  assert.ok(card.includes("asks you 1 question."), "the question count, in the sentence");
+  assert.ok(card.includes('href="/w/demo"'), "the workspace is a link");
   assert.ok(card.includes("Delete the two old landing pages &lt;script&gt;alert(1)&lt;/script&gt; now?") && card.includes("Yes, delete them."), "the question and its recommendation");
   assert.equal(card.includes("darius run ack"), false, "the terminal command moved to the run page");
   assert.equal(home.includes('id="done-demo-daily-report"'), false, "the run shows once, not also under Done lately");
-  assert.match(comingOf(await readPage("/rituals", ctx)), /<li class="rw rw-rail tone-wait">.*<span class="rw-state tone-wait">Waits for your answer<\/span>/su, "Coming up says so");
+  assert.match(lookOf(await readPage("/rituals", ctx)), /<span class="state-mark tone-wait">.*?<span class="state-mark-word">Waits for your answer<\/span>/su, "Needs a look says so");
   assert.match(home, /<span class="places-need">1 needs you<\/span>/u, "Places counts the thing that needs you");
 
   const runs = await readPage("/runs", ctx);
@@ -1534,7 +1553,7 @@ test("a run that asks: an Asks you card on home, tags in the lists, and no page 
   assert.ok(ritual.includes('<div class="card card-accent edge-wait">'), "the latest report card waits");
 
   const project = await readPage("/w/demo", ctx);
-  assert.match(project, /id="reports".*?<li class="rw rw-rail tone-wait">.*?Waits for your answer/su, "the latest-report row waits, with a rail");
+  assert.match(project, /id="reports".*?<tr class="lt-row lt-rail tone-wait">.*?Waits for your answer/su, "the latest-report row waits, with a rail");
   for (const page of [home, runs, ritual, project]) assert.equal(page.includes(EVIL), false);
 });
 
@@ -1599,11 +1618,12 @@ function failedContext(outcome: string, acknowledged: Acknowledgement | null): W
   };
 }
 
-/** The Needs you card with `id`, from its opening tag to its end. */
+/** The Needs you row with `id` (0.145.0: an Attention card or a row of one), from its opening tag to the next row or the end of the block. */
 function cardOf(home: string, id: string): string {
-  const at = home.indexOf(`<article id="${id}"`);
+  const at = home.indexOf(`<li id="${id}"`);
   assert.notEqual(at, -1, `a card ${id}`);
-  return between(home, at, home.indexOf("</article>", at));
+  const ends = [home.indexOf('<li id="', at + 1), home.indexOf('<li class="att', at + 1), home.indexOf("</section>", at)].filter((end) => end !== -1);
+  return between(home, at, Math.min(...ends));
 }
 
 const ACK_BUTTON = /<button type="submit" class="st-btn st-btn-small" aria-label="Acknowledge: [^"]*">Acknowledge<\/button>/u;
@@ -1706,12 +1726,13 @@ test("an answered result: the decision replaces the command, home is quiet, the 
   const page = await readPage(`/w/demo/runs/${ASKS}`, ctx);
   assert.ok(page.includes("Answered by owner at 10:30: yes, delete &lt;script&gt;alert(1)&lt;/script&gt;."), "who, when and the decision");
   assert.equal(page.includes("darius run ack"), false, "no command once answered");
-  assert.ok(page.includes("card card-accent next edge-idle"), "the question card is quiet");
+  assert.ok(page.includes('<div class="card next">'), "the question card is quiet: a plain card, no Attention and no answer form");
+  assert.equal(page.includes('class="att tone-wait"'), false, "nothing waits any more");
   assert.ok(page.includes("Complete</span>"), "the run is complete again");
   assert.equal(page.includes(EVIL), false);
 
   const home = await readPage("/all", ctx);
-  assert.equal(h1Of(home), "Nothing needs you.");
+  assert.equal(headlineOf(home), "Nothing needs you.");
   assert.equal(home.includes(`id="asks-`), false);
   assert.match(home, /Done lately.*<li id="done-demo-daily-report" class="rw">.*Answered by owner at 10:30/su, "a plain Done lately row with the decision");
   assert.equal(home.includes('class="count tone-wait"'), false, "no badge");
@@ -1754,7 +1775,7 @@ test("Coming up and Waiting on an event: dated vigils join the agenda, event vig
     assert.ok(waiting.includes("Event soak") && waiting.includes("the first deploy &lt;script&gt;"), `${path}: the event vigil waits, as text`);
     assert.equal(waiting.includes(EVIL), false, `${path}: store text stays text`);
   }
-  assert.match(await read("/all"), /<a [^>]*href="\/vigils#coming-up"[^>]*>.*?<span class="pill-n">1<\/span><span class="pill-l">vigils due<\/span>/su, "the strip counts the vigils that are late or due today, not the one that waits on an event");
+  assert.match(await read("/all"), /<a [^>]*href="\/vigils#coming-up"[^>]*>1 vigil due<\/a>/u, "the calm line counts the vigils that are late or due today, not the one that waits on an event");
 });
 
 test("a flagged vigil row names the failed step and why, and links to the vigil page (0.85.0)", async () => {
@@ -1780,7 +1801,7 @@ test("the vigil page: the failure block, the output as text in a pre, the last s
   assert.deepEqual(crumbsOf(page.body).map((step) => step.text), ["Workspaces", "demo", "Vigils", "Guard soak"]);
   assert.ok(text.includes("Why flagged") && text.includes("Last sweeps"));
   const plain = text.replaceAll(/<[^>]+>/gu, "");
-  for (const part of ["Step1: the page", "Commandcurl -sf http://localhost/", "Expectedexit 0", "Resultfail, exit 1", "Machinehost-a", "Check broken: the check itself failed"]) assert.ok(plain.includes(part), part);
+  for (const part of ["Step 1: the page", "fail, exit 1.", "Commandcurl -sf http://localhost/", "Expectedexit 0", "Machinehost-a", "Check broken: the check itself failed"]) assert.ok(plain.includes(part), part);
   const pre = /<pre class="code-block">(.*?)<\/pre>/su.exec(text)?.[1] ?? "";
   assert.ok(pre.includes("curl: (22) the page said &lt;b&gt;bold&lt;/b&gt; &amp; &quot;more&quot;"), "the output is text in a pre");
   assert.ok(pre.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), "HTML-looking output is escaped");
@@ -1905,10 +1926,10 @@ test("the frame: a drawer button naming the scope, Places, and six tabs: Overvie
   assert.ok(linkTo(allTabs, "/milestones")?.includes('aria-current="page"'), "the Milestones tab is lit");
   // The badges: vigils due today or late, rituals late.
   const rituals = await readWith("/rituals", {}, lateStatus());
-  assert.match(navOf(rituals.body, "Tabs"), /<span class="tab-bdg tone-late" title="1 late">/u, "the ritual is one day late");
+  assert.match(navOf(rituals.body, "Tabs"), /<span class="state-mark tone-late state-mark-badge" title="1 late">/u, "the ritual is one day late");
   assert.ok(linkTo(navOf(rituals.body, "Tabs"), "/rituals")?.includes('aria-current="page"'), "the Rituals tab is lit");
   assert.equal(rituals.body.includes("due today or late"), false, "no vigil is due today or late");
-  assert.match(navOf(rituals.body, "Tabs"), /<span class="tab-bdg tone-wait" title="2 need you">/u, "the Findings tab counts what needs you");
+  assert.match(navOf(rituals.body, "Tabs"), /<span class="state-mark tone-wait state-mark-badge" title="3 open findings">/u, "the Findings tab counts the open findings: needs-you (2) plus open (3 in all), the number of the calm line");
 });
 
 test("the host line says \"this machine\" for the loopback viewer, and the name of any other viewer as it is", async () => {
@@ -1944,7 +1965,7 @@ test("Places: Overview, Machines, Workspaces, each workspace on one line; only t
   assert.ok(linkTo(places, "/w/demo/rituals")?.includes('aria-current="page"'), "the Rituals row is lit");
   assert.equal([...places.matchAll(/aria-current="page"/gu)].length, 1, "one row is lit");
   assert.match(places, /<span class="places-need">2 need you<\/span>/u, "the Overview row counts what needs you");
-  assert.match(places, /<span class="tab-bdg tone-wait" title="2 need you">/u, "a workspace row and the section rows carry the counts");
+  assert.match(places, /<span class="state-mark tone-wait state-mark-badge" title="2 need you">/u, "a workspace row and the section rows carry the counts");
   assert.doesNotMatch(places, /all clear/u, "a quiet workspace has no line of its own");
   assert.match(scopeRow(places, "/w/atlas") ?? "", /title="atlas: [A-Z]/u, "the health word is in the title");
   assert.deepEqual(hrefsOf(places.slice(places.indexOf('class="places-foot"'))).slice(0, 2), ["/profiles", "/settings"]);
@@ -1996,7 +2017,7 @@ test("a page in no workspace points the tabs at the last scope (the cookie dariu
 test("an error page offers a way back to the last scope", async () => {
   const response = await handler(new Request("http://darius.test/nope", { headers: { Cookie: "darius_scope=demo" } }), context);
   const body = (await response.text()).replaceAll("<!-- -->", "");
-  assert.match(body, /<a class="back" href="\/w\/demo"/u, "the link goes to the Overview of the last scope");
+  assert.match(body, /<a class="act-btn[^"]*" href="\/w\/demo"[^>]*>Back to demo/u, "the button goes to the Overview of the last scope");
   assert.ok(body.includes("Back to demo"));
   assert.ok((await get("/nope")).body.includes("Back to All workspaces"));
 });
@@ -2021,13 +2042,13 @@ test("showSelftest hides the self-test workspace from Places, the badges and the
   assert.equal(off.body.includes("Self-test vigil"), false, "no row in the all-workspaces list");
   assert.equal(off.body.includes('<span class="places-name">darius-selftest</span>'), false, "not in Places");
   assert.equal(off.body.includes("due today or late"), false, "not in the badge");
-  assert.equal(h1Of((await readWith("/all", {}, status)).body), "Two things need you.", "not in the verdict");
+  assert.equal(headlineOf((await readWith("/all", {}, status)).body), "1 run to answer and 1 flagged vigil need you.", "not in the headline");
   assert.ok(navOf((await readWith("/all", {}, status)).body, "Places").includes("Self-test:"), "its line stays in the host line of Places");
   const on = await readWith("/vigils", { selftest: "1" }, status);
   assert.ok(on.body.includes("Self-test vigil"), "the row shows");
   assert.ok(on.body.includes('<span class="places-name">darius-selftest</span>'), "it is in Places");
-  assert.match(on.body, /<span class="tab-bdg tone-wait" title="1 due today or late">/u, "it counts");
-  assert.equal(h1Of((await readWith("/all", { selftest: "1" }, status)).body), "Three things need you.", "and needs you");
+  assert.match(on.body, /<span class="state-mark tone-wait state-mark-badge" title="1 due today or late">/u, "it counts");
+  assert.equal(headlineOf((await readWith("/all", { selftest: "1" }, status)).body), "1 run to answer and 2 flagged vigils need you.", "and needs you");
   assert.equal((await readWith("/w/darius-selftest", {}, status)).status, 200, "its own address always works");
 });
 
@@ -2041,7 +2062,7 @@ test("/all is always all workspaces, whatever the default workspace is", async (
   assert.ok(linkTo(set.body, "/all") !== null, "all workspaces have an address of their own");
   const all = await readWith("/all", { ws: "demo" }, status);
   assert.match(all.body, /<span class="topbar-now">Overview<\/span>/u);
-  assert.equal(h1Of(all.body), "Two things need you.");
+  assert.equal(headlineOf(all.body), "1 run to answer and 1 flagged vigil need you.");
   const ghost = await readWith("/all", { ws: "gone" }, status);
   assert.match(ghost.body, /<span class="topbar-now">Overview<\/span>/u, "a default that this host does not have is ignored");
 });
@@ -2160,8 +2181,9 @@ test("the backups tab: the remote copy says at once whether there is one", async
   assert.equal(body.includes(">Test the bucket</button>"), false, "no bucket test without a bucket");
 });
 
+/** The ways to close a finding on a page: the button of an open row, and the "Close finding" fold of a row that needs you (0.145.0). */
 function count(body: string): number {
-  return body.split('aria-label="Close the finding').length - 1;
+  return body.split('aria-label="Close the finding').length - 1 + (body.match(/att-foot-sum">Close finding</gu) ?? []).length;
 }
 
 test("the findings page: the view, project, ritual and severity filters, closed and fixed rows without a Close button, store text as text", async () => {
@@ -2170,7 +2192,7 @@ test("the findings page: the view, project, ritual and severity filters, closed 
   assert.equal(needs.body.includes("Old banner"), false);
   assert.equal(count(needs.body), 2, "a Close button on each");
   const open = await get("/findings?view=open");
-  assert.ok(open.body.includes("Old banner") && open.body.includes("Old feed") && open.body.includes(">stale<"));
+  assert.ok(open.body.includes("Old banner") && open.body.includes("Old feed") && open.body.includes(">Stale<"));
   assert.equal(open.body.includes("Shut thing"), false);
   const all = await get("/findings?view=all");
   assert.ok(all.body.includes("Shut thing") && all.body.includes("Done thing"));
@@ -2185,7 +2207,7 @@ test("the findings page: the view, project, ritual and severity filters, closed 
   const quiet = await handler(new Request("http://darius.test/findings"), { ...context, findings: () => Promise.resolve([]) });
   assert.ok((await quiet.text()).includes("Nothing needs you."));
   const strip = (await get("/all")).body.replaceAll("<!-- -->", "");
-  assert.match(strip, /href="\/findings"[^>]*>.*?<span class="pill-n">2<\/span><span class="pill-l">findings<\/span>/su, "the status strip counts them and opens the page");
+  assert.match(strip, /href="\/findings"[^>]*>\d+ open findings<\/a>/u, "the calm line counts the open findings, the number of the Findings badge, and opens the page");
   assert.match((await get("/w/demo")).body.replaceAll("<!-- -->", ""), /href="\/w\/demo\/findings"/u);
   assert.ok((await get("/vigils")).body.includes('href="/findings"'), "the Findings tab");
 });
@@ -2279,30 +2301,33 @@ function homesStatus(): HostStatus {
   return { ...STATUS, projects: [demo, atlas, spaced, broken, selftest] };
 }
 
-test("/all lists each workspace but the self-test one, the ones that need you first, each with a working link", async () => {
+test("/all lists the workspaces that need you, most first, five at most, each with a working link, and ends with the rest", async () => {
   const status = homesStatus();
   const { body } = await readWith("/all", {}, status);
   const list = sectionOf(body, "workspaces");
   assert.ok(body.indexOf('id="needs"') < body.indexOf('id="workspaces"'), "after Needs you");
-  assert.ok(list.includes(">Workspaces<"));
-  const names = [...list.matchAll(/<a [^>]*class="rw-title"[^>]*>([^<]*)<\/a>/gu)].map((match) => match[1]);
-  assert.deepEqual(names, ["demo", "broken", "atlas", "my shop"], "needs first (demo 2, broken 1), then by name; no self-test workspace");
-  assert.match(list, />2 need you</u, "a count in the wait tone");
-  assert.match(list, /rw-state tone-wait">2 need you</u);
-  assert.match(list, /rw-state tone-bad">unreadable</u);
-  assert.match(list, /rw-state tone-idle">all clear</u);
-  assert.ok(list.includes("Next: Atlas sweep, Fri 2 Oct"), "one quiet line for what is next");
-  assert.equal(/class="rw-title"[^>]*>darius-selftest/u.test(list), false);
+  assert.ok(list.includes("Workspaces that need you"));
+  const names = [...list.matchAll(/<a class="lt-title lt-link"[^>]*>([^<]*)<\/a>/gu)].map((match) => match[1]);
+  assert.deepEqual(names, ["demo", "broken"], "needs first (demo 2, broken 1); the quiet ones and the self-test workspace are not rows");
+  assert.match(list, /<span class="term-text">1 run to answer<\/span>/u, "the Why is the parts of its need-you count");
+  assert.match(list, /state-mark tone-bad state-mark-ink"><svg [^>]*>.*?<\/svg><span class="state-mark-word">1 unreadable store<\/span>/su, "an unreadable workspace says so in a state mark");
+  assert.match(list, /<a href="\/workspaces"[^>]*>and 2 more workspaces<\/a>/u, "the rest is one link to the Workspaces page");
+  assert.equal(/class="lt-title lt-link"[^>]*>darius-selftest/u.test(list), false);
   for (const link of ["/w/demo", "/w/broken", "/w/atlas", "/w/my%20shop"]) {
-    assert.ok(linkTo(list, link)?.includes('class="rw-title"'), `${link} is the name of a row`);
     const page = await readWith(link, {}, status);
     assert.equal(page.status, 200, `${link} opens`);
   }
+  for (const link of ["/w/demo", "/w/broken"]) assert.ok(linkTo(list, link)?.includes('class="lt-title lt-link"'), `${link} is the name of a row`);
 });
 
 test("/all with no workspace says how to link one", async () => {
   const { body } = await readWith("/all", {}, { ...STATUS, projects: [] });
-  assert.ok(sectionOf(body, "workspaces").includes("No workspace is linked on this machine. Run darius link in a checkout."));
+  assert.ok(sectionOf(body, "workspaces").includes("No workspace is linked on this machine. Run <code>darius link</code> in a checkout."));
+});
+
+test("/all with workspaces that need nothing is one link to the Workspaces page", async () => {
+  const { body } = await readWith("/all", {}, { ...STATUS, projects: [{ ...STATUS.projects[0]!, rituals: [], runs: [], vigils: [], candles: { lit: 0 } }] });
+  assert.match(sectionOf(body, "workspaces"), /<a href="\/workspaces"[^>]*>All 1 workspace, none needs you<\/a>/u);
 });
 
 test("a workspace Overview has no Workspaces list; its facts end the rail and All runs opens its runs", async () => {
@@ -2314,8 +2339,13 @@ test("a workspace Overview has no Workspaces list; its facts end the rail and Al
   assert.ok(facts > rail.indexOf('class="health'), "below the health line");
   assert.ok(rail.slice(facts).includes("/home/test/demo") && rail.slice(facts).includes("at most report mode") && rail.slice(facts).includes("synced"));
   assert.equal(body.slice(0, body.indexOf('<aside class="board-rail">')).includes("/home/test/demo"), false, "nothing of it under the verdict");
-  assert.ok(linkTo(body, "/w/demo/runs")?.length, "All runs opens the runs of the workspace");
-  assert.ok(body.includes(">All runs<"));
+  assert.ok(body.includes('id="recent"'), "the recent runs are a block of the Overview");
+  assert.equal(body.includes(">and "), false, "a list that shows everything has no 'and n more' link");
+  const demo = homesStatus().projects[0]!;
+  const runs = Array.from({ length: 7 }, (_, index) => ({ ...RUNS[2]!, run: `01KMORE${String(index).padStart(19, "0")}` }));
+  const many = await readWith("/w/demo", {}, { ...homesStatus(), projects: [{ ...demo, runs }] });
+  assert.ok(many.body.includes(">and 2 more runs<"), "five recent runs show, the rest is one link");
+  assert.ok(linkTo(many.body, "/w/demo/runs")?.length, "and it opens the runs of the workspace");
 });
 
 // --- the navigation crawl (0.63.0): every link a page offers leads somewhere real ---------------------
@@ -2566,7 +2596,7 @@ test("an emoji icon is a span with aria-hidden in Places, the workspace list and
   const row = placesRow(all);
   assert.match(row, /<span class="ws-icon places-ico ws-icon-emoji" aria-hidden="true">🎯<\/span><span class="places-name">demo<\/span>/u);
   assert.doesNotMatch(row, /<svg class="nav-icon/u, "the emoji takes the place of the generic workspace icon (the health mark is its own svg)");
-  assert.match(all, /<a class="rw-title" href="\/w\/demo"[^>]*><span class="ws-icon ws-title-icon ws-icon-emoji" aria-hidden="true">🎯<\/span>demo<\/a>/u);
+  assert.match(all, /<span class="ws-icon fl-icon ws-icon-emoji" aria-hidden="true">🎯<\/span><a class="lt-title lt-link"[^>]*href="\/w\/demo"[^>]*>demo<\/a>/u);
   assert.match(all, /<a class="places-row places-primary[^"]*"[^>]*href="\/all"[^>]*><svg class="nav-icon places-ico"/u, "the Overview row keeps its own icon");
   const workspace = await pageWith(ctx, "/w/demo");
   assert.match(workspace, /<span class="topbar-now"><span class="ws-icon topbar-icon ws-icon-emoji" aria-hidden="true">🎯<\/span>demo<\/span>/u);
@@ -2578,7 +2608,7 @@ test("an image icon is an img of the endpoint with an empty alt, a fixed size, l
   const all = await pageWith(iconContext({ kind: "image", src }), "/all");
   const img = `<img class="ws-icon places-ico ws-icon-img" src="${src}" alt="" width="18" height="18" loading="lazy" decoding="async"/>`;
   assert.ok(placesRow(all).includes(img), placesRow(all));
-  assert.ok(all.includes(`<img class="ws-icon ws-title-icon ws-icon-img" src="${src}" alt="" width="18" height="18" loading="lazy" decoding="async"/>demo</a>`));
+  assert.match(all, new RegExp(`<img class="ws-icon fl-icon ws-icon-img" src="${src.replaceAll("?", "\\?")}" alt="" width="\\d+" height="\\d+" loading="lazy" decoding="async"/><a class="lt-title lt-link"[^>]*href="/w/demo"[^>]*>demo</a>`, "u"));
   assertScriptsCarryNonce(all, "/all");
 });
 
@@ -2586,7 +2616,7 @@ test("no icon gives today's markup: the generic workspace icon in Places, the ba
   const all = await pageWith(iconContext(null), "/all");
   assert.doesNotMatch(all, /ws-icon/u);
   assert.match(placesRow(all), /^<a [^>]*><span class="state-mark tone-[a-z]+ state-mark-dot places-dot" aria-hidden="true"><svg class="state-mark-ico"[^>]*>.*?<\/svg><span class="sr-only">[^<]*<\/span><\/span><svg class="nav-icon places-ico"[^>]*>.*<\/svg><span class="places-name">demo<\/span>/su);
-  assert.match(all, /<a class="rw-title" href="\/w\/demo"[^>]*>demo<\/a>/u);
+  assert.match(all, /<a class="lt-title lt-link"[^>]*href="\/w\/demo"[^>]*>demo<\/a>/u);
   assert.match(await pageWith(iconContext(null), "/w/demo"), /<span class="topbar-now">demo<\/span>/u);
   assert.equal(await pageWith(iconContext(null), "/all"), await pageWith(context, "/all"), "an explicit null and the fixture render the same bytes");
 });
@@ -2594,7 +2624,7 @@ test("no icon gives today's markup: the generic workspace icon in Places, the ba
 test("a workspace darius could not read shows no icon, even when the status carries one", async () => {
   const all = await pageWith(iconContext({ kind: "emoji", text: "🎯" }, { error: "the ledger is broken" }), "/all");
   assert.doesNotMatch(all, /ws-icon/u);
-  assert.match(placesRow(all), /unreadable/u);
+  assert.match(placesRow(all), /Unreadable/u);
 });
 
 test("store text never becomes markup: an image src off the endpoint is not drawn, and emoji text is escaped", async () => {
@@ -2757,11 +2787,49 @@ test("an empty filter result keeps the empty state, and the filter sentence name
 
 test("the filter chip rows keep the other filters and mark the one that is on", async () => {
   const page = await readPage("/w/demo/runs?state=complete&kind=follow-up&ack=open", runsContext());
-  for (const label of ["Kind", "Started by", "Questions"]) assert.ok(page.includes(`aria-label="${label}"`), label);
-  const on = [...page.matchAll(/class="fchip fchip-on"[^>]*>([^<]*)</gu)].map((one) => one[1]);
+  for (const label of ["Kind", "Started by", "Your answer"]) assert.ok(page.includes(`aria-label="${label}"`), label);
+  const on = [...page.matchAll(/<a [^>]*class="fchip fchip-on[^"]*"[^>]*>(.*?)<\/a>/gsu)].map((one) => textOf(one[1] ?? ""));
   assert.deepEqual(on.toSorted(), ["anyone", "complete", "follow-up", "open"]);
   assert.ok(page.includes('href="/w/demo/runs?state=complete&amp;ack=open"'), "the kind chip 'any kind' drops only the kind");
   assert.ok(page.includes('href="/w/demo/runs?state=complete&amp;kind=follow-up&amp;by=web&amp;ack=open"'), "a by chip keeps the rest");
+});
+
+test("the Runs page: a headline that counts the failed runs, the held runs and the open questions; the state chips carry a state mark", async () => {
+  const rows: RunRow[] = [
+    listRow(L_PARENT, 1, { outcome: "failed" }),
+    listRow(L_FOLLOW, 2, { phase: "held", outcome: null, endedAt: null, questions: ["which branch?"] }),
+    listRow(L_OPEN, 5, { result: ASK_SUMMARY }),
+    listRow(L_HAND, 6),
+  ];
+  const project = STATUS.projects[0]!;
+  const ctx: WebContext = { ...context, status: () => ({ ...STATUS, projects: [{ ...project, runs: rows }] }) };
+  const page = await readPage("/w/demo/runs", ctx);
+  const headline = textOf(/<p class="fl-headline headline">(.*?)<\/p>/su.exec(page)?.[1] ?? "");
+  assert.equal(headline, "1 failed run, 1 run that waits for your answer and 1 run with an open question.");
+  assert.ok(page.includes('href="/w/demo/runs?state=failed"') && page.includes('href="/w/demo/runs?state=held"') && page.includes('href="/w/demo/runs?ack=open"'), "each count is a link to the list of those runs");
+  assert.match(page, /<h1 class="page-title has-title-icon"><svg[^>]*>.*?<\/svg>Runs<\/h1>/su, "the title carries the icon of its noun");
+  const chips = [...page.matchAll(/<a [^>]*class="fchip[^"]* state-chip"[^>]*><span class="state-mark[^"]*"><svg[^>]*>.*?<\/svg><span class="state-mark-word">([^<]+)<\/span>/gsu)].map((match) => match[1]);
+  assert.deepEqual(chips.map((chip) => chip?.toLowerCase()), ["waits for your answer", "running", "complete", "failed", "abandoned"], "a state chip is a state mark with its word");
+  assert.ok(page.includes('aria-label="Your answer"') && !page.includes('aria-label="Questions"'), "the filter row says Your answer");
+  assert.equal(page.includes("and 0 more"), false);
+});
+
+test("the Runs list shows the newest 50 and ends with a link to all of them", async () => {
+  const rows: RunRow[] = Array.from({ length: 53 }, (_, index) => ({ ...runRow(`01KMMMMMMMMMMMMMMMMMMMM${String(index).padStart(3, "0")}`, "closed", "complete"), startedAt: `2026-09-${String(1 + Math.floor(index / 2)).padStart(2, "0")}T0${index % 2}:00:00.000Z` }));
+  const project = STATUS.projects[0]!;
+  const ctx: WebContext = { ...context, status: () => ({ ...STATUS, projects: [{ ...project, runs: rows }] }) };
+  const page = await readPage("/w/demo/runs", ctx);
+  assert.equal(hrefs(page).length, 50);
+  assert.match(page, /<a href="\/w\/demo\/runs\?all=1"[^>]*>and 3 more runs<\/a>/u);
+  const all = await readPage("/w/demo/runs?all=1", ctx);
+  assert.equal(hrefs(all).length, 53);
+  assert.equal(all.includes("more runs"), false, "nothing is left out");
+});
+
+test("the Activity page: a headline that counts the failed and held runs of the window, linked to the kind filter", async () => {
+  const page = await readPage("/w/demo/activity", context);
+  assert.match(page, /<h1 class="page-title has-title-icon"><svg[^>]*>.*?<\/svg>Activity<\/h1>/su);
+  assert.match(page, /<p class="fl-headline headline">/u);
 });
 
 test("a row says what became of its questions, and a follow-up names its parent with a link", async () => {
@@ -2811,7 +2879,7 @@ function litStatus(lit: number): HostStatus {
 test("Candles list: the lit ones by default with severity, target, age and how often they were seen; the rest with ?view=all", async () => {
   const lit = await candlePage("/candles");
   assert.equal(lit.status, 200);
-  assert.ok(lit.text.includes("The lit candles in every workspace, worst first."));
+  assert.ok(lit.text.includes("3 lit candles need you."), "the headline counts the lit candles, the number of the badge");
   assert.ok(lit.text.includes("lit (3)") && lit.text.includes("all (6)"), "the two views carry their counts");
   assert.ok(lit.body.includes("Nightly audit found a leak") && lit.body.includes("Guard soak"));
   assert.ok(lit.body.includes("Certificate &lt;script&gt;alert(1)&lt;/script&gt; expires") && lit.body.includes("shop &lt;script&gt;alert(1)&lt;/script&gt;"), "title and target are text");
@@ -2822,13 +2890,14 @@ test("Candles list: the lit ones by default with severity, target, age and how o
   assert.ok(lit.body.includes(`href="/w/demo/candles/${encodeURIComponent("vigil:soak")}"`), "a row opens its candle, the key encoded");
   assert.ok(lit.body.includes('href="/candles?view=all"'), "a plain way to see the rest");
   const all = await candlePage("/candles?view=all");
-  assert.ok(all.text.includes("All candles in every workspace, the lit ones first."));
-  for (const word of ["Lit", "Answered", "Accepted", "Out", "reported again"]) assert.ok(all.text.includes(word), word);
+  assert.ok(all.text.includes("6 candles in all"), "the headline counts all of them");
+  for (const word of ["Lit", "Answered", "Accepted", "Out", "Reported again"]) assert.ok(all.text.includes(word), word);
   assert.ok(all.body.indexOf("Nightly audit found a leak") < all.body.indexOf("Title of answered-one"), "lit before answered");
   const same = await candlePage("/candles?view=nonsense");
-  assert.ok(same.text.includes("The lit candles"), "an unknown view is the default one");
+  assert.ok(same.text.includes("lit candles need you."), "an unknown view is the default one");
   const one = await candlePage("/w/demo/candles");
-  assert.ok(one.text.includes("The lit candles in demo, worst first."));
+  assert.match(one.text, /\d lit candles? needs? you\./u);
+  assert.ok(one.text.includes("demo"), "the page says which workspace it covers");
 });
 
 test("Candles list: an empty page says so, and the severity is the chip a finding has", async () => {
@@ -2878,9 +2947,9 @@ test("Candle detail: a decision comes first as text: what happened, impact, what
   const page = await candlePage("/w/demo/candles/decided");
   assert.equal(page.status, 200);
   assert.equal(page.body.includes(EVIL), false, "no raw markup anywhere");
-  const order = ["What happened", "Impact", "What the system did", "Options", "Decide"].map((title) => page.text.indexOf(title));
+  const order = ["Decide", "What happened", "Impact", "What the system did", "Options"].map((title) => page.text.indexOf(title));
   assert.ok(order.every((at) => at >= 0), "every section is there");
-  assert.deepEqual(order, order.toSorted((left, right) => left - right), "the sections come before the buttons, in order");
+  assert.deepEqual(order, order.toSorted((left, right) => left - right), "the decision to take comes first, then the sections that explain it, in order");
   assert.ok(page.body.includes("3 of 40 titles show a dash &lt;script&gt;alert(1)&lt;/script&gt;"));
   assert.ok(page.text.includes("not known") && page.text.includes("Held the digest."));
   assert.ok(page.body.includes("Hold &lt;script&gt;alert(1)&lt;/script&gt;") && page.text.includes("Waits for a fix."));
@@ -2913,22 +2982,22 @@ test("Candle detail: the loopback viewer gets no buttons and a line that says wh
   assert.equal((await candlePage("/w/atlas/candles/out-one")).status, 404, "a key of another workspace is not found");
 });
 
-test("Overview: lit candles are the first cards of Needs you, the strip counts them, Places and the tab carry the count", async () => {
+test("Overview: lit candles are the first cards of Needs you, the headline counts them, Places and the tab carry the count", async () => {
   const status = litStatus(3);
   const page = await candlePage("/w/demo", { status: () => status });
   const { body } = page;
   assert.equal(page.status, 200);
   const needs = body.slice(body.indexOf('id="needs"'));
   assert.ok(needs.includes("Nightly audit found a leak"), "a candle card is there");
-  const firstCard = needs.indexOf('<article id="candle-');
+  const firstCard = needs.indexOf('<li id="candle-');
   assert.ok(firstCard !== -1, "candle cards");
-  const firstOther = Math.min(...["held-", "asks-", "failed-", "flagged-"].map((prefix) => needs.indexOf(`<article id="${prefix}`)).filter((at) => at !== -1));
+  const firstOther = Math.min(...["held-", "asks-", "failed-", "flagged-"].map((prefix) => needs.indexOf(`<li id="${prefix}`)).filter((at) => at !== -1));
   assert.ok(firstCard < firstOther, "candles come before the held and flagged cards");
-  assert.match(plainOf(body), /3 candles/u, "the strip counts them");
-  assert.match(navOf(body, "Tabs"), /<span class="tab-bdg tone-wait" title="3 lit">/u, "the Candles tab shows the count only when candles are lit");
+  assert.match(plainOf(body), /3 lit candles/u, "the headline counts them");
+  assert.match(navOf(body, "Tabs"), /<span class="state-mark tone-wait state-mark-badge" title="3 lit">/u, "the Candles tab shows the count only when candles are lit");
   const quiet = await candlePage("/w/demo", { status: () => litStatus(0), candles: () => Promise.resolve([]) });
   assert.equal(navOf(quiet.body, "Tabs").includes("lit"), false, "no count without a lit candle");
-  assert.equal(quiet.body.includes('<article id="candle-'), false, "no card without a lit candle");
+  assert.equal(quiet.body.includes('<li id="candle-'), false, "no card without a lit candle");
 });
 
 test("Run page: an item that lit a candle is marked and links to it", async () => {

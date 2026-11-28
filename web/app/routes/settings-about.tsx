@@ -4,6 +4,7 @@ import { Link, useRouteLoaderData } from "react-router";
 
 import type { Route } from "./+types/settings-about";
 import type { loader as rootLoader } from "../root.tsx";
+import { EntityLink } from "../components/atoms/entity-link.tsx";
 import { Gem } from "../components/nav-icons.tsx";
 import { viewerWord } from "../components/places.tsx";
 import { SettingRow, SettingsCard } from "../components/settings-ui.tsx";
@@ -25,7 +26,7 @@ export default function SettingsAbout({ loaderData }: Route.ComponentProps): Rea
     <div className="st-body">
       <SettingsCard title="This machine">
         <SettingRow label="Machine" help="The computer that serves this page.">
-          <span className="st-value">{root?.host}</span>
+          <span className="st-value">{root === undefined ? undefined : <EntityLink kind="machine" name={root.host} to={href({ to: "machine", host: root.host })} />}</span>
         </SettingRow>
         <SettingRow label="Version" help="The darius release on this machine.">
           <span className="st-value st-value-gem">

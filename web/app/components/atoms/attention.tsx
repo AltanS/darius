@@ -5,7 +5,14 @@
  * as a button at the right end. A card of one item is one row beside its
  * lead. On a phone the button goes under the sentence. The button covers
  * its row.
+ *
+ * 0.145.0: the `action` may be a node of the page (a "Check now" button, a
+ * form) in place of a link, and a row may carry a `foot`: a form (an answer,
+ * an acknowledge) folded under the row, closed until asked for. Without an
+ * `action` the foot's summary is the button.
  */
+
+import { isValidElement } from "react";
 
 import { ActionButton } from "./action-button.tsx";
 import { StateMark } from "./state-mark.tsx";
@@ -18,8 +25,10 @@ export interface AttentionRow {
   subject?: React.ReactNode;
   /** The one sentence: what and why. */
   children: React.ReactNode;
-  /** The next step; absent where the item is already on the page it points to. */
-  action?: { text: string; to: string };
+  /** The next step: a link as text and place, or a node of the page (a button or a form); absent where the item is already on the page it points to. */
+  action?: { text: string; to: string } | React.ReactElement;
+  /** A form folded under the row: closed until the reader opens it with `label`. */
+  foot?: { label: string; children: React.ReactNode; open?: boolean };
 }
 
 interface AttentionProps {
@@ -42,10 +51,16 @@ function Row({ row, tag }: { row: AttentionRow; tag: "li" | "div" }): React.Reac
         )}
         <p className="att-text">{row.children}</p>
       </div>
-      {row.action === undefined ? null : (
+      {row.action === undefined ? null : isValidElement(row.action) ? row.action : (
         <ActionButton to={row.action.to} cover>
           {row.action.text}
         </ActionButton>
+      )}
+      {row.foot === undefined ? null : (
+        <details className="att-foot" open={row.foot.open}>
+          <summary className={row.action === undefined ? "act-btn att-foot-sum" : "att-foot-sum"}>{row.foot.label}</summary>
+          <div className="att-foot-body">{row.foot.children}</div>
+        </details>
       )}
     </>
   );

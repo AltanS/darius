@@ -16,12 +16,14 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { Link, useNavigate } from "react-router";
 
 import { NavIcon } from "./nav-icons.tsx";
-import { StateWord } from "./row.tsx";
+import { StateMark } from "./atoms/state-mark.tsx";
+import { Term } from "./atoms/term.tsx";
 import { TitleText } from "./ui.tsx";
 import { useClock } from "../lib/clock.tsx";
 import { finderSections, opensFinder, type FinderRow } from "../lib/finder.ts";
 import { relativeTime } from "../lib/format.ts";
-import { milestoneStatusWord } from "../lib/milestones.ts";
+import { groupOf, milestoneStatusWord } from "../lib/milestones.ts";
+import { milestoneState } from "../lib/state-marks.ts";
 import { href } from "../lib/paths.ts";
 
 /** Focus is in a field that takes text: `/` types there and does not open the finder. */
@@ -225,13 +227,15 @@ export function FinderDialog({ ws, rows, onClose }: FinderDialogProps): React.Re
                       }}
                       onClick={onClose}
                     >
-                      <span className="finder-row-id">{row.id}</span>
+                      <span className="finder-row-id">
+                        <Term kind="milestone" text={row.id} />
+                      </span>
                       <span className="finder-row-main">
                         <span className="finder-row-title">
                           <TitleText text={row.title} />
                         </span>
                         <span className="finder-row-meta">
-                          <StateWord state={milestoneStatusWord(row.status)} />
+                          <StateMark state={milestoneState(groupOf(row.status))} label={milestoneStatusWord(row.status).label} />
                           {row.lastActivity === null ? null : <span>{`worked on ${relativeTime(row.lastActivity, now)}`}</span>}
                         </span>
                       </span>

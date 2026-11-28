@@ -14,10 +14,11 @@ import { isFolded, phoneHidden, type Agenda, type AgendaGroup, type AgendaRow, t
 import { shortDate } from "../lib/format.ts";
 import { vigilAnchor } from "../lib/paths.ts";
 import { CHECKING, railOf } from "../lib/state-words.ts";
-import { KindWord } from "./chip.tsx";
+import { rowState } from "../lib/agenda-state.ts";
+import { BlockHead } from "./atoms/block-head.tsx";
 import { CheckNow, Follow } from "./check-now.tsx";
 import { Row, RowList } from "./row.tsx";
-import { Fold, SectHead } from "./ui.tsx";
+import { Fold } from "./ui.tsx";
 
 /** Rows of Waiting on an event before its fold. */
 export const WAITING_SHOWN = 5;
@@ -51,9 +52,10 @@ function AgendaItem({ row, group, showProject, anchors, target, extra, canCheck,
   const isChecking = check?.state === "starting";
   // A row with its own checking line (the button's place) carries the gem there; the state word alone says "Checking" (one gem for one wait).
   const hasLine = canCheck && row.kind === "vigil" && row.flagged;
-  const state = isChecking ? CHECKING : (row.state ?? (group.kind === "later" && row.date !== null ? { tone: "idle" as const, label: shortDate(row.date) } : null));
-  const meta = [showProject ? row.project : null, ...(row.facts === "" ? [] : row.facts.split(", ")), row.note].filter((part) => part !== null);
-  return <Row id={id} kind={row.kind} manual={row.manual} href={row.href} title={row.title} rail={row.rail} chips={<KindWord kind={row.kind} manual={row.manual} />} state={state} meta={meta} detail={row.until === null ? undefined : `waits for: ${row.until}`} foot={canCheck && row.kind === "vigil" && row.flagged ? <CheckNow project={row.project} slug={row.slug} subject={row.title} canWrite blocked={row.paused ? PAUSED : null} explain={false} pending={check} /> : canCheck && check !== null ? <Follow pending={check} /> : undefined} className={classes.join(" ")} busy={isChecking && !hasLine} />;
+  const badge = isChecking ? CHECKING : (row.state ?? (group.kind === "later" && row.date !== null ? { tone: "idle" as const, label: shortDate(row.date) } : null));
+  const mark = badge === null ? null : rowState(badge);
+  const meta = [showProject ? row.project : null, row.manual ? "manual" : null, ...(row.facts === "" ? [] : row.facts.split(", ")), row.note].filter((part) => part !== null);
+  return <Row id={id} kind={row.kind} manual={row.manual} href={row.href} title={row.title} rail={row.rail} state={mark === null ? null : mark.state} stateLabel={mark === null ? undefined : mark.label} meta={meta} detail={row.until === null ? undefined : `waits for: ${row.until}`} foot={canCheck && row.kind === "vigil" && row.flagged ? <CheckNow project={row.project} slug={row.slug} subject={row.title} canWrite blocked={row.paused ? PAUSED : null} explain={false} pending={check} /> : canCheck && check !== null ? <Follow pending={check} /> : undefined} className={classes.join(" ")} busy={isChecking && !hasLine} />;
 }
 
 /** The label of a day group: "Overdue · 6", "Today · 2", "Tomorrow · 4", "Later · 5", or the weekday date as it is. */
@@ -71,6 +73,8 @@ interface ComingUpProps {
   canCheck?: boolean;
   /** The checks that run now, by `project/slug`. */
   checks?: Readonly<Record<string, PendingStart>>;
+  /** What the list says when it has no row: "Nothing else is scheduled." where problems were pulled out of it. */
+  empty?: string;
 }
 
 /**
@@ -78,7 +82,7 @@ interface ComingUpProps {
  * a few more rows, then one button. A desktop shows every day and keeps Later
  * and No schedule in a fold under the list.
  */
-export function ComingUp({ agenda, anchors, target, canCheck = false, checks = NO_CHECKS }: ComingUpProps): React.ReactNode {
+export function ComingUp({ agenda, anchors, target, canCheck = false, checks = NO_CHECKS, empty = "Nothing is scheduled." }: ComingUpProps): React.ReactNode {
   const hidden = phoneHidden(agenda);
   const folded = agenda.groups.filter((group) => isFolded(group));
   const foldedCount = folded.reduce((sum, group) => sum + group.rows.length, 0);
@@ -90,10 +94,10 @@ export function ComingUp({ agenda, anchors, target, canCheck = false, checks = N
   const toggle = () => setExpanded(!expanded);
   return (
     <section id="coming-up" className="section sec-coming">
-      <SectHead title="Coming up" />
+      <BlockHead icon="schedule" label="Coming up" count={agenda.groups.reduce((sum, group) => sum + group.rows.length, 0)} order="by day" />
       <div className={`panel ag phone-more${expanded ? " is-open" : ""}`}>
         {agenda.groups.length === 0 ? (
-          <p className="panel-empty">Nothing is scheduled.</p>
+          <p className="panel-empty">{empty}</p>
         ) : (
           agenda.groups.map((group) => {
             const gone = group.rows.every((row) => hidden.has(row.key));
@@ -139,7 +143,9 @@ function WaitingItem({ row, showProject, anchors, target, canCheck, checks }: Wa
   const meta = [showProject ? row.project : null, row.note].filter((part) => part !== null);
   const check = checks[checkKey(row.project, row.slug)] ?? null;
   const isChecking = check?.state === "starting";
-  return <Row id={id} kind="vigil" href={row.href} title={row.title} rail={railOf(row.state)} chips={<KindWord kind="vigil" />} state={isChecking ? CHECKING : row.state} meta={meta} detail={row.until} foot={canCheck && row.flagged ? <CheckNow project={row.project} slug={row.slug} subject={row.title} canWrite blocked={row.paused ? PAUSED : null} explain={false} pending={check} /> : canCheck && check !== null ? <Follow pending={check} /> : undefined} className={cls} busy={isChecking && !(canCheck && row.flagged)} />;
+  const badge = isChecking ? CHECKING : row.state;
+  const mark = badge === null ? null : rowState(badge);
+  return <Row id={id} kind="vigil" href={row.href} title={row.title} rail={railOf(row.state)} state={mark === null ? null : mark.state} stateLabel={mark === null ? undefined : mark.label} meta={meta} detail={row.until} foot={canCheck && row.flagged ? <CheckNow project={row.project} slug={row.slug} subject={row.title} canWrite blocked={row.paused ? PAUSED : null} explain={false} pending={check} /> : canCheck && check !== null ? <Follow pending={check} /> : undefined} className={cls} busy={isChecking && !(canCheck && row.flagged)} />;
 }
 
 interface WaitingProps {
@@ -162,7 +168,7 @@ export function Waiting({ rows, shown, showProject, anchors, target, canCheck = 
   const pointed = anchors && rest.some((row) => vigilAnchor(row.slug) === target);
   return (
     <section id="waiting" className="section sec-waiting">
-      <SectHead title="Waiting on an event" />
+      <BlockHead icon="vigil" label="Waiting on an event" count={rows.length} order="flagged first" />
       <div className="panel ag">
         <RowList bare>
           {head.map((row) => (

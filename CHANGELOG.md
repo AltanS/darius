@@ -2,6 +2,38 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.145.0] - 2026-11-28
+
+### Added
+
+- **Six more atoms** in `web/app/components/atoms`: `PageHead`, `Headline`, `MoreLink`, `StateChip`, `EmptyState` and `FactsTable`, and `LinkedHeadline` for the detail pages. `Attention` takes a node as its action and a folded form as its foot. `StateMark` gets a `badge` size (it replaced `TabBadge`) and the states that pages drew by hand: due today, next due, stale, reopened, reported again, checks open and done, results, candles, milestones, backups, off, and `flagged` (a diamond, apart from `failed`). The kit at `/kit` and `docs/ui-atoms.md` list all of them.
+- Terms for question, spec, profile, harness and follow-up, with one-line definitions and icons. `docs/glossary.md` gains "Your answer", "Runs to answer", "Open findings" and "Open" (a vigil).
+
+### Changed
+
+One head, one sentence, one empty state, one mark for a state on every page:
+
+- **All workspaces and a workspace:** a headline counts what needs you, problems first, each count a link to its block; a muted line counts what goes on; the Needs you cards are `Attention` cards with the answer or the acknowledge form folded under the row. A workspace page shows its own icon before the title and its health mark after it; a card on it leaves out its own workspace.
+- **Workspaces, Machines:** the same head, counts, marks and empty states as Overview.
+- **Vigils, Rituals:** a "Needs a look" block of cards (flagged, late, failed, waits) before the calm agenda. A vigil that waits is "open" (it was "armed").
+- **Findings, Candles, Runs:** a head with a headline, state chips with a state mark, lists capped at 50 with "and n more", one empty state. The Runs filter "Questions" is "Your answer".
+- **Run, Ritual, Vigil, Candle:** one headline under the title; the phrase that names a block of the page links to it. Facts are a table of names and times; ids are folded under "Ids".
+- **Milestones, Activity, Profiles, Settings:** the same head, marks and definition lines; Backups and Notifications show states as state marks.
+- **The error page** is an empty state with a button back to the last scope.
+- Gold is only for the title, the name of an entity and the action buttons. A link in a sentence is body text with an underline. A left accent border has square corners only.
+- **One number for open findings.** The Findings badge of Places now counts the same open findings as the calm line of an Overview (needs-you plus open); it counted only the needs-you ones.
+- A flagged vigil has its own mark (a diamond), not the triangle of a failure.
+- **The Why of a workspace says "2 findings need you"** where it counts the needs-you findings only; "open findings" is the number of the badge. The Overview rail says "Timer: 1 ritual not started", not djinn.
+- **The button of an Attention row is at the right end on a wide screen on every page**, also where the next step is a form ("Decide", "Answer"); the form opens under the row. A phone puts it under the sentence.
+
+### Removed
+
+- The old `verdict`, `pulse-line`, `ov-line`, `nextup`, `bk-mark` and finding-count styles, `Pill`, `StateWord`, `Status`, the `badge` prop of `Row`, `TabBadge` and `section.tsx`.
+
+### Tests
+
+- New: the open findings are one number (`test/web-home.test.ts`); the detail headlines link a phrase to a block and the hash option of a detail target (`test/web-detail-marks.test.ts`). Updated to the new markup: the question card of a run, the Findings badge, the error page button, the workspace page head and facts.
+
 ## [0.144.0] - 2026-11-27
 
 ### Added

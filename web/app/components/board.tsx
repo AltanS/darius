@@ -1,24 +1,25 @@
-/** The pieces of the command board: the Next line, the status strip, the Now rows, the Needs you card and the Done lately rows. */
+/** The pieces of the command board: the Needs you cards, the Next line, the calm line, the Now rows and the Done lately rows. */
 
 import { Link } from "react-router";
 
 import type { MdBlock } from "../../../src/web/api.ts";
 import type { NextLine } from "../lib/agenda.ts";
-import type { Ask, Card, DoneRow, NowRun, NowStart, Piece, Segment } from "../lib/home.ts";
+import { needGroups, NEEDS_ANCHOR, type Ask, type CalmPart, type Card, type DoneRow, type NowRun, type NowStart, type Piece } from "../lib/home.ts";
+import { href } from "../lib/paths.ts";
 import { badgeMark } from "../lib/state-marks.ts";
-import { RUNNING } from "../lib/state-words.ts";
 import type { Excerpt } from "../lib/view.ts";
 import { AckButton } from "./ack.tsx";
+import { Attention, type AttentionRow } from "./atoms/attention.tsx";
+import { BlockHead } from "./atoms/block-head.tsx";
+import { EntityLink } from "./atoms/entity-link.tsx";
 import { StateMark } from "./atoms/state-mark.tsx";
-import { KindWord } from "./chip.tsx";
 import { CheckNow } from "./check-now.tsx";
 import { Command } from "./command.tsx";
-import { CandleActions, CandleIcon, SeverityTag } from "./candles.tsx";
-import { KindIcon } from "./kind.tsx";
+import { CandleActions, SeverityTag } from "./candles.tsx";
 import { Markdown } from "./markdown.tsx";
 import { heldKey } from "../lib/ask.ts";
 import { AskForm, EarlierAsks, HeldForm } from "./ask-form.tsx";
-import { Elapsed, Pill } from "./pulse.tsx";
+import { Elapsed } from "./pulse.tsx";
 import { Receipt } from "./receipt.tsx";
 import { Row, RowList } from "./row.tsx";
 import { Fold } from "./ui.tsx";
@@ -27,13 +28,19 @@ interface PiecesProps {
   pieces: readonly Piece[];
 }
 
-/** Text in parts, each part in its own colour. */
+/** Text in parts: plain text, and a part that is late or bad carries the state mark of its tone, so colour is never the only signal (0.145.0). */
 export function Pieces({ pieces }: PiecesProps): React.ReactNode {
-  return pieces.map((piece, index) => (
-    <span key={`${index}`} className={piece.ink === "plain" ? undefined : `ink-${piece.ink}`}>
-      {piece.text}
-    </span>
-  ));
+  return pieces.map((piece, index) => {
+    if (piece.ink === "late" || piece.ink === "bad") {
+      return (
+        <span key={`${index}`}>
+          {piece.text.startsWith(" ") ? " " : ""}
+          <StateMark state={piece.ink === "bad" ? "failed" : "late"} label={piece.text.trim()} tint="icon" />
+        </span>
+      );
+    }
+    return <span key={`${index}`}>{piece.text}</span>;
+  });
 }
 
 interface ReportProps {
@@ -64,19 +71,37 @@ export function Report({ report, lines, fades }: ReportProps): React.ReactNode {
   );
 }
 
-interface StatusStripProps {
-  segments: readonly Segment[];
+/** The same line under the name the workspace Overview uses. */
+export const HealthLine = Pieces;
+
+interface CalmLineProps {
+  parts: readonly CalmPart[];
+  /** The first item that is not late: the line ends with "Next: ...". */
+  next?: NextLine | null;
+  /** More after the counts and the next item: one link to Machines. */
+  children?: React.ReactNode;
 }
 
-/** The status strip: one wrapping line of `Pill` items with no borders, the same on a phone and a desktop. Each item is a link to what it counts. */
-export function StatusStrip({ segments }: StatusStripProps): React.ReactNode {
-  if (segments.length === 0) return null;
+/** What is going on and needs nobody: "2 running, 1 late, 1 due today. Next: Daily report, tomorrow." One muted line under the headline; each count links to its list, in the body colour (0.145.0). */
+export function CalmLine({ parts, next = null, children }: CalmLineProps): React.ReactNode {
+  if (parts.length === 0 && next === null && children === undefined) return null;
   return (
-    <nav className="pulse-line" aria-label="Summary">
-      {segments.map((segment) => (
-        <Pill key={segment.key} label={segment.label} value={segment.count} tone={segment.tone} href={segment.href} kind={segment.kind} />
+    <p className="ov-calm text-muted">
+      {parts.map((part, index) => (
+        <span key={part.key}>
+          {index === 0 ? "" : ", "}
+          {part.href.startsWith("#") ? <a href={part.href}>{`${String(part.count)} ${part.label}`}</a> : <Link to={part.href}>{`${String(part.count)} ${part.label}`}</Link>}
+        </span>
       ))}
-    </nav>
+      {parts.length === 0 ? "" : "."}
+      {next === null ? null : (
+        <>
+          {parts.length === 0 ? "" : " "}
+          <NextInline next={next} />
+        </>
+      )}
+      {children === undefined ? null : <> {children}</>}
+    </p>
   );
 }
 
@@ -99,8 +124,7 @@ export function NowList({ runs, starts = [] }: NowListProps): React.ReactNode {
           title={run.title}
           rail="run"
           live
-          chips={<KindWord kind={run.kind} manual={run.manual} />}
-          state={RUNNING}
+          state="running"
           meta={[run.project, run.who === "timer" ? "by timer" : `by ${run.who}`]}
           note={run.note === null ? undefined : <Link to={run.note.href}>{run.note.text}</Link>}
           time={
@@ -111,25 +135,23 @@ export function NowList({ runs, starts = [] }: NowListProps): React.ReactNode {
         />
       ))}
       {starts.map((start) => (
-        <Row key={start.id} id={start.id} kind={start.item} manual={start.manual} href={start.href} title={start.title} busy chips={<KindWord kind={start.item} manual={start.manual} />} state={start.word} meta={[start.project]} time={start.tail} />
+        <Row key={start.id} id={start.id} kind={start.item} manual={start.manual} href={start.href} title={start.title} busy state={badgeMark(start.word).state} stateLabel={start.word.label} meta={[start.project]} time={start.tail} />
       ))}
     </RowList>
   );
 }
 
-interface NextUpProps {
+interface NextInlineProps {
   next: NextLine;
 }
 
-/** "Next ⟳ Daily site report · tomorrow": one link under the verdict to the first item that is not late. */
-export function NextUp({ next }: NextUpProps): React.ReactNode {
+/** "Next: Daily site report, tomorrow." The calm end of a headline: one link in the body colour to the first item that is not late (0.145.0). */
+export function NextInline({ next }: NextInlineProps): React.ReactNode {
   return (
-    <Link to={next.href} className="nextup">
-      <span className="nextup-l">Next</span>
-      <KindIcon kind={next.kind} className="nextup-icon" />
-      <span className="nextup-t">{next.title}</span>
-      <span className={next.isToday ? "nextup-w is-today" : "nextup-w"}>{next.when}</span>
-    </Link>
+    <>
+      {"Next: "}
+      <Link to={next.href}>{`${next.title}, ${next.when}`}</Link>.
+    </>
   );
 }
 
@@ -152,7 +174,8 @@ export function DoneRows({ rows }: DoneRowsProps): React.ReactNode {
             manual={card.manual}
             href={card.href}
             title={card.title}
-            state={card.word.ink === "plain" || card.word.ink === "mute" ? null : { tone: card.word.ink, label: card.word.text }}
+            state={card.word.ink === "plain" || card.word.ink === "mute" ? null : badgeMark({ tone: card.word.ink, label: card.word.text }).state}
+            stateLabel={card.word.text}
             meta={[card.meta[0] ?? ""].filter((part) => part !== "")}
             time={card.side === null ? undefined : card.side.text}
           />
@@ -204,82 +227,137 @@ function AskBody({ ask, title, canWrite }: AskBodyProps): React.ReactNode {
   );
 }
 
-interface CardViewProps {
-  card: Card;
+interface NeedsYouProps {
+  cards: readonly Card[];
   /** False for the loopback viewer: the Acknowledge button and the answer form do not draw. */
   canWrite: boolean;
+  /** The workspace the page covers; its cards leave the workspace link out. Null on a page of all workspaces. */
+  workspace?: string | null;
+}
+
+/** The body folded under a card of a run that asks: the summary of its result, then the answer form. */
+function AskFoot({ card, ask, canWrite }: { card: Card; ask: Ask; canWrite: boolean }): React.ReactNode {
+  return (
+    <div className="hc-body">
+      {card.meta2 === null ? null : <p className="card-meta">{card.meta2}</p>}
+      <AskBody ask={ask} title={card.title} canWrite={canWrite} />
+    </div>
+  );
+}
+
+/** The questions of a held card, with the form for a viewer who can write, else as text and the commands. */
+function HeldFoot({ card, canWrite }: { card: Card; canWrite: boolean }): React.ReactNode {
+  return (
+    <div className="hc-body">
+      {canWrite && card.held !== null ? (
+        <HeldForm key={heldKey(card.held.row)} project={card.held.project} row={card.held.row} />
+      ) : (
+        <ol className="qs">
+          {card.questions.map((question, index) => (
+            <li key={`${index}`}>
+              <p>{question.text}</p>
+            </li>
+          ))}
+        </ol>
+      )}
+      <Commands card={card} />
+    </div>
+  );
+}
+
+/** The report and the error of a failed card, then the Acknowledge button. */
+function FailedFoot({ card, canWrite }: { card: Card; canWrite: boolean }): React.ReactNode {
+  return (
+    <div className="hc-body">
+      {card.report === null ? null : <Report report={card.report} lines={4} fades={card.fades} />}
+      {card.error === null ? null : <pre className="code-block">{card.error}</pre>}
+      {card.ack === null ? null : <AckButton project={card.ack.project} run={card.ack.run} canWrite={canWrite} subject={card.title} />}
+    </div>
+  );
+}
+
+/** Who a card is about: the ritual or vigil (or the candle, or the workspace itself) and its workspace, as entity links. On the page of a workspace the card's own workspace is left out: the page says it already. */
+function NeedSubject({ card, workspace }: { card: Card; workspace: string | null }): React.ReactNode {
+  const place = card.project === workspace ? null : <EntityLink kind="workspace" name={card.project} to={href({ to: "overview", ws: card.project })} className="att-above att-ws" />;
+  if (card.candle !== null) {
+    return (
+      <>
+        <EntityLink kind="candle" name={card.title} to={card.href} className="att-above" />
+        {place}
+      </>
+    );
+  }
+  if (card.item === null) return <EntityLink kind="workspace" name={card.title} to={card.href} className="att-above" />;
+  return (
+    <>
+      <EntityLink kind={card.item} name={card.title} to={card.href} className="att-above" />
+      {place}
+    </>
+  );
 }
 
 /**
- * A Needs you card, or a plain Done lately card when it has no edge. The head
- * (the status word, the age, the title and the meta line) is one tap target
- * to the run; the questions stay plain text and the commands wait in a
- * closed disclosure. A failed card carries the Acknowledge button (0.68.0). A
- * question card carries the answer form (0.80.0): one box per question, send,
- * send and run now, dismiss.
+ * One item of Needs you as a row of an `Attention` card (0.145.0): who, one
+ * sentence with the cause, and the next step. The step is a button; where the
+ * answer is a form (a question, a candle, an acknowledge), the form is folded
+ * under the row and its label is the button. A lit candle carries its
+ * severity before the sentence.
  */
-export function CardView({ card, canWrite }: CardViewProps): React.ReactNode {
-  const edge = card.edge === null ? "card-plain" : `card-accent edge-${card.edge}`;
-  const hasBody = card.candle !== null || card.questions.length > 0 || card.ask !== null || card.report !== null || card.error !== null || card.kind === "held" || card.ack !== null || (card.check !== null && canWrite && card.check.blocked === null);
+function needRow(card: Card, canWrite: boolean, workspace: string | null): AttentionRow {
+  const row: AttentionRow = { id: card.id, subject: <NeedSubject card={card} workspace={workspace} />, children: card.candle === null ? card.sentence : (<><SeverityTag row={card.candle} /> {card.sentence}</>) };
+  const open = { text: "Open run", to: card.href };
+  switch (card.kind) {
+    case "candle":
+      if (card.candle === null) row.action = { text: "Open candle", to: card.href };
+      if (card.candle !== null) row.foot = { label: "Decide", children: <div className="hc-body"><CandleActions row={card.candle} canWrite={canWrite} /></div> };
+      return row;
+    case "held":
+      if (canWrite && card.held !== null) {
+        row.foot = { label: "Answer", children: <HeldFoot card={card} canWrite={canWrite} /> };
+        return row;
+      }
+      row.action = open;
+      if (card.questions.length > 0) row.foot = { label: "Read the questions", children: <HeldFoot card={card} canWrite={canWrite} /> };
+      return row;
+    case "asks":
+      if (card.ask === null) row.action = open;
+      if (card.ask !== null) row.foot = { label: "Answer", children: <AskFoot card={card} ask={card.ask} canWrite={canWrite} /> };
+      return row;
+    case "failed":
+      row.action = open;
+      if (card.report !== null || card.error !== null || card.ack !== null) row.foot = { label: card.ack !== null && canWrite ? "Acknowledge" : "Details", children: <FailedFoot card={card} canWrite={canWrite} /> };
+      return row;
+    case "stuck":
+    case "done":
+      row.action = open;
+      return row;
+    case "flagged":
+      if (card.check === null || !canWrite || card.check.blocked !== null) row.action = { text: "Open vigil", to: card.href };
+      if (card.check !== null && canWrite && card.check.blocked === null) row.action = <CheckNow project={card.check.project} slug={card.check.slug} subject={card.title} canWrite blocked={card.check.blocked} explain={false} pending={card.check.pending} latest={card.check.latest} />;
+      return row;
+    case "unreadable":
+      row.action = { text: "Open workspace", to: card.href };
+      if (card.error !== null) row.foot = { label: "Show the error", children: <pre className="code-block">{card.error}</pre> };
+      return row;
+  }
+}
+
+/**
+ * Needs you (0.145.0): one `Attention` card for each state, a row in it for
+ * each item that needs a person. A lit candle, a run that waits or asks, a
+ * failure nobody saw, a stuck run, a flagged vigil and an unreadable
+ * workspace each lead their own card. The anchor is the one the headline
+ * links to.
+ */
+export function NeedsYou({ cards, canWrite, workspace = null }: NeedsYouProps): React.ReactNode {
   return (
-    <article id={card.id} className={`card hcard ${edge}`}>
-      <div className="hc-head">
-        <div className="hc-main">
-          <h3 className={card.item === null && card.candle === null ? "card-title" : "card-title has-kind-flex"}>
-            {card.item === null ? null : <KindIcon kind={card.item} titled />}
-            {card.candle === null ? null : <CandleIcon />}
-            <Link to={card.href}>{card.title}</Link>
-          </h3>
-          <p className="card-meta rw-line">
-            {card.item === null ? null : (
-              <span className="rw-seg rw-chips">
-                <KindWord kind={card.item} manual={card.manual} />
-              </span>
-            )}
-            {card.candle === null ? null : (
-              <span className="rw-seg rw-chips">
-                <SeverityTag row={card.candle} />
-              </span>
-            )}
-            <span className="rw-seg rw-meta">{card.meta.join(", ")}</span>
-          </p>
-          {card.meta2 === null ? null : <p className="card-meta">{card.meta2}</p>}
-        </div>
-        <div className="hc-side">
-          {card.word.ink === "plain" || card.word.ink === "mute" ? null : <StateMark {...badgeMark({ tone: card.word.ink, label: card.word.text })} />}
-          {card.side === null ? null : <span className={`card-when${card.side.ink === "plain" ? "" : ` ink-${card.side.ink}`}`}>{card.side.text}</span>}
-        </div>
-      </div>
-      {hasBody ? (
-        <div className="hc-body">
-          {card.candle === null ? null : <CandleActions row={card.candle} canWrite={canWrite} />}
-          {card.kind === "held" && card.questions.length === 0 ? <p className="empty">The run waits for your answer, but it has no question. Resume or close it from the command line.</p> : null}
-          {card.questions.length === 0 ? null : canWrite && card.held !== null ? (
-            <HeldForm key={heldKey(card.held.row)} project={card.held.project} row={card.held.row} />
-          ) : (
-            <ol className="qs">
-              {card.questions.map((question, index) => (
-                <li key={`${index}`}>
-                  <p>{question.text}</p>
-                </li>
-              ))}
-            </ol>
-          )}
-          {card.ask === null ? null : <AskBody ask={card.ask} title={card.title} canWrite={canWrite} />}
-          <Commands card={card} />
-          {card.report === null ? null : <Report report={card.report} lines={card.edge === null ? 3 : 4} fades={card.fades} />}
-          {card.error === null ? null : <pre className="code-block">{card.error}</pre>}
-          {card.check === null || !canWrite || card.check.blocked !== null ? null : <CheckNow project={card.check.project} slug={card.check.slug} subject={card.title} canWrite blocked={card.check.blocked} explain={false} pending={card.check.pending} latest={card.check.latest} />}
-          {card.ack === null ? null : <AckButton project={card.ack.project} run={card.ack.run} canWrite={canWrite} subject={card.title} />}
-        </div>
-      ) : null}
-      <div className="hc-acts">
-        {card.actions.map((action) => (
-          <Link key={action.text} to={action.href}>
-            {action.text}
-          </Link>
+    <section className="section sec-needs" id={NEEDS_ANCHOR}>
+      <BlockHead icon="waits" label="Needs you" count={cards.length} />
+      <ul className="nl-list">
+        {needGroups(cards).map((group) => (
+          <Attention key={group.lead} state={group.state} lead={group.lead} rows={group.cards.map((card) => needRow(card, canWrite, workspace))} />
         ))}
-      </div>
-    </article>
+      </ul>
+    </section>
   );
 }

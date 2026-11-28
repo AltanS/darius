@@ -1,50 +1,9 @@
-/** Small parts of the pages: one count of the status strip, a list that is short on a phone, a run clock. */
+/** Small parts of the pages: a list that is short on a phone, a run clock. */
 
 import { useEffect, useState } from "react";
-import { Link } from "react-router";
 
 import { useClock } from "../lib/clock.tsx";
 import { duration } from "../lib/format.ts";
-import type { Kind } from "../lib/kind.ts";
-import type { Tone } from "../lib/tone.ts";
-import { KindIcon } from "./kind.tsx";
-
-interface PillProps {
-  label: string;
-  value: number;
-  /** The colour while the count is above zero; a zero is always grey. */
-  tone: Tone;
-  /** A `#anchor` scrolls the page, anything else opens the route; null when there is nothing to open. */
-  href: string | null;
-  /** Mark the segment with the icon of a kind instead of a square. */
-  kind?: Kind | null;
-}
-
-/** One count of the status strip: a square, the number and the word, all one link. The ring on the square of a running count is its only motion. */
-export function Pill({ label, value, tone, href: target, kind = null }: PillProps): React.ReactNode {
-  const on = value > 0;
-  const className = `pill tone-${on ? tone : "idle"}`;
-  const body = (
-    <>
-      {kind === null ? <span className="pill-dot" aria-hidden="true" /> : <KindIcon kind={kind} size={14} className={`pill-kind${on ? "" : " is-off"}`} />}
-      <span className="pill-n">{value}</span>
-      <span className="pill-l">{label}</span>
-    </>
-  );
-  if (target === null) return <div className={className}>{body}</div>;
-  if (target.startsWith("#")) {
-    return (
-      <a href={target} className={className}>
-        {body}
-      </a>
-    );
-  }
-  return (
-    <Link to={target} className={className}>
-      {body}
-    </Link>
-  );
-}
 
 interface PhoneMoreProps {
   /** How many rows the phone hides until the button is pressed. */

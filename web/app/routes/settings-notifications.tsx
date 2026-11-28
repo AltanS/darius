@@ -1,6 +1,7 @@
 /** Settings, Notifications: the switch for push alerts on this device, and a read-only line about email on this host. */
 
 import type { Route } from "./+types/settings-notifications";
+import { StateMark } from "../components/atoms/state-mark.tsx";
 import { PushSwitch } from "../components/push.tsx";
 import { SettingRow, SettingsCard } from "../components/settings-ui.tsx";
 
@@ -26,7 +27,9 @@ export default function SettingsNotifications({ loaderData }: Route.ComponentPro
       </SettingsCard>
       <SettingsCard title="Email" intro="A candle can also send an email. This page only shows whether this machine can.">
         <SettingRow label="This machine" help="No address is shown.">
-          <span className="st-value">{emailLine(loaderData.emailSetUp, loaderData.emailProblem)}</span>
+          <span className="st-value">
+            <StateMark state={loaderData.emailProblem !== null ? "failed" : loaderData.emailSetUp ? "ok" : "off"} label={emailLine(loaderData.emailSetUp, loaderData.emailProblem)} tint="icon" />
+          </span>
         </SettingRow>
       </SettingsCard>
     </div>

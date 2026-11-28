@@ -12,12 +12,15 @@ import { useClock } from "../lib/clock.tsx";
 import { decideCommand } from "../lib/format.ts";
 import { href } from "../lib/paths.ts";
 import { actionTag, groupItems, itemStateTag, itemsText, metricTag, resultTone, resultWord, severityTone, summaryTags, type TagSpec } from "../lib/result.ts";
+import { badgeMark, resultState, stateLabel } from "../lib/state-marks.ts";
 import { decisionText } from "../lib/view.ts";
+import { Attention } from "./atoms/attention.tsx";
+import { StateMark } from "./atoms/state-mark.tsx";
 import { AskForm } from "./ask-form.tsx";
 import { Chip } from "./chip.tsx";
 import { Command } from "./command.tsx";
 import { QuestionList } from "./questions.tsx";
-import { Fold, Section, Status } from "./ui.tsx";
+import { Fold, Section } from "./ui.tsx";
 
 interface TagProps {
   tag: TagSpec;
@@ -65,17 +68,35 @@ export function ResultQuestions({ project, row, questions, canWrite, nextRun, ca
   const clock = useClock();
   const seen = row.acknowledged;
   const isWaiting = seen === null && row.phase === "closed" && row.outcome === "complete";
+  if (!isWaiting) {
+    return (
+      <div className="card next">
+        <QuestionList questions={questions} />
+        {seen === null ? null : <p>{decisionText(seen, clock)}</p>}
+      </div>
+    );
+  }
+  const count = questions.length;
   return (
-    <div className={`card card-accent next ${isWaiting ? "edge-wait" : "edge-idle"}`}>
-      {isWaiting ? <AskForm key={row.run} project={project} run={row.run} questions={questions} canWrite={canWrite} nextRun={nextRun} canRunNow={canRunNow} subject="the questions of this run" /> : <QuestionList questions={questions} />}
-      {seen === null ? null : <p>{decisionText(seen, clock)}</p>}
-      {isWaiting ? (
-        <div className="next-cmd">
-          <p>{canWrite ? "Or answer from a terminal:" : "Record your answer:"}</p>
-          <Command command={decideCommand(row.run, project)} />
-        </div>
-      ) : null}
-    </div>
+    <>
+      <ul className="nl-list">
+        <Attention
+          state="waits"
+          lead={stateLabel("waits")}
+          rows={[
+            {
+              id: `questions-${row.run}`,
+              children: count === 1 ? "1 question waits for your answer." : `${String(count)} questions wait for your answer.`,
+              foot: { label: "Answer", open: true, children: <AskForm key={row.run} project={project} run={row.run} questions={questions} canWrite={canWrite} nextRun={nextRun} canRunNow={canRunNow} subject="the questions of this run" /> },
+            },
+          ]}
+        />
+      </ul>
+      <div className="next-cmd">
+        <p>{canWrite ? "Or answer from a terminal:" : "Record your answer:"}</p>
+        <Command command={decideCommand(row.run, project)} />
+      </div>
+    </>
   );
 }
 
@@ -97,7 +118,7 @@ function Tiles({ metrics }: TilesProps): React.ReactNode {
             </dd>
             {tone === null ? null : (
               <dd className="tile-t">
-                <Status tone={tone.tone} label={tone.word} />
+                <StateMark {...badgeMark({ tone: tone.tone, label: tone.word })} />
               </dd>
             )}
           </div>
@@ -262,7 +283,7 @@ export function ResultPanel({ project, row, result, canWrite, nextRun, canRunNow
     <>
       <Section title="Result">
         <div className={`card card-accent result-banner edge-${tone}`}>
-          <Status tone={tone} label={resultWord(result.status)} />
+          <StateMark state={resultState(result.status)} label={resultWord(result.status)} />
           <p className="result-summary">{result.summary}</p>
           {result.handoff === undefined ? null : <p className="rail-note">Note for the next run: {result.handoff}</p>}
         </div>
@@ -274,7 +295,7 @@ export function ResultPanel({ project, row, result, canWrite, nextRun, canRunNow
 
       {hasQuestions ? (
         <>
-          <Section title="Questions for you">
+          <Section title="Questions for you" id="questions">
             <ResultQuestions project={project} row={row} questions={result.questions} canWrite={canWrite} nextRun={nextRun} canRunNow={canRunNow} />
           </Section>
           {afterQuestions}

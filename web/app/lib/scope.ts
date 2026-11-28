@@ -12,11 +12,11 @@ import { data } from "react-router";
 
 import type { FleetWorkspaces, HostStatus, ProjectStatus, WorkspaceHealth, WorkspaceIcon } from "../../../src/web/api.ts";
 import { buildAgenda, vigilsDue } from "./agenda.ts";
-import { needCounts, scopeProjects, selftestLines, workspaceIcon, type HomeScope, type SelftestLine } from "./home.ts";
+import { needCounts, openFindings, scopeProjects, selftestLines, workspaceIcon, type HomeScope, type SelftestLine } from "./home.ts";
 import { placeOf, type Place } from "./paths.ts";
 import { readScopeCookie, readSettings, type Settings } from "./settings.ts";
 
-/** The badges on the tabs: vigils due today or late, rituals darius runs that are late, findings that need the operator, candles that are lit. */
+/** The badges on the tabs: vigils due today or late, rituals darius runs that are late, open findings (the number of the calm line of an Overview), candles that are lit. */
 export interface TabCounts {
   vigils: number;
   rituals: number;
@@ -29,7 +29,7 @@ export const NO_TABS: TabCounts = { vigils: 0, rituals: 0, findings: 0, candles:
 
 export function tabCounts(projects: readonly ProjectStatus[], today: string): TabCounts {
   const rituals = buildAgenda({ projects, today, only: "ritual" });
-  return { vigils: vigilsDue(projects, today), rituals: rituals.overdue, findings: projects.reduce((sum, project) => sum + project.findings.needsYou, 0), candles: projects.reduce((sum, project) => sum + project.candles.lit, 0) };
+  return { vigils: vigilsDue(projects, today), rituals: rituals.overdue, findings: openFindings(projects), candles: projects.reduce((sum, project) => sum + project.candles.lit, 0) };
 }
 
 /** The default workspace from the settings, when this host has it; otherwise null (all workspaces). */

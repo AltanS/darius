@@ -10,24 +10,43 @@
 import type { MilestoneFile, MilestoneWorklog } from "../../../src/web/api.ts";
 import { omittedText, sizeText, type DetailCounts, type SpecDetailView } from "../lib/milestones.ts";
 import { Markdown } from "./markdown.tsx";
-import { Mark, SpecMeta } from "./milestones.tsx";
-import { Pill } from "./pulse.tsx";
-import { Time, TitleText } from "./ui.tsx";
+import { StateMark } from "./atoms/state-mark.tsx";
+import { SpecMeta } from "./milestones.tsx";
+import { TitleText } from "./ui.tsx";
+import { RelTime } from "./atoms/rel-time.tsx";
 
 interface CountsProps {
   counts: DetailCounts;
 }
 
-/** The status strip: specs done and open, waiting and blocked when there are any, and the worklogs. */
+/** One count of the sentence: a link to its list on this page, in the body colour with an underline. */
+function CountLink({ count, word, to }: { count: number; word: string; to: string }): React.ReactNode {
+  return count === 0 ? <>{`${String(count)} ${word}`}</> : <a href={to}>{`${String(count)} ${word}`}</a>;
+}
+
+/** The counts of the specs and the worklogs as one sentence, the problems first: blocked, waiting, open, done. A spec is counted once; the checks of the milestone are counted in the head, not here. */
 export function DetailStrip({ counts }: CountsProps): React.ReactNode {
+  const total = counts.done + counts.open + counts.waiting + counts.blocked;
   return (
-    <nav className="pulse pulse-home msd-strip" aria-label="Summary">
-      <Pill label={counts.done === 1 ? "spec done" : "specs done"} value={counts.done} tone="ok" href="#specs" />
-      <Pill label="open" value={counts.open} tone="gold" href="#specs" />
-      {counts.waiting === 0 ? null : <Pill label="waiting" value={counts.waiting} tone="wait" href="#specs" />}
-      {counts.blocked === 0 ? null : <Pill label="blocked" value={counts.blocked} tone="bad" href="#specs" />}
-      <Pill label={counts.worklogs === 1 ? "worklog" : "worklogs"} value={counts.worklogs} tone="gold" href={counts.worklogs === 0 ? null : "#worklogs"} />
-    </nav>
+    <p className="fl-headline headline msd-strip">
+      {total === 0 ? "No spec yet. " : "Of the specs, "}
+      {counts.blocked === 0 ? null : (
+        <>
+          <CountLink count={counts.blocked} word="blocked" to="#specs" />,{" "}
+        </>
+      )}
+      {counts.waiting === 0 ? null : (
+        <>
+          <CountLink count={counts.waiting} word="waiting" to="#specs" />,{" "}
+        </>
+      )}
+      {total === 0 ? null : (
+        <>
+          <CountLink count={counts.open} word="open" to="#specs" /> and <CountLink count={counts.done} word="done" to="#specs" />.{" "}
+        </>
+      )}
+      <CountLink count={counts.worklogs} word={counts.worklogs === 1 ? "worklog" : "worklogs"} to="#worklogs" />.
+    </p>
   );
 }
 
@@ -54,7 +73,7 @@ export function SpecFold({ spec }: SpecProps): React.ReactNode {
     <li className="msd-item">
       <details className="msd-fold" id={view.slug} open={spec.open}>
         <summary className="msd-sum msd-sum-spec">
-          <Mark ticked={view.ticked} />
+          <StateMark state={view.ticked ? "checks-done" : "checks-open"} size="dot" icon />
           <span className="ms-spec-main">
             <span className="ms-spec-title">
               <span className="ms-id">{view.label}</span>
@@ -91,7 +110,7 @@ export function FileFold({ file, extra = [] }: FileProps): React.ReactNode {
     <span className="ms-spec-meta">
       <span>{sizeText(file.size)}</span>
       <span>
-        changed <Time iso={file.modifiedAt} />
+        changed <RelTime iso={file.modifiedAt} />
       </span>
       {extra.map((word) => (
         <span key={word}>{word}</span>

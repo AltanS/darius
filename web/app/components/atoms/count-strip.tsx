@@ -9,7 +9,7 @@
 import { Fragment } from "react";
 
 import { href } from "../../lib/paths.ts";
-import { countLead, type CountItem } from "../../lib/look.ts";
+import { assertCountTotal, countLead, type CountItem } from "../../lib/look.ts";
 import { StateMark } from "./state-mark.tsx";
 import { Term } from "./term.tsx";
 
@@ -17,9 +17,12 @@ interface CountStripProps {
   items: readonly CountItem[];
   /** A class for every link: `lt-above` lifts it over a link that covers its row. */
   linkClass?: string;
+  /** The count the parts must add up to (a badge, a headline): a sum that differs throws in development and in the tests, never in a production render (0.145.0). */
+  total?: number;
 }
 
-export function CountStrip({ items, linkClass }: CountStripProps): React.ReactNode {
+export function CountStrip({ items, linkClass, total }: CountStripProps): React.ReactNode {
+  if (total !== undefined && import.meta.env.PROD !== true) assertCountTotal(items, total);
   if (items.length === 0) return null;
   return (
     <span className="count-strip">

@@ -16,6 +16,7 @@ import { useRouteLoaderData } from "react-router";
 import type { loader as rootLoader } from "../root.tsx";
 import { registerWorker } from "../lib/sw.ts";
 import { SettingRow } from "./settings-ui.tsx";
+import { StateMark } from "./atoms/state-mark.tsx";
 
 type PushState =
   | { kind: "checking" }
@@ -102,19 +103,16 @@ function failure(cause: Error): PushState {
 interface PushRowProps {
   /** Where this device stands, in words. */
   state: React.ReactNode;
-  tone?: "bad";
   children?: React.ReactNode;
 }
 
 /** The one row of the switch: its state on the left, the button on the right. */
-function PushRow({ state, tone, children }: PushRowProps): React.ReactNode {
+function PushRow({ state, children }: PushRowProps): React.ReactNode {
   return (
     <SettingRow
       label="Push notifications"
       help={
-        <span role="status" className={tone === "bad" ? "ink-bad" : undefined}>
-          {state}
-        </span>
+        <span role="status">{state}</span>
       }
     >
       {children}
@@ -143,7 +141,7 @@ export function PushSwitch(): React.ReactNode {
       return <PushRow state={state.text} />;
     case "failed":
       return (
-        <PushRow state={state.text} tone="bad">
+        <PushRow state={<StateMark state="failed" label={state.text} tint="icon" />}>
           <button type="button" className="st-btn" onClick={() => run("Checking…", () => check(version))}>
             Try again
           </button>
@@ -151,7 +149,7 @@ export function PushSwitch(): React.ReactNode {
       );
     case "off":
       return (
-        <PushRow state="Off for this device.">
+        <PushRow state={<StateMark state="off" label="Off for this device." tint="icon" />}>
           <button type="button" className="st-btn st-btn-main" onClick={() => run("Turning notifications on…", () => turnOn(state.key))}>
             Turn on notifications
           </button>
@@ -160,12 +158,7 @@ export function PushSwitch(): React.ReactNode {
     case "on":
       return (
         <PushRow
-          state={
-            <span className="push-on">
-              <span className="status-dot" aria-hidden="true" />
-              On for this device.
-            </span>
-          }
+          state={<StateMark state="ok" label="On for this device." tint="icon" />}
         >
           <button type="button" className="st-btn" onClick={() => run("Turning notifications off…", () => turnOff(version))}>
             Turn off

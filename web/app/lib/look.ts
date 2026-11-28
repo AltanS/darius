@@ -268,6 +268,12 @@ export function countTotal(items: readonly CountItem[]): number {
   return items.reduce((sum, item) => sum + item.count, 0);
 }
 
+/** Throws when the items of a strip do not add up to the total they claim (0.145.0): the same count must not show two numbers. */
+export function assertCountTotal(items: readonly CountItem[], total: number): void {
+  const sum = countTotal(items);
+  if (sum !== total) throw new Error(`CountStrip: the parts add up to ${String(sum)} (${items.map((item) => item.text).join(", ")}), not to the total ${String(total)}`);
+}
+
 /** "5 items need you": what a screen reader hears before the strip. */
 export function countLead(items: readonly CountItem[]): string {
   return counted(countTotal(items), "item needs", "items need") + " you";

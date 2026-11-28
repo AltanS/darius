@@ -18,13 +18,17 @@ import { Link, useRevalidator } from "react-router";
 import type { FindingRow } from "../../../src/web/api.ts";
 import { useClock } from "../lib/clock.tsx";
 import { hostDate, shortDate } from "../lib/format.ts";
+import { rowState } from "../lib/agenda-state.ts";
 import { closedText, stepKey, stepRun, stepText } from "../lib/findings.ts";
 import { href } from "../lib/paths.ts";
 import { postJson } from "../lib/post.ts";
 import { BusyButton } from "./busy-button.tsx";
 import { itemStateTag, severityTone } from "../lib/result.ts";
 import type { Badge } from "../lib/tone.ts";
-import { Chip } from "./chip.tsx";
+import { Attention, type AttentionRow } from "./atoms/attention.tsx";
+import { StateMark } from "./atoms/state-mark.tsx";
+import { Term } from "./atoms/term.tsx";
+import { Icon } from "./icon.tsx";
 import { Tag } from "./result.tsx";
 import { Row, RowList } from "./row.tsx";
 import { Empty, Fold } from "./ui.tsx";
@@ -138,23 +142,23 @@ function FindingItem({ row, showProject }: FindingItemProps): React.ReactNode {
   const verb: Verb = canReopen ? "reopen" : "close";
   const closed = closedText(row, offset);
   const where = [row.group, row.target].filter((part) => part !== undefined).join(" · ");
-  const state = stateOf(row);
+  const state = rowState(stateOf(row));
   const meta = [showProject ? row.project : null, `since ${shortDate(hostDate(row.firstSeen.at, offset))}`].filter((part) => part !== null);
   return (
     <Row
-      kind="ritual"
+      icon={<Icon name="finding" size={16} className="rw-icon" />}
       title={row.title}
       rail={row.status === "needs-you" ? "wait" : null}
       chips={
         <>
           <Tag tag={{ text: row.severity, tone: severityTone(row.severity) }} />
-          <span className="kind-word c-ritual">{row.ritual}</span>
-          {row.stale ? <Chip color="idle">stale</Chip> : null}
-          {row.reopened ? <Chip color="late">reopened</Chip> : null}
+          {row.stale ? <StateMark state="stale" tint="icon" /> : null}
+          {row.reopened ? <StateMark state="reopened" tint="icon" /> : null}
         </>
       }
-      state={state}
-      meta={meta}
+      state={state.state}
+      stateLabel={state.label}
+      meta={[row.ritual, ...meta]}
       detail={where === "" ? undefined : where}
       foot={
         <>
@@ -187,6 +191,70 @@ function FindingItem({ row, showProject }: FindingItemProps): React.ReactNode {
         </>
       }
     />
+  );
+}
+
+/** The close form of a finding that needs you, folded under its row: the note, the button, the receipt, and the detail with the history. */
+function CloseFinding({ row }: { row: FindingRow }): React.ReactNode {
+  const [receipt, setReceipt] = useState<string | null>(null);
+  if (receipt !== null) {
+    return (
+      <p className="bk-note tone-ok" role="status">
+        {receipt}
+      </p>
+    );
+  }
+  return (
+    <>
+      <NoteForm
+        row={row}
+        verb="close"
+        onDone={(isChanged) => {
+          if (isChanged) setReceipt(RECEIPTS.close);
+        }}
+      />
+      <Details row={row} />
+    </>
+  );
+}
+
+/** The one sentence of a finding that needs you: who reported it, where, and since when. */
+function NeedSentence({ row, showProject }: FindingItemProps): React.ReactNode {
+  const { offset } = useClock();
+  const where = [row.group, row.target].filter((part) => part !== undefined).join(" · ");
+  const tag = itemStateTag(row.state);
+  const words = [showProject ? row.project : null, tag.text === "open" ? null : tag.text, row.reopened ? "reopened" : null, row.stale ? "stale" : null, `reported by ${row.ritual}`, where === "" ? null : where, `since ${shortDate(hostDate(row.firstSeen.at, offset))}`].filter((part) => part !== null);
+  const sentence = words.join(", ");
+  // A workspace name keeps its case; any other first word starts the sentence.
+  return `${showProject ? sentence : `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`}.`;
+}
+
+function needRow(row: FindingRow, showProject: boolean): AttentionRow {
+  const report = href({ to: "run", ws: row.project, run: row.lastSeen.run });
+  return {
+    id: `finding-${row.project}-${row.ritual}-${row.key}`.replaceAll(/[^A-Za-z0-9_-]+/gu, "_"),
+    subject: <Term kind="finding" text={row.title} href={report} className="att-above" />,
+    children: <NeedSentence row={row} showProject={showProject} />,
+    action: { text: "Open last report", to: report },
+    foot: { label: "Close finding", children: <CloseFinding row={row} /> },
+  };
+}
+
+interface NeedingYouProps {
+  /** The findings that need a decision, worst first. */
+  rows: readonly FindingRow[];
+  showProject: boolean;
+}
+
+/** The findings that need you as `Attention` cards, one for each severity, worst first. */
+export function FindingsNeedingYou({ rows, showProject }: NeedingYouProps): React.ReactNode {
+  const severities = [...new Set(rows.map((row) => row.severity))];
+  return (
+    <ul className="nl-list">
+      {severities.map((severity) => (
+        <Attention key={severity} state="attention" lead={`Needs you, ${severity} severity`} rows={rows.filter((row) => row.severity === severity).map((row) => needRow(row, showProject))} />
+      ))}
+    </ul>
   );
 }
 

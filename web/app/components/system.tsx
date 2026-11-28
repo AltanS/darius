@@ -11,7 +11,9 @@ import type { BackupsStatus, SystemDisk, SystemProject, SystemStatus } from "../
 import { useClock } from "../lib/clock.tsx";
 import { href } from "../lib/paths.ts";
 import { byteSize, relativeTime } from "../lib/format.ts";
+import type { StateKey } from "../lib/state-marks.ts";
 import type { Tone } from "../lib/tone.ts";
+import { StateMark } from "./atoms/state-mark.tsx";
 
 const DAY_MS = 86_400_000;
 
@@ -23,13 +25,15 @@ interface FactPillProps {
   tone: Tone;
   /** Makes the pill a link to the page that holds the fact. */
   to?: string;
+  /** The state the fact is in (sync, backup): its mark, with its own shape, stands in for the square. */
+  state?: StateKey;
 }
 
 /** One fact of the strip: the same square, number and word as the `Pill` of a project page, with text for a value. */
-function FactPill({ value, label, tone, to }: FactPillProps): React.ReactNode {
+function FactPill({ value, label, tone, to, state }: FactPillProps): React.ReactNode {
   const inner = (
     <>
-      <span className="pill-dot" aria-hidden="true" />
+      {state === undefined ? <span className="pill-dot" aria-hidden="true" /> : <StateMark state={state} size="dot" icon said />}
       <span className="pill-n">{value}</span>
       <span className="pill-l">{label}</span>
     </>
@@ -62,13 +66,14 @@ interface BackupFact {
   value: string;
   label: string;
   tone: Tone;
+  state: StateKey;
 }
 
 function backupFact(backups: BackupsStatus, now: number): BackupFact {
-  if (backups.running !== null) return { value: "running", label: "backup", tone: "run" };
-  if (backups.last === null) return { value: "none", label: "backup yet", tone: "idle" };
-  if (!backups.last.ok) return { value: "failed", label: "backup", tone: "bad" };
-  return { value: since(backups.last.at, now), label: "since backup", tone: "ok" };
+  if (backups.running !== null) return { value: "running", label: "backup", tone: "run", state: "running" };
+  if (backups.last === null) return { value: "none", label: "backup yet", tone: "idle", state: "quiet" };
+  if (!backups.last.ok) return { value: "failed", label: "backup", tone: "bad", state: "failed" };
+  return { value: since(backups.last.at, now), label: "since backup", tone: "ok", state: "ok" };
 }
 
 /** The status strip: six small facts in one block. */
@@ -83,8 +88,8 @@ export function StatusStrip({ system, backups }: StripProps): React.ReactNode {
       <FactPill value={String(system.store.rituals + system.store.vigils)} label="items" tone="gold" />
       <FactPill value={String(system.store.runs)} label="runs" tone="gold" />
       <FactPill value={byteSize(system.store.bytes)} label="store" tone="gold" />
-      <FactPill value={sync === null ? "never" : since(sync, now)} label={sync === null ? "synced" : "since sync"} tone={syncTone} />
-      <FactPill value={backup.value} label={backup.label} tone={backup.tone} to={href({ to: "host", page: "settings/backups" })} />
+      <FactPill value={sync === null ? "never" : since(sync, now)} label={sync === null ? "synced" : "since sync"} tone={syncTone} state={sync === null ? "quiet" : syncTone === "late" ? "stale" : "ok"} />
+      <FactPill value={backup.value} label={backup.label} tone={backup.tone} state={backup.state} to={href({ to: "host", page: "settings/backups" })} />
     </nav>
   );
 }

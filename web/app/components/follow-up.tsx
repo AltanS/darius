@@ -30,12 +30,15 @@ import { useRevalidator } from "react-router";
 import type { FollowUpReadiness, ResultItem, ResultQuestion } from "../../../src/web/api.ts";
 import { refusedStartText, startNotice, type RunNowNotice } from "../lib/ask.ts";
 import { cardView, checkingText, fetchReadiness, type FollowUpPlan, type Loaded } from "../lib/follow-up-load.ts";
+import { href } from "../lib/paths.ts";
 import { postJson } from "../lib/post.ts";
 import { BusyButton } from "./busy-button.tsx";
 import { Command } from "./command.tsx";
 import { ProposalView } from "./result.tsx";
 import { StartLine } from "./start-line.tsx";
-import { Fold, Section, Status } from "./ui.tsx";
+import { EntityLink } from "./atoms/entity-link.tsx";
+import { StateMark } from "./atoms/state-mark.tsx";
+import { Fold, Section } from "./ui.tsx";
 import { GemLine, WaitLine } from "./wait-line.tsx";
 
 interface FollowUpSectionProps {
@@ -134,7 +137,7 @@ export function FollowUpCard({ project, run, readiness, questions, items }: Foll
     return (
       <div className="card fu">
         <p className="fu-off">
-          <Status tone="idle" label="off" /> This ritual runs on {readiness.rightHost}. Open this page on {readiness.rightHost}, or run:
+          <StateMark state="off" /> This ritual runs on <EntityLink kind="machine" name={readiness.rightHost} to={href({ to: "machine", host: readiness.rightHost })} />. Open this page on {readiness.rightHost}, or run:
         </p>
         <div className="next-cmd">
           <Command command={readiness.command} />
@@ -147,7 +150,7 @@ export function FollowUpCard({ project, run, readiness, questions, items }: Foll
     return (
       <div className="card fu">
         <p className="fu-off">
-          <Status tone="idle" label="off" /> This ritual runs on {readiness.rightHost}, and a follow-up cannot start there now: {readiness.reason}
+          <StateMark state="off" /> This ritual runs on <EntityLink kind="machine" name={readiness.rightHost} to={href({ to: "machine", host: readiness.rightHost })} />, and a follow-up cannot start there now: {readiness.reason}
         </p>
       </div>
     );
@@ -157,7 +160,7 @@ export function FollowUpCard({ project, run, readiness, questions, items }: Foll
     return (
       <div className="card fu">
         <p className="fu-off">
-          <Status tone="idle" label="off" /> A follow-up cannot start from this page: {readiness.reason}
+          <StateMark state="off" /> A follow-up cannot start from this page: {readiness.reason}
         </p>
         <div className="next-cmd">
           <p>On a machine with the checkout and herdr, run:</p>

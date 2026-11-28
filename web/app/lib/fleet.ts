@@ -1,7 +1,7 @@
 /**
  * The workspaces as the app shows them (0.140.0, 0.141.0): the words and
  * tones of a workspace health, the headline sentence of `/workspaces`, its
- * filter, the health split of the Overview, the status sentence of a
+ * filter, the facts of a
  * workspace, the machines that run it, and the rule every list of the
  * machine pages follows: grouped by workspace, at most five rows per group,
  * then "show all". Pure.
@@ -9,7 +9,7 @@
 
 import type { FleetWorkspace, PeerHost, WorkspaceHealth } from "../../../src/web/api.ts";
 import type { Target } from "./paths.ts";
-import { andList, counted, linkedList, plain, time, type Part } from "./sentence.ts";
+import { andList, counted, plain, termPart, time, type Part } from "./sentence.ts";
 import type { Badge } from "./tone.ts";
 
 /** The legend of the Workspaces page and of a machine page (0.141.0). */
@@ -85,18 +85,6 @@ export function headlineOf(workspaces: readonly FleetWorkspace[], hosts: number)
   };
 }
 
-/** The health split of the Overview (0.141.0): "10 workspaces: 2 OK, 3 need you, 2 failing, 1 unreadable, 2 quiet", the counts above zero. */
-export interface HealthSplit {
-  /** "10 workspaces". */
-  lead: string;
-  parts: HeadlinePart[];
-}
-
-export function healthSplit(workspaces: readonly { health: WorkspaceHealth }[]): HealthSplit {
-  const parts = (["ok", "needs-you", "failing", "unreadable", "quiet"] as const).map((health) => partOf(workspaces, health)).filter((part) => part.count > 0);
-  return { lead: counted(workspaces.length, "workspace", "workspaces"), parts };
-}
-
 /** The machines that run a workspace (its project folder is linked there), and the ones that only show a copy. */
 export interface RunsOn {
   runs: string[];
@@ -110,31 +98,38 @@ export function runsOnOf(workspace: FleetWorkspace): RunsOn {
   };
 }
 
-/** At most this many reasons in the status sentence of a workspace, then "and n more". */
-const SENTENCE_REASONS = 3;
-
 function machineTarget(name: string): Target {
   return { to: "machine", host: name };
 }
 
+/** A list of machine names, each a noun with its icon and a link to its page: "demo, host-b and host-c". */
+function machineList(names: readonly string[]): Part[] {
+  return names.flatMap((name, index) => {
+    const glue = index === 0 ? [] : [plain(index === names.length - 1 ? " and " : ", ")];
+    return [...glue, termPart("machine", name, machineTarget(name))];
+  });
+}
+
 /**
- * The status sentence of a workspace (0.141.0): its health and why, the
- * machines that run it, the other copies, and the copy on this machine.
- * "Failing: 2 high candles lit, 2 vigils flagged. Runs on demo. Copies on
- * host-b and host-c." For a copy here it ends "This machine shows a copy,
- * synced 6 min ago."
+ * The facts line of a workspace (0.145.0, replacing the status sentence of
+ * 0.141.0): the machines that run it, the other copies, and the copy on this
+ * machine. What needs a look is no longer here: the headline of the page
+ * counts it from `needItems`, so the numbers add up to the badge.
+ * "Runs on demo. Copies on host-b and host-c." For a copy here it ends "This
+ * machine shows a copy, synced 6 min ago."
  */
-export function workspaceSentence(workspace: FleetWorkspace, self: string): Part[] {
-  const word = healthWord(workspace.health).label;
-  const { shown, more } = shownReasons(workspace.reasons, SENTENCE_REASONS);
-  const why = shown.length === 0 ? (workspace.health === "ok" ? ": nothing needs you" : "") : `: ${shown.join(", ")}${more === 0 ? "" : ` and ${String(more)} more`}`;
+export function workspaceFacts(workspace: FleetWorkspace, self: string): Part[] {
   const { runs, copies } = runsOnOf(workspace);
   const others = copies.filter((name) => name !== self);
-  const parts: Part[] = [plain(`${word}${why}.`)];
-  parts.push(...(runs.length === 0 ? [plain(" No machine runs it.")] : [plain(" Runs on "), ...linkedList(runs, machineTarget), plain(".")]));
-  if (others.length > 0) parts.push(plain(others.length === 1 ? " A copy on " : " Copies on "), ...linkedList(others, machineTarget), plain("."));
+  const parts: Part[] = runs.length === 0 ? [plain("No machine runs it.")] : [plain("Runs on "), ...machineList(runs), plain(".")];
+  if (others.length > 0) parts.push(plain(others.length === 1 ? " A copy on " : " Copies on "), ...machineList(others), plain("."));
   if (workspace.here === "copy") parts.push(...(workspace.lastSync === null ? [plain(" This machine shows a copy and has not synced it yet.")] : [plain(" This machine shows a copy, synced "), time(workspace.lastSync), plain(".")]));
   return parts;
+}
+
+/** The verb after the counted parts: "needs you" for one, "need you" for more. */
+export function needVerb(total: number): string {
+  return total === 1 ? "needs you" : "need you";
 }
 
 /** "+2 copies" and the names for its title, or null when no machine shows only a copy. */

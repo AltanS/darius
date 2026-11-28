@@ -13,7 +13,7 @@ import type { ActivityEntry, RunRow } from "../src/web/api.ts";
 import { ANY_RUNS, type RunsFilter } from "../web/app/lib/paths.ts";
 import { ackKindOf, summaryTags } from "../web/app/lib/result.ts";
 import { lastDecision, nestRuns, runNotes, timelineDays } from "../web/app/lib/ritual-activity.ts";
-import { filterSentence, runMatches } from "../web/app/lib/runs-filter.ts";
+import { filterSentence, runCounts, runMatches } from "../web/app/lib/runs-filter.ts";
 
 function run(id: string, startedAt: string, extra: Partial<RunRow> = {}): RunRow {
   return { run: id, item: "ritual/report", phase: "closed", outcome: "complete", startedAt, endedAt: startedAt, who: "timer", questions: [], findingsSha: null, result: null, acknowledged: null, followUpOf: null, startedBy: "timer", ackKind: null, ...extra };
@@ -161,4 +161,19 @@ test("the filter in words", () => {
   assert.equal(filterSentence({ ...ANY_RUNS, kind: "scheduled", by: "timer", ack: "dismissed" }, "demo"), "Scheduled runs in demo, started by the timer, dismissed, newest first.");
   assert.equal(filterSentence({ ...ANY_RUNS, state: "running", by: "web", ack: "open", imported: true }, ""), "Runs still running of every workspace, started from the web, still open, imported runs included, newest first.");
   assert.equal(filterSentence({ ...ANY_RUNS, state: "weird" }, "demo"), "Runs that ended weird in demo, newest first.");
+});
+
+test("the headline of the Runs page counts the failed runs, the held runs, the open questions and the runs that run now", () => {
+  const asking = { status: "attention" as const, questions: 2, open: { critical: 0, high: 0, medium: 0, low: 0, info: 0 }, fixed: 0 };
+  const rows = [
+    run("F1", "2026-10-15T08:00:00.000Z", { outcome: "failed" }),
+    run("F2", "2026-10-14T08:00:00.000Z", { outcome: "failed" }),
+    run("H", "2026-10-15T09:00:00.000Z", { phase: "held", outcome: null }),
+    run("A", "2026-10-15T07:00:00.000Z", { result: asking }),
+    run("A2", "2026-10-15T06:00:00.000Z", { result: asking, acknowledged: { who: "owner", at: "2026-10-15T06:30:00.000Z", note: null } }),
+    run("R", "2026-10-15T10:00:00.000Z", { phase: "running", outcome: null }),
+    run("OK", "2026-10-15T05:00:00.000Z"),
+  ];
+  assert.deepEqual(runCounts(rows), { failed: 2, held: 1, asks: 1, running: 1 });
+  assert.deepEqual(runCounts([]), { failed: 0, held: 0, asks: 0, running: 0 });
 });

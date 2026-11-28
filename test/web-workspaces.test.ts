@@ -106,19 +106,19 @@ test("no workspace, no rows", () => {
 
 // --- the Overview counts: vigils due, rituals that cannot run, superseded questions -----------
 
-const stripOf = (projects: ProjectStatus[]) => homeView(status(projects), () => null).strip;
-const countOf = (projects: ProjectStatus[], key: string) => stripOf(projects).find((segment) => segment.key === key)?.count ?? null;
+const calmOf = (projects: ProjectStatus[]) => homeView(status(projects), () => null).calm;
+const countOf = (projects: ProjectStatus[], key: string) => calmOf(projects).find((part) => part.key === key)?.count ?? null;
 
-test("the vigils tile counts the vigils that are late or due today, the number of the Vigils badge", () => {
+test("the vigils part of the calm line counts the vigils that are late or due today, the number of the Vigils badge", () => {
   const vigils = [vigil("late", { due: "2026-09-29" }), vigil("today", { due: TODAY }), vigil("far", { due: "2027-01-01" }), vigil("event", { until: "a batch" })];
-  const segment = stripOf([project("shop", [], vigils)]).find((entry) => entry.key === "vigils");
+  const segment = calmOf([project("shop", [], vigils)]).find((entry) => entry.key === "vigils");
   assert.equal(segment?.count, 2);
   assert.equal(segment?.label, "vigils due");
   assert.equal(segment?.href, "/vigils#coming-up");
-  assert.equal(countOf([project("shop", [], [vigil("event", { until: "a batch" }), vigil("far", { due: "2027-01-01" })])], "vigils"), null, "armed vigils that need nothing leave no tile");
+  assert.equal(countOf([project("shop", [], [vigil("event", { until: "a batch" }), vigil("far", { due: "2027-01-01" })])], "vigils"), null, "armed vigils that need nothing leave no part");
 });
 
-test("a late ritual with mode off adds nothing to the late tile", () => {
+test("a late ritual with mode off adds nothing to the late count", () => {
   const hand = ritual("hand", { nextDue: "2026-09-20", overdueDays: 10 });
   const djinn = ritual("djinn", { mode: "report", skill: "djinn", nextDue: "2026-09-25", overdueDays: 5 });
   assert.equal(countOf([project("shop", [hand])], "late"), null);
@@ -136,11 +136,11 @@ const OTHER = ritual("other", { mode: "report", skill: "other", nextDue: "2026-1
 const OLD = run("01OLD", "ritual/report", "2026-09-28T05:00:00.000Z");
 const NEWER = (extra: Partial<RunRow> = {}): RunRow => run("01NEW", "ritual/report", "2026-09-29T05:00:00.000Z", { result: null, ...extra });
 
-/** The asks cards, the need-you tile and the needs count of a workspace, for the runs given. */
+/** The asks cards, the answer part of the headline and the needs count of a workspace, for the runs given. */
 function asksOf(runs: RunRow[], projectName = "shop") {
   const shop = project(projectName, [REPORT, OTHER], [], { runs });
   const view = homeView(status([shop]), () => null);
-  return { cards: view.needs.filter((card) => card.kind === "asks").length, tile: view.strip.find((segment) => segment.key === "need")?.count ?? null, needs: needCounts(status([shop])).total };
+  return { cards: view.needs.filter((card) => card.kind === "asks").length, tile: view.needParts.find((part) => part.kind === "answer")?.count ?? null, needs: needCounts(status([shop])).total };
 }
 
 test("a question card shows for a complete run with open questions", () => {

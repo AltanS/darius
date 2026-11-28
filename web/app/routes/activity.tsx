@@ -3,8 +3,11 @@ import { data, Link } from "react-router";
 import type { Route } from "./+types/activity";
 import { Timeline } from "../components/activity.tsx";
 import { ChipRow, chipClass } from "../components/chip-row.tsx";
-import { Crumbs } from "../components/crumbs.tsx";
-import { Empty, Section } from "../components/ui.tsx";
+import { EmptyState } from "../components/atoms/empty-state.tsx";
+import { Headline } from "../components/atoms/headline.tsx";
+import { PageHead } from "../components/atoms/page-head.tsx";
+import { Section } from "../components/ui.tsx";
+import type { HeadlinePart } from "../lib/headline.ts";
 import { ACTIVITY_CAP, entryMatches, filterSentence, isStarting, KIND_WORDS, kindsOf, olderDays, windowStart } from "../lib/activity-place.ts";
 import { ACTIVITY_ACTORS, ACTIVITY_DAYS, activityFilterOf, activityQuery, href, type ActivityFilter } from "../lib/paths.ts";
 import { isSelftest } from "../lib/home.ts";
@@ -37,9 +40,13 @@ export function loader({ context, request, params: route }: Route.LoaderArgs) {
   const shown = isCapped ? kept.slice(0, ACTIVITY_CAP) : kept;
   const next = olderDays(filter.days);
   const hasOlder = next !== null && !isCapped && all.some((entry) => entry.at < since && entryMatches(entry, filter));
+  // What the headline counts: the failures and the holds of the window, before the kind filter narrows it.
+  const failed = inWindow.filter((entry) => entry.kind === "run-failed").length;
+  const held = inWindow.filter((entry) => entry.kind === "run-held").length;
   return {
     project,
     filter,
+    counts: { failed, held },
     kinds,
     starting: shown.filter((entry) => isStarting(entry)),
     entries: shown.filter((entry) => !isStarting(entry)),
@@ -57,23 +64,22 @@ function activityHref(project: string, filter: ActivityFilter): string {
 }
 
 export default function Activity({ loaderData }: Route.ComponentProps): React.ReactNode {
-  const { project, filter, kinds, starting, entries, isCapped, older, projects } = loaderData;
+  const { project, filter, counts, kinds, starting, entries, isCapped, older, projects } = loaderData;
   const change = (part: Partial<ActivityFilter>): string => activityHref(project, { ...filter, ...part });
+  const to = (kind: ActivityFilter["kind"]) => ({ to: "section", ws: project === "" ? null : project, section: "activity", query: activityQuery({ ...filter, kind }) }) as const;
+  const parts: HeadlinePart[] = [
+    { count: counts.failed, term: "run", state: "failed", to: to("run-failed") },
+    { count: counts.held, term: "run", state: "held", to: to("run-held") },
+  ];
   const isEmpty = starting.length === 0 && entries.length === 0;
   return (
     <div>
-      <header className="page-head">
-        <Crumbs />
-        <h1 className="page-title">Activity</h1>
-        <p className="page-meta">
-          <span>{filterSentence(filter, project)}</span>
-        </p>
-      </header>
+      <PageHead title="Activity" icon="activity" workspace={project === "" ? null : project} headline={<Headline parts={parts} calm={filterSentence(filter, project)} />} />
       <div className="board">
         <div className="board-main">
           {isEmpty ? (
             <>
-              <Empty>{`Nothing happened in the last ${filter.days} days${filter.kind === "" && filter.by === "" ? "" : " that matches this filter"}.`}</Empty>
+              <EmptyState noun="run" text={`Nothing happened in the last ${String(filter.days)} days${filter.kind === "" && filter.by === "" ? "" : " that matches this filter"}.`} />
               {older === null ? null : (
                 <p>
                   <Link to={change({ days: older })} className="st-btn st-btn-small" preventScrollReset>

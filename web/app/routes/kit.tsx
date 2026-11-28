@@ -14,8 +14,14 @@ import { Attention } from "../components/atoms/attention.tsx";
 import { BlockHead } from "../components/atoms/block-head.tsx";
 import { CountStrip } from "../components/atoms/count-strip.tsx";
 import { DefLine } from "../components/atoms/def-line.tsx";
+import { EmptyState } from "../components/atoms/empty-state.tsx";
 import { EntityLink, type EntityKind } from "../components/atoms/entity-link.tsx";
+import { FactsTable } from "../components/atoms/facts-table.tsx";
+import { Headline, LinkedHeadline } from "../components/atoms/headline.tsx";
+import { MoreLink } from "../components/atoms/more-link.tsx";
+import { PageHead } from "../components/atoms/page-head.tsx";
 import { RelTime } from "../components/atoms/rel-time.tsx";
+import { StateChip } from "../components/atoms/state-chip.tsx";
 import { StateMark } from "../components/atoms/state-mark.tsx";
 import { Term } from "../components/atoms/term.tsx";
 import { Icon } from "../components/icon.tsx";
@@ -24,7 +30,8 @@ import { GLYPHS, type GlyphName } from "../lib/glyphs.ts";
 import { needItems } from "../lib/look.ts";
 import { href } from "../lib/paths.ts";
 import { STATE_MARKS, type StateKey } from "../lib/state-marks.ts";
-import { MACHINE_PAGE_TERMS, TERMS } from "../lib/terms.ts";
+import type { HeadlinePart } from "../lib/headline.ts";
+import { TERMS, type TermKey } from "../lib/terms.ts";
 
 export { RouteError as ErrorBoundary } from "../components/route-error.tsx";
 
@@ -40,7 +47,20 @@ const ENTITIES: readonly { kind: EntityKind; name: string; to: string }[] = [
   { kind: "run", name: "Run 7F3K", to: href({ to: "run", ws: "demo-shop", run: "7F3K" }) },
   { kind: "vigil", name: "Certificate expiry", to: href({ to: "vigil", ws: "demo-shop", slug: "cert" }) },
   { kind: "candle", name: "Disk is almost full", to: href({ to: "candle", ws: "demo-shop", key: "disk" }) },
+  { kind: "milestone", name: "Faster checkout", to: href({ to: "milestone", ws: "demo-shop", ref: "M12" }) },
 ];
+
+/** A full run id: the entity link shows its tail. */
+const LONG_RUN = "01JD3ZQ8M4T7N2X9V5W6Y1K3F7";
+
+/** The demo parts of a headline: they sum to the 5 of the strip below. */
+const ANSWER_PART: HeadlinePart = { count: 2, term: "run", state: "to answer", after: true, to: { to: "section", ws: "demo-shop", section: "runs" } };
+const VIGIL_PART: HeadlinePart = { count: 2, term: "vigil", state: "flagged", to: { to: "section", ws: "demo-shop", section: "vigils" } };
+const CANDLE_PART: HeadlinePart = { count: 1, term: "candle", state: "lit", to: { to: "section", ws: "demo-shop", section: "candles" } };
+const HEADLINE_PARTS: readonly HeadlinePart[] = [ANSWER_PART, VIGIL_PART, CANDLE_PART];
+
+// SAFETY: the keys of `TERMS` are its `TermKey`s.
+const TERM_KEYS = Object.keys(TERMS) as TermKey[];
 
 // SAFETY: the keys of a table are its names; `STATE_MARKS` is keyed by `StateKey` and `GLYPHS` by `GlyphName`.
 const STATE_KEYS = Object.keys(STATE_MARKS) as StateKey[];
@@ -108,7 +128,7 @@ export default function Kit(): React.ReactNode {
       <Spec title="Term" id="term">
         <Case label="Term: the icon and the noun of every term, singular and plural from the count">
           <ul className="kit-grid">
-            {MACHINE_PAGE_TERMS.map((key) => (
+            {TERM_KEYS.map((key) => (
               <li key={key}>
                 <Term kind={key} count={1} />
                 <Term kind={key} count={2} />
@@ -146,6 +166,15 @@ export default function Kit(): React.ReactNode {
           <StateMark state="failed" label="Failing" size="dot" />
           <StateMark state="waits" label="Needs you" size="dot" icon />
         </Case>
+        <Case label="The badge form: the shape of the state and a number, on a tab or a row of Places; a count of zero draws nothing">
+          <StateMark state="due-today" size="badge" count={3} label="due today or late" />
+          <StateMark state="late" size="badge" count={1} label="late" />
+          <StateMark state="open" size="badge" count={2} label="open findings" tone="wait" />
+          <StateMark state="lit" size="badge" count={4} label="lit" />
+          <StateMark state="waits" size="badge" count={12} label="need you" />
+          <StateMark state="lit" size="badge" count={0} label="lit" />
+          <span className="text-muted">(the last one is a count of zero)</span>
+        </Case>
         <Case label="Health words of a workspace">
           <StateMark state="unreadable" label="Unreadable" />
           <StateMark state="failed" label="Failing" />
@@ -172,8 +201,11 @@ export default function Kit(): React.ReactNode {
             ))}
           </ul>
         </Case>
+        <Case label="A run shows its short id, the full id on hover">
+          <EntityLink kind="run" name={LONG_RUN} to={href({ to: "run", ws: "demo-shop", run: LONG_RUN })} />
+        </Case>
         <Case label="A workspace with an icon of its own, and without a link">
-          <EntityLink kind="workspace" name="demo-shop" to={href({ to: "overview", ws: "demo-shop" })} workspaceIcon={{ kind: "emoji", text: "🛒" }} />
+          <EntityLink kind="workspace" name="demo-shop" to={href({ to: "overview", ws: "demo-shop" })} workspaceIcon={{ kind: "emoji", text: "S" }} />
           <EntityLink kind="machine" name="host-b" />
         </Case>
       </Spec>
@@ -198,9 +230,27 @@ export default function Kit(): React.ReactNode {
               ]}
             />
             <Attention
+              state="flagged"
+              lead="Flagged"
+              rows={[{ id: "kit-flagged", subject: subject("Certificate expiry", "demo-shop"), action: { text: "Open vigil", to: href({ to: "vigil", ws: "demo-shop", slug: "cert" }) }, children: <>Step 1 failed, exit 1.</> }]}
+            />
+            <Attention
               state="late"
               lead="Late"
               rows={[{ id: "kit-late", subject: subject("Daily integrity cycle", "demo-shop"), action: { text: "Open ritual", to: href({ to: "ritual", ws: "demo-shop", slug: "nightly" }) }, children: <>Due <RelTime iso={DEMO_TIME} />; its last run completed <RelTime iso={DEMO_TIME} />.</> }]}
+            />
+            <Attention
+              state="waits"
+              lead="Waits for your answer"
+              rows={[
+                {
+                  id: "kit-foot",
+                  subject: subject("Price sync", "ledger-tools"),
+                  action: <ActionButton to="#kit">Check now</ActionButton>,
+                  foot: { label: "Answer here", children: <p className="text-muted">The answer form sits here, closed until asked for.</p> },
+                  children: <>The action is a node of the page, and a form folds under the row.</>,
+                },
+              ]}
             />
             <Attention state="failed" lead="Sandbox check failed" rows={[{ id: "kit-machine", children: <>Its last sandbox check failed. Run <code>darius box check</code>.</> }]} />
           </ul>
@@ -208,14 +258,91 @@ export default function Kit(): React.ReactNode {
       </Spec>
 
       <Spec title="CountStrip" id="count-strip">
-        <Case label="CountStrip: the parts of the need-you count, 5 in all">
-          <CountStrip items={strip} />
+        <Case label="CountStrip: the parts of the need-you count, 5 in all; with a total the parts must add up to it">
+          <CountStrip items={strip} total={5} />
+        </Case>
+      </Spec>
+
+      <Spec title="PageHead" id="page-head">
+        <Case label="PageHead: the title with the icon of its noun, the scope, the headline and the words it uses (no breadcrumb here)">
+          <PageHead title="Vigils" term="vigil" workspace="demo-shop" crumbs={false} headline={<Headline parts={HEADLINE_PARTS} total={5} verb="need you" calm="Everything else is quiet." />} defs={["vigil", "candle"]} />
+        </Case>
+        <Case label="PageHead of a workspace: its own icon in place of the noun's, and the health mark after the title">
+          <PageHead title="demo-shop" term="workspace" icon={<span className="ws-icon ws-icon-emoji ws-page-icon" aria-hidden="true">S</span>} after={<StateMark state="waits" label="Needs you" />} crumbs={false} headline={<Headline parts={HEADLINE_PARTS} total={5} verb="need you" />} />
+        </Case>
+        <Case label="PageHead for all workspaces, with a mark that is no noun">
+          <PageHead title="Activity" icon="activity" workspace={null} crumbs={false} headline={<Headline parts={[]} calm="Nothing needs a look." />} />
+        </Case>
+      </Spec>
+
+      <Spec title="Headline" id="headline">
+        <Case label="Headline: problems first, each count a link to its block, body colour underlined, no icons; the parts add up to the total">
+          <Headline parts={HEADLINE_PARTS} total={5} verb="need you" calm="Everything else is quiet." />
+        </Case>
+        <Case label="A part of zero is not said; with no part the calm words stand alone">
+          <Headline parts={[{ ...CANDLE_PART, count: 0 }, VIGIL_PART]} verb="need a look" />
+          <Headline parts={[]} calm="Nothing needs a look." />
+        </Case>
+      </Spec>
+
+      <Spec title="LinkedHeadline" id="linked-headline">
+        <Case label="LinkedHeadline: the one sentence of a detail page; the phrase that names a block of the page links to it (the hash of its section)">
+          <LinkedHeadline text="This run waits for your answer to 2 questions." links={[{ phrase: "your answer", hash: "needs" }]} page={{ to: "run", ws: "demo-shop", run: "7F3K" }} />
+          <LinkedHeadline text="Step 1 failed, exit 1. Check it now." links={[{ phrase: "Step 1", hash: "why-flagged" }]} page={{ to: "vigil", ws: "demo-shop", slug: "cert" }} />
+        </Case>
+      </Spec>
+
+      <Spec title="MoreLink" id="more-link">
+        <Case label="MoreLink: the end of a capped list, a link to the full list; it draws nothing when the list shows everything">
+          <MoreLink shown={5} total={12} to={href({ to: "section", ws: "demo-shop", section: "vigils" })} noun="vigil" />
+          <MoreLink shown={5} total={6} to={href({ to: "section", ws: "demo-shop", section: "vigils" })} noun="vigil" />
+          <MoreLink shown={50} total={50} to="#kit" noun="run" />
+        </Case>
+      </Spec>
+
+      <Spec title="StateChip" id="state-chip">
+        <Case label="StateChip: a filter chip with a state mark inside; the one that is on is lit">
+          <nav aria-label="Demo filter" className="fchips">
+            <StateChip state="waits" to="#kit" active label="Waits for you" />
+            <StateChip state="failed" to="#kit" active={false} />
+            <StateChip state="running" to="#kit" active={false} />
+            <StateChip state="ok" to="#kit" active={false} label="Complete" />
+          </nav>
+        </Case>
+      </Spec>
+
+      <Spec title="EmptyState" id="empty-state">
+        <Case label="EmptyState: the icon of the noun and one sentence">
+          <EmptyState noun="candle" text="No candle is lit." />
+        </Case>
+        <Case label="With a command, and with a button">
+          <EmptyState noun="workspace" text="No workspace is linked on this machine." command="darius link" />
+          <EmptyState noun="run" text="This page failed to load." action={{ text: "Reload", to: "#kit" }} />
+        </Case>
+      </Spec>
+
+      <Spec title="FactsTable" id="facts-table">
+        <Case label="FactsTable: entity, time and state values, with the raw ids folded under Ids">
+          <FactsTable
+            facts={[
+              { label: "Runs on", value: { kind: "entity", entity: "machine", name: "host-b", to: href({ to: "machine", host: "host-b" }) } },
+              { label: "Ritual", value: { kind: "entity", entity: "ritual", name: "Nightly report", to: href({ to: "ritual", ws: "demo-shop", slug: "nightly" }) } },
+              { label: "Parent run", value: { kind: "entity", entity: "run", name: LONG_RUN, to: href({ to: "run", ws: "demo-shop", run: LONG_RUN }) } },
+              { label: "Started", value: { kind: "time", iso: DEMO_TIME } },
+              { label: "Result", value: { kind: "state", state: "failed" } },
+              { label: "Mode", value: { kind: "text", text: "Darius starts it" } },
+            ]}
+            ids={[
+              { label: "Run id", value: LONG_RUN },
+              { label: "Skill hash", value: "9f2c4e7a" },
+            ]}
+          />
         </Case>
       </Spec>
 
       <Spec title="DefLine" id="def-line">
         <Case label="DefLine: the definition of the words used below it">
-          <DefLine terms={["ritual", "workspace", "vigil", "candle"]} />
+          <DefLine terms={["ritual", "workspace", "vigil", "candle", "milestone"]} />
         </Case>
       </Spec>
 

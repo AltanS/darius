@@ -175,7 +175,7 @@ test("the Why of a workspace that needs you: the parts of the count, each a noun
 });
 
 test("the reasons of a workspace: at most the three worst, in the order of the health rules; the caller shows and n more", () => {
-  const reasons = ["1 high candle lit", "3 vigils flagged", "2 rituals failed twice", "2 runs failed", "1 candle lit", "2 open findings"];
+  const reasons = ["1 high candle lit", "3 vigils flagged", "2 rituals failed twice", "2 runs failed", "1 candle lit", "2 findings need you"];
   const shown = look.reasonParts(reasons, "w");
   assert.equal(sentenceText(shown.parts, AGO), "1 high candle lit, 3 vigils flagged, 2 rituals failed twice");
   assert.equal(shown.more, 3);
@@ -187,11 +187,12 @@ test("the reasons of a workspace: at most the three worst, in the order of the h
   assert.equal(look.reasonNoun("2 vigils flagged"), "vigil");
   assert.equal(look.reasonNoun("1 run held"), "run");
   assert.equal(look.reasonNoun("unreadable"), null);
-  assert.deepEqual(look.reasonParts(["2 open findings", "1 candle lit", "1 vigil due"], "w").glossed, ["finding", "candle", "vigil"], "the words the shown reasons use");
+  assert.deepEqual(look.reasonParts(["2 findings need you", "1 candle lit", "1 vigil due"], "w").glossed, ["finding", "candle", "vigil"], "the words the shown reasons use");
 });
 
 test("the words: one module, a plain definition each; the headings take their words from it; the glossary names every term", () => {
   const { TERMS, LABELS, STATE_WORDS, MACHINE_PAGE_TERMS } = terms;
+  const PAGE_ONLY_TERMS = new Set(["milestone", "question", "spec", "profile", "harness", "followUp"]);
   assert.equal(TERMS.djinn.definition, "the unattended session darius starts to perform a ritual");
   assert.equal(TERMS.ritual.definition, "recurring work that darius starts by itself, on a schedule");
   assert.equal(LABELS.ritualsHere, "Rituals that darius starts here");
@@ -204,7 +205,7 @@ test("the words: one module, a plain definition each; the headings take their wo
   assert.equal(terms.termCount("ritual", 11), "11 rituals");
   assert.equal(terms.definitionLine("vigil"), "A vigil is a one-time check that waits for a date or an event.");
   assert.equal(terms.definitionLine("sandboxCheck"), "A sandbox check is a test that the run sandbox on this machine works.");
-  assert.deepEqual([...MACHINE_PAGE_TERMS].toSorted(), Object.keys(TERMS).toSorted(), "the machine pages explain every term");
+  assert.deepEqual([...MACHINE_PAGE_TERMS].toSorted(), Object.keys(TERMS).filter((key) => !PAGE_ONLY_TERMS.has(key)).toSorted(), "the machine pages explain every term but the ones only other pages use (milestone, question, spec, profile, harness, follow-up)");
   const glossary = readFileSync(new URL("../docs/glossary.md", import.meta.url), "utf8").toLowerCase();
   for (const term of Object.values(TERMS)) assert.ok(glossary.includes(`**${term.word}`), `docs/glossary.md has an entry for ${term.word}`);
 });

@@ -2,21 +2,30 @@ import { data, Link } from "react-router";
 
 import type { Route } from "./+types/run";
 import { RunTrail, SentenceLine } from "../components/activity.tsx";
-import { KindWord } from "../components/chip.tsx";
+import { Attention } from "../components/atoms/attention.tsx";
+import { LinkedHeadline } from "../components/atoms/headline.tsx";
+import { DefLine } from "../components/atoms/def-line.tsx";
+import { EntityLink } from "../components/atoms/entity-link.tsx";
+import { EmptyState } from "../components/atoms/empty-state.tsx";
+import { FactsTable, type FactRow } from "../components/atoms/facts-table.tsx";
+import { RelTime } from "../components/atoms/rel-time.tsx";
+import { StateMark } from "../components/atoms/state-mark.tsx";
+import { NextStepBlock } from "../components/ack.tsx";
 import { Crumbs } from "../components/crumbs.tsx";
 import { FollowUpSection } from "../components/follow-up.tsx";
 import { Markdown } from "../components/markdown.tsx";
 import { Actions, Items, ResultPanel } from "../components/result.tsx";
-import { NextStepCard, Questions } from "../components/runs.tsx";
-import { StateWord } from "../components/row.tsx";
-import { Empty, Facts, Fold, Section, Status, Time, TitleText } from "../components/ui.tsx";
+import { Questions } from "../components/runs.tsx";
+import { Fold, Section, TitleText } from "../components/ui.tsx";
 import { useFollowStarts } from "../lib/follow-starts.ts";
-import { duration, shortRun } from "../lib/format.ts";
+import { markOf, runHeadline, runHeadlineLinks } from "../lib/detail-marks.ts";
+import { duration } from "../lib/format.ts";
 import { href, itemTarget } from "../lib/paths.ts";
 import { itemKind, itemManual } from "../lib/kind.ts";
+import { resultState, stateLabel } from "../lib/state-marks.ts";
 import { originView, thenLines, trailLines } from "../lib/run-origin.ts";
 import { statusOf } from "../lib/status.ts";
-import { resultTone, resultWord } from "../lib/result.ts";
+import { resultWord } from "../lib/result.ts";
 import { excerpt, itemLabel, itemSlug, nextRunText, nextStep, runFailure, runState, stuckFor, stuckText } from "../lib/view.ts";
 
 export { RouteError as ErrorBoundary } from "../components/route-error.tsx";
@@ -53,16 +62,16 @@ export async function loader({ context, params }: Route.LoaderArgs) {
     .pending(run.project)
     .filter((start) => start.state === "starting" && start.parent === run.row.run)
     .map((start) => start.id);
-  return { starting, run, origin: originView(run.origin, run.row.startedAt, clock), came: thenLines(children, run.readBy, clock), trail, kind: itemKind(run.row.item), slug: itemSlug(run.row.item), manual: itemManual(run.row.item, ritual), label: itemLabel(project, run.row.item), stuck: stuckFor(run.row, status.generatedAt), state: runState(run.row, project?.runs ?? []), next, followUp, children, canWrite: context.canWrite, nextRun: nextRunText(ritual, { now: Date.parse(status.generatedAt), today: status.today, offset: status.utcOffset }), canRunNow: run.row.item.startsWith("ritual/") };
+  return { starting, run, origin: originView(run.origin, run.row.startedAt, clock), came: thenLines(children, run.readBy, clock), trail, kind: itemKind(run.row.item), slug: itemSlug(run.row.item), manual: itemManual(run.row.item, ritual), host: ritual?.host ?? null, label: itemLabel(project, run.row.item), stuck: stuckFor(run.row, status.generatedAt), state: runState(run.row, project?.runs ?? []), next, followUp, children, canWrite: context.canWrite, nextRun: nextRunText(ritual, { now: Date.parse(status.generatedAt), today: status.today, offset: status.utcOffset }), canRunNow: run.row.item.startsWith("ritual/") };
 }
 
 export const meta: Route.MetaFunction = ({ data: loaded, params }) => [{ title: `${loaded?.label ?? "Run"} · ${params.ws} | darius` }];
 
 export default function Run({ loaderData }: Route.ComponentProps): React.ReactNode {
-  const { run, origin, came, trail, kind, manual, label, stuck, state, next, followUp, children, canWrite, nextRun, canRunNow, starting } = loaderData;
+  const { run, origin, came, trail, kind, host, label, stuck, state, next, followUp, children, canWrite, nextRun, canRunNow, starting } = loaderData;
   useFollowStarts(starting);
   const { row, project } = run;
-  const badge = stuck === null ? state : { tone: "late" as const, label: "May be stuck" };
+  const mark = stuck === null ? markOf(state) : { state: "late" as const, label: "May be stuck", tone: "late" as const };
   // A complete report names itself: its first heading is the page title, so it is not shown twice.
   // Any other run (failed, abandoned, running, held) is titled by its ritual.
   const complete = row.phase === "closed" && row.outcome === "complete";
@@ -70,13 +79,40 @@ export default function Run({ loaderData }: Route.ComponentProps): React.ReactNo
   const body = headline === null || run.findings === null ? run.findings : run.findings.slice(1);
   const title = headline ?? label;
   const took = row.endedAt === null ? null : duration(row.startedAt, row.endedAt);
+  // The questions that wait for an answer: those of a held run, or of a complete result nobody answered.
+  const asks = row.phase === "held" ? row.questions.length : state.tone === "wait" ? (run.result?.questions.length ?? 0) : 0;
+  const itemTo = href(itemTarget(project, row.item));
+  const runTo = (id: string): string => href({ to: "run", ws: project, run: id });
+  const facts: FactRow[] = [
+    { label: kind === "ritual" ? "Ritual" : "Vigil", value: { kind: "entity", entity: kind, name: label, to: itemTo } },
+    ...(host === null ? [] : [{ label: "Machine", value: { kind: "entity" as const, entity: "machine" as const, name: host, to: href({ to: "machine", host }) } }]),
+    { label: "Ended", value: row.endedAt === null ? { kind: "text", text: <span className="text-muted">not yet</span> } : { kind: "time", iso: row.endedAt } },
+    ...(run.followUpOf === null ? [] : [{ label: "Follows up", value: { kind: "entity" as const, entity: "run" as const, name: run.followUpOf, to: runTo(run.followUpOf) } }]),
+    ...(run.followUps.length === 0
+      ? []
+      : [
+          {
+            label: "Follow-ups",
+            value: {
+              kind: "text" as const,
+              text: (
+                <span className="fu-links">
+                  {run.followUps.map((child) => (
+                    <EntityLink key={child} kind="run" name={child} to={runTo(child)} />
+                  ))}
+                </span>
+              ),
+            },
+          },
+        ]),
+  ];
   return (
     <article>
-      <header className="page-head">
+      <header className="page-head page-head-tight">
         <Crumbs itemKind={kind} title={title} parent={title === label ? undefined : { label, target: itemTarget(project, row.item) }} />
         <h1 className="page-title page-title-run">
           {title === label ? (
-            <Link to={href(itemTarget(project, row.item))} className="title-link">
+            <Link to={itemTo} className="title-link">
               <TitleText text={label} />
             </Link>
           ) : (
@@ -84,16 +120,16 @@ export default function Run({ loaderData }: Route.ComponentProps): React.ReactNo
           )}
         </h1>
         <p className="page-meta meta-flow">
-          <span className="rw-chips">
-            <KindWord kind={kind} manual={manual} icon />
-          </span>
-          <StateWord state={badge} />
+          <StateMark {...mark} />
+          {title === label ? null : <EntityLink kind={kind} name={label} to={itemTo} />}
           <span>
-            started <Time iso={row.startedAt} />
+            started <RelTime iso={row.startedAt} />
           </span>
           {took === null ? null : <span>took {took}</span>}
           <span>{row.who === "timer" ? "by timer" : `by ${row.who}`}</span>
         </p>
+        <LinkedHeadline text={runHeadline(row, asks, stuck !== null)} links={runHeadlineLinks(row, asks, { next: next !== null })} page={{ to: "run", ws: project, run: row.run }} />
+        <DefLine terms={asks > 0 ? ["question"] : []} />
         {origin.leads.length === 0 && origin.approved === null && origin.grants.length === 0 && origin.note === null && came.length === 0 ? null : (
           <div className="origin">
             {origin.leads.map((lead) => (
@@ -102,6 +138,7 @@ export default function Run({ loaderData }: Route.ComponentProps): React.ReactNo
             {origin.approved === null ? null : <p>Approved: {origin.approved}.</p>}
             {origin.grants.length === 0 ? null : (
               <Fold summary={origin.grants.length === 1 ? "Granted line" : `Granted lines (${origin.grants.length})`}>
+                <p className="text-muted">A granted line is a command line you allowed this run to use when you answered.</p>
                 {origin.grants.map((grant, index) => (
                   <p key={`${index}`}>
                     <code className="break-all">{grant}</code>
@@ -122,15 +159,25 @@ export default function Run({ loaderData }: Route.ComponentProps): React.ReactNo
         <div className="board-main">
           {row.phase === "held" ? (
             <Section title="Needs you">
-              <div className="card card-accent edge-wait">
-                <Questions project={project} run={row} canWrite={canWrite} />
-              </div>
+              <ul className="nl-list">
+                <Attention
+                  state="waits"
+                  lead={stateLabel("waits")}
+                  rows={[
+                    {
+                      id: "needs",
+                      children: row.questions.length === 0 ? "The run waits for your answer, but it has no question." : row.questions.length === 1 ? "1 question waits for your answer." : `${String(row.questions.length)} questions wait for your answer.`,
+                      foot: { label: "Answer", open: true, children: <Questions project={project} run={row} canWrite={canWrite} /> },
+                    },
+                  ]}
+                />
+              </ul>
             </Section>
           ) : null}
 
           {next === null ? null : (
-            <Section title="What happens next">
-              <NextStepCard step={next} canWrite={canWrite} />
+            <Section title="What happens next" id="next">
+              <NextStepBlock step={next} canWrite={canWrite} showRun={false} />
             </Section>
           )}
 
@@ -152,16 +199,15 @@ export default function Run({ loaderData }: Route.ComponentProps): React.ReactNo
 
           {children.length === 0 ? null : (
             <Section title={children.length === 1 ? "Its follow-up" : "Its follow-ups"}>
+              <DefLine terms={["followUp"]} />
               <ol className="fu-kids">
                 {children.map((child) => (
                   <li key={child.row.run} className="card fu-kid">
                     <p className="fu-kid-head">
-                      <Link to={href({ to: "run", ws: project, run: child.row.run })}>
-                        <code>{shortRun(child.row.run)}</code>
-                      </Link>
-                      <StateWord state={child.state} />
+                      <EntityLink kind="run" name={child.row.run} to={href({ to: "run", ws: project, run: child.row.run })} />
+                      <StateMark {...markOf(child.state)} />
                       <span className="text-muted">
-                        started <Time iso={child.row.startedAt} />, by {child.row.who}
+                        started <RelTime iso={child.row.startedAt} />, by {child.row.who}
                       </span>
                     </p>
                     {child.approved.length === 0 && child.items.length === 0 ? null : (
@@ -174,7 +220,7 @@ export default function Run({ loaderData }: Route.ComponentProps): React.ReactNo
                     ) : (
                       <>
                         <p>
-                          <Status tone={resultTone(child.result.status)} label={resultWord(child.result.status)} /> {child.result.summary}
+                          <StateMark state={resultState(child.result.status)} label={resultWord(child.result.status)} /> {child.result.summary}
                         </p>
                         {child.result.actions.length === 0 ? null : (
                           <div>
@@ -204,7 +250,7 @@ export default function Run({ loaderData }: Route.ComponentProps): React.ReactNo
             </Section>
           ) : row.phase === "closed" ? (
             <Section title="Report">
-              <Empty>This run left no report.</Empty>
+              <EmptyState noun="run" text="This run left no report." />
             </Section>
           ) : null}
         </div>
@@ -212,30 +258,9 @@ export default function Run({ loaderData }: Route.ComponentProps): React.ReactNo
         <aside className="board-rail">
           <Section title="Run details">
             <div className="panel panel-pad">
-              <Facts
-                facts={[
-                  { label: "Run", value: <code className="break-all">{row.run}</code> },
-                  { label: "Item", value: <code>{row.item}</code> },
-                  { label: "Ended", value: row.endedAt === null ? <span className="text-muted">not yet</span> : <Time iso={row.endedAt} /> },
-                  ...(run.skillHash === null ? [] : [{ label: "Skill hash", value: <code title={run.skillHash}>{run.skillHash.slice(0, 12)}</code> }]),
-                  ...(run.followUpOf === null ? [] : [{ label: "Follows up", value: <Link to={href({ to: "run", ws: project, run: run.followUpOf })}><code>{shortRun(run.followUpOf)}</code></Link> }]),
-                  ...(run.followUps.length === 0
-                    ? []
-                    : [
-                        {
-                          label: "Follow-ups",
-                          value: (
-                            <span className="fu-links">
-                              {run.followUps.map((child) => (
-                                <Link key={child} to={href({ to: "run", ws: project, run: child })}>
-                                  <code>{shortRun(child)}</code>
-                                </Link>
-                              ))}
-                            </span>
-                          ),
-                        },
-                      ]),
-                ]}
+              <FactsTable
+                facts={facts}
+                ids={[{ label: "Run", value: row.run }, ...(run.skillHash === null ? [] : [{ label: "Skill hash", value: run.skillHash.slice(0, 12), title: run.skillHash }])]}
               />
               <RunTrail lines={trail} />
             </div>

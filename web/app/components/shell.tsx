@@ -34,7 +34,8 @@ import { ConnectionStrip } from "./connection-strip.tsx";
 import { HostStrip } from "./host-strip.tsx";
 import { FinderButton, FinderDialog, useFinder } from "./finder.tsx";
 import { Gem, NavIcon } from "./nav-icons.tsx";
-import { Places, SectionIcon, TAB_SECTIONS, TabBadge, useMenuDismiss } from "./places.tsx";
+import { StateMark } from "./atoms/state-mark.tsx";
+import { Places, SectionIcon, TAB_SECTIONS, useMenuDismiss } from "./places.tsx";
 import { WorkspaceGlyph } from "./workspace-icon.tsx";
 import { BUSY_AFTER_MS, isLoading } from "../lib/busy.ts";
 import { href, navOf, pageLabel, placeOf } from "../lib/paths.ts";
@@ -154,7 +155,7 @@ export function Shell({ data, children }: ShellProps): React.ReactNode {
           <Link key={tab} to={href({ to: "section", ws: scope, section: tab })} className={tabLit === tab ? "tab on" : "tab"} aria-current={tabLit === tab ? "page" : undefined}>
             <span className="tab-ico-wrap">
               <SectionIcon section={tab} size={22} />
-              <TabBadge {...badge(tabs)} />
+              <StateMark size="badge" {...badge(tabs)} />
             </span>
             <span>{label}</span>
           </Link>

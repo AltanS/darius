@@ -54,6 +54,24 @@ export const GLYPHS = {
   offline: [RING, "M3.8 12.2L12.2 3.8"],
   quiet: [RING, "M5.4 8H10.6"],
   checking: ["M8 2A6 6 0 1 1 2 8", "M2 8H2.01"],
+  // The states of 0.145.0: due today, next due, stale, reopened, reported again, checks, results, candles, milestones, backups, off.
+  today: ["M2.6 3.8H13.4V13.4H2.6Z", "M2.6 6.8H13.4", "M5.4 2V4.6", "M10.6 2V4.6", "M6.6 9H9.4V11.6H6.6Z"],
+  next: ["M2 8H10.6", "M7.8 4.8L11 8L7.8 11.2", "M13.6 3.6V12.4"],
+  stale: ["M4.2 2.4H11.8L8 8Z", "M4.2 13.6H11.8L8 8Z"],
+  reopened: ["M3.2 8A4.8 4.8 0 1 1 5 11.7", "M2.4 4.4V8.4H6.4"],
+  again: ["M4 6.4L8 2.8L12 6.4", "M4 13L8 9.4L12 13"],
+  checkopen: ["M3 3H13V13H3Z"],
+  checkdone: ["M3 3H13V13H3Z", "M5.4 8.2L7.2 10L10.8 6"],
+  flagged: ["M8 1.8L14.2 8L8 14.2L1.8 8Z", "M8 5.2V8.4", "M8 10.6H8.01"],
+  attention: [RING, "M8 5V8.6", "M8 10.6H8.01"],
+  answered: ["M3 2.6H13A1.2 1.2 0 0 1 14.2 3.8V9.6A1.2 1.2 0 0 1 13 10.8H7.4L4.4 13.6V10.8H3A1.2 1.2 0 0 1 1.8 9.6V3.8A1.2 1.2 0 0 1 3 2.6Z", "M5.8 6.6L7.4 8.2L10.4 5.2"],
+  accepted: ["M3 8.4L6.4 11.8L13 4.2"],
+  out: ["M5.2 8.2H10.8V14.6H5.2Z", "M8 8.2V6.4", "M6.4 2.4C7.6 3 8.4 3.6 9.6 4.2"],
+  progress: [RING, "M6.6 5.6L10.4 8L6.6 10.4Z"],
+  notstarted: ["M9.04 2.09A6 6 0 0 1 12.6 4.14", "M13.91 9.04A6 6 0 0 1 11.86 12.6", "M6.96 13.91A6 6 0 0 1 3.4 11.86", "M2.09 6.96A6 6 0 0 1 4.14 3.4"],
+  power: ["M8 2V7.6", "M4.6 4.6A5.4 5.4 0 1 0 11.4 4.6"],
+  silent: ["M1.8 8H3.8", "M5.8 8H7.8", "M9.8 8H11.8", "M13.8 8H14.2"],
+  open: ["M8 2.6L13.4 8L8 13.4L2.6 8Z"],
 } as const satisfies Record<string, readonly string[]>;
 
 export type GlyphName = keyof typeof GLYPHS;

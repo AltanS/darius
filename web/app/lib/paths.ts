@@ -133,13 +133,13 @@ export function activityQuery(filter: ActivityFilter) {
 export type HostPage = "profiles" | "settings" | "settings/notifications" | "settings/backups" | "settings/about" | "machines" | "workspaces" | "kit";
 
 export type Target =
-  | { to: "overview"; ws: string | null }
-  | { to: "section"; ws: string | null; section: Section; query?: Record<string, string> }
-  | { to: "ritual"; ws: string; slug: string }
-  | { to: "run"; ws: string; run: string }
-  | { to: "milestone"; ws: string; ref: string }
-  | { to: "vigil"; ws: string; slug: string }
-  | { to: "candle"; ws: string; key: string }
+  | { to: "overview"; ws: string | null; hash?: string }
+  | { to: "section"; ws: string | null; section: Section; query?: Record<string, string>; hash?: string }
+  | { to: "ritual"; ws: string; slug: string; hash?: string }
+  | { to: "run"; ws: string; run: string; hash?: string }
+  | { to: "milestone"; ws: string; ref: string; hash?: string }
+  | { to: "vigil"; ws: string; slug: string; hash?: string }
+  | { to: "candle"; ws: string; key: string; hash?: string }
   | { to: "host"; page: HostPage; hash?: string; query?: Record<string, string> }
   /** One machine of the synced store (0.139.0), at `/machines/<name>` since 0.141.0. */
   | { to: "machine"; host: string; hash?: string };
@@ -159,27 +159,31 @@ function queryText(query: Record<string, string> | undefined): string {
   return text === "" ? "" : `?${text}`;
 }
 
-function sectionHref(ws: string | null, section: Section, query: Record<string, string> | undefined): string {
-  return `${ws === null ? "" : `/w/${enc(ws)}`}/${section}${queryText(query)}`;
+function hashText(hash: string | undefined): string {
+  return hash === undefined ? "" : `#${enc(hash)}`;
+}
+
+function sectionHref(ws: string | null, section: Section, query: Record<string, string> | undefined, hash?: string): string {
+  return `${ws === null ? "" : `/w/${enc(ws)}`}/${section}${queryText(query)}${hashText(hash)}`;
 }
 
 /** The address of a place. */
 export function href(target: Target): string {
   switch (target.to) {
     case "overview":
-      return target.ws === null ? "/all" : `/w/${enc(target.ws)}`;
+      return `${target.ws === null ? "/all" : `/w/${enc(target.ws)}`}${hashText(target.hash)}`;
     case "section":
-      return sectionHref(target.ws, target.section, target.query);
+      return sectionHref(target.ws, target.section, target.query, target.hash);
     case "ritual":
-      return `/w/${enc(target.ws)}/rituals/${enc(target.slug)}`;
+      return `/w/${enc(target.ws)}/rituals/${enc(target.slug)}${hashText(target.hash)}`;
     case "run":
-      return `/w/${enc(target.ws)}/runs/${enc(target.run)}`;
+      return `/w/${enc(target.ws)}/runs/${enc(target.run)}${hashText(target.hash)}`;
     case "milestone":
-      return `/w/${enc(target.ws)}/milestones/${enc(target.ref)}`;
+      return `/w/${enc(target.ws)}/milestones/${enc(target.ref)}${hashText(target.hash)}`;
     case "vigil":
-      return `/w/${enc(target.ws)}/vigils/${enc(target.slug)}`;
+      return `/w/${enc(target.ws)}/vigils/${enc(target.slug)}${hashText(target.hash)}`;
     case "candle":
-      return `/w/${enc(target.ws)}/candles/${enc(target.key)}`;
+      return `/w/${enc(target.ws)}/candles/${enc(target.key)}${hashText(target.hash)}`;
     case "host":
       return `/${target.page}${queryText(target.query)}${target.hash === undefined ? "" : `#${enc(target.hash)}`}`;
     case "machine":

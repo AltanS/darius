@@ -8,10 +8,16 @@
  *
  * `size="dot"` is the small form of a dense list (Places): the 12 px glyph
  * with `icon`, else a square pip, and the word for screen readers only.
+ *
+ * `size="badge"` (0.145.0) is the count on a tab or a row of Places: the shape
+ * of the state and the number, in the tone, in a small solid box. It takes the
+ * place of the old `TabBadge`. `count` is the number and `label` what it
+ * counts ("lit"): a screen reader and the title say "3 lit". A count of zero
+ * draws nothing.
  */
 
 import { Icon } from "../icon.tsx";
-import { STATE_MARKS, stateLabel, type StateKey } from "../../lib/state-marks.ts";
+import { badgeText, STATE_MARKS, stateLabel, type StateKey } from "../../lib/state-marks.ts";
 import type { Tone } from "../../lib/tone.ts";
 
 interface StateMarkProps {
@@ -20,8 +26,10 @@ interface StateMarkProps {
   label?: string;
   /** Another tone than the state's own: an unreachable machine is late, not failed. */
   tone?: Tone;
-  /** `md` is the icon and the word; `dot` is the small pip, the word for screen readers only. */
-  size?: "md" | "dot";
+  /** `md` is the icon and the word; `dot` is the small pip, the word for screen readers only; `badge` is the shape and the `count`. */
+  size?: "md" | "dot" | "badge";
+  /** The number of a `badge`. */
+  count?: number;
   /** Draw the icon: the default for `md`, off for `dot`. */
   icon?: boolean;
   /** Tint the icon only and leave the words in the text colour: a state mark inside a sentence. */
@@ -31,10 +39,21 @@ interface StateMarkProps {
   className?: string;
 }
 
-export function StateMark({ state, label, tone, size = "md", icon, tint = "all", said = false, className }: StateMarkProps): React.ReactNode {
+export function StateMark({ state, label, tone, size = "md", count, icon, tint = "all", said = false, className }: StateMarkProps): React.ReactNode {
   const mark = STATE_MARKS[state];
   const words = label ?? stateLabel(state);
-  const classes = ["state-mark", `tone-${tone ?? mark.tone}`, size === "dot" ? "state-mark-dot" : "", tint === "icon" ? "state-mark-ink" : "", className ?? ""].filter((part) => part !== "").join(" ");
+  const classes = ["state-mark", `tone-${tone ?? mark.tone}`, size === "dot" ? "state-mark-dot" : "", size === "badge" ? "state-mark-badge" : "", tint === "icon" ? "state-mark-ink" : "", className ?? ""].filter((part) => part !== "").join(" ");
+  if (size === "badge") {
+    const spoken = badgeText(count ?? 0, words);
+    if (spoken === null) return null;
+    return (
+      <span className={classes} title={spoken}>
+        <Icon name={mark.icon} size={11} className="state-mark-ico" />
+        <span aria-hidden="true">{count}</span>
+        <span className="sr-only">{spoken}</span>
+      </span>
+    );
+  }
   if (size === "dot") {
     return (
       <span className={classes} aria-hidden={said ? true : undefined}>

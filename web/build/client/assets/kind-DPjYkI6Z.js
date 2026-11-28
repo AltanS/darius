@@ -1,0 +1,1 @@
+import{t as e}from"./jsx-runtime-Ct7oOVMJ.js";import{Z as t}from"./route-error-BeMCGU61.js";var n=e();function r({kind:e,size:r=16,titled:i=!1,className:a}){return(0,n.jsx)(t,{name:e,size:r,label:i?e:void 0,className:`kind-icon kind-${e}${a===void 0?``:` ${a}`}`})}export{r as t};

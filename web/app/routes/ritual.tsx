@@ -3,16 +3,26 @@ import { data, Link } from "react-router";
 import type { Route } from "./+types/ritual";
 import type { HandoffAnswer, RitualHandoff } from "../../../src/web/api.ts";
 import { Starting, Timeline } from "../components/activity.tsx";
-import { KindWord } from "../components/chip.tsx";
+import { LinkedHeadline } from "../components/atoms/headline.tsx";
+import { Attention } from "../components/atoms/attention.tsx";
+import { BlockHead } from "../components/atoms/block-head.tsx";
+import { EmptyState } from "../components/atoms/empty-state.tsx";
+import { EntityLink } from "../components/atoms/entity-link.tsx";
+import { FactsTable, type FactRow } from "../components/atoms/facts-table.tsx";
+import { MoreLink } from "../components/atoms/more-link.tsx";
+import { StateMark } from "../components/atoms/state-mark.tsx";
+import { Term } from "../components/atoms/term.tsx";
+import { NextStepBlock } from "../components/ack.tsx";
 import { Crumbs } from "../components/crumbs.tsx";
 import { Markdown } from "../components/markdown.tsx";
 import { Report } from "../components/board.tsx";
 import { ResultChips, ResultQuestions } from "../components/result.tsx";
-import { StateWord } from "../components/row.tsx";
-import { NextStepCard, Questions, RunList } from "../components/runs.tsx";
-import { Chips, Empty, Facts, Fold, Section, TitleText } from "../components/ui.tsx";
+import { Questions, RunList } from "../components/runs.tsx";
+import { Chips, Facts, Fold, Section, TitleText } from "../components/ui.tsx";
+import { markOf, ritualHeadline, ritualHeadlineLinks } from "../lib/detail-marks.ts";
+import { stateLabel } from "../lib/state-marks.ts";
 import { useClock } from "../lib/clock.tsx";
-import { momentText, shortRun } from "../lib/format.ts";
+import { momentText } from "../lib/format.ts";
 import { href } from "../lib/paths.ts";
 import { isManual } from "../lib/kind.ts";
 import { lastDecision, runNotes } from "../lib/ritual-activity.ts";
@@ -28,6 +38,8 @@ const DAY_MS = 24 * 3_600_000;
 /** The activity window: 30 days, and "Show older" adds 30 more through `?days=`, up to a year. */
 const DAYS_STEP = 30;
 const DAYS_MAX = 360;
+/** The runs the History shows before "and n more" (`?runs=all` shows every one). */
+const HISTORY_RUNS = 10;
 /** The most events the Activity section shows. */
 const ACTIVITY_MAX = 200;
 /** The events "Last decision" and the History notes read: wider than the window, so a decision older than 30 days still shows. */
@@ -58,6 +70,7 @@ export function loader({ context, params, request }: Route.LoaderArgs) {
   const history = context.activity(ritual.project, { ritual: params.slug, limit: HISTORY_MAX });
   const isCapped = activity.length >= ACTIVITY_MAX;
   const hasOlder = days < DAYS_MAX && !isCapped && history.length > activity.length;
+  const allRuns = new URL(request.url).searchParams.get("runs") === "all";
   const pending = context.pending(ritual.project).filter((start) => start.ritual === params.slug && start.state !== "started");
   const clock = { offset: status.utcOffset };
   return {
@@ -73,6 +86,7 @@ export function loader({ context, params, request }: Route.LoaderArgs) {
     pending,
     olderHref: hasOlder ? `?days=${days + DAYS_STEP}#activity` : null,
     isCapped,
+    allRuns,
     decision: lastDecision(history, ritual.runs, nextRun, clock),
     notes: Object.fromEntries(runNotes(history, clock)),
   };
@@ -91,19 +105,24 @@ type When = (at: string) => string;
 interface AnswerEntryProps {
   answer: HandoffAnswer;
   when: When;
+  project: string;
 }
 
 /** One answer the next run reads: who and when, the free note, a started follow-up, and each question with its answer. */
-function AnswerEntry({ answer, when }: AnswerEntryProps): React.ReactNode {
+function AnswerEntry({ answer, when, project }: AnswerEntryProps): React.ReactNode {
   return (
     <li className="handoff-answer">
       <p className="rail-note">
         {answer.who}, {when(answer.at)}, on the run of {when(answer.runAt)}
       </p>
-      {answer.followUp === null ? null : <p>Started follow-up {shortRun(answer.followUp)} instead of answering.</p>}
+      {answer.followUp === null ? null : (
+        <p>
+          Started follow-up <EntityLink kind="run" name={answer.followUp} to={href({ to: "run", ws: project, run: answer.followUp })} /> instead of answering.
+        </p>
+      )}
       {answer.items.map((item) => (
         <p key={item.n}>
-          <span className="rec-label">Q{item.n}:</span> {item.question}
+          <span className="rec-label">Question {item.n}:</span> {item.question}
           <br />
           <span className="rec-label">Answer:</span> {item.answer ?? "none given"}
         </p>
@@ -145,7 +164,7 @@ function HandoffCard({ handoff, project }: HandoffCardProps): React.ReactNode {
           <p className="fu-label">{given.length === 1 ? "1 answer waits for the next run" : `${given.length} answers wait for the next run`}, oldest first</p>
           <ul className="handoff-list">
             {given.map((answer) => (
-              <AnswerEntry key={`${answer.run}:${answer.at}`} answer={answer} when={when} />
+              <AnswerEntry key={`${answer.run}:${answer.at}`} answer={answer} when={when} project={project} />
             ))}
           </ul>
         </>
@@ -168,7 +187,7 @@ function HandoffCard({ handoff, project }: HandoffCardProps): React.ReactNode {
           <ul className="handoff-list">
             {openAsks.map((ask) => (
               <li key={ask.run}>
-                <Link to={href({ to: "run", ws: project, run: ask.run })}>{when(ask.at)}</Link>: {ask.questions.join(" / ")}
+                <EntityLink kind="run" name={ask.run} to={href({ to: "run", ws: project, run: ask.run })} /> asked {when(ask.at)}: {ask.questions.join(" / ")}
               </li>
             ))}
           </ul>
@@ -194,31 +213,40 @@ function modeText(mode: string): string {
 }
 
 export default function Ritual({ loaderData }: Route.ComponentProps): React.ReactNode {
-  const { ritual, held, finished, next, asks, report, canWrite, nextRun, activity, pending, olderHref, isCapped, decision, notes } = loaderData;
+  const { ritual, held, finished, next, asks, report, canWrite, nextRun, activity, pending, olderHref, isCapped, allRuns, decision, notes } = loaderData;
   const { row, policy, project } = ritual;
   const manual = isManual(row);
   const runs = ritual.runs.map((run) => ({ ...run, project, label: row.title, slug: row.slug, kind: "ritual" as const, manual }));
+  const sorted = runs.toSorted((left, right) => right.startedAt.localeCompare(left.startedAt));
+  const shownRuns = allRuns ? sorted : sorted.slice(0, HISTORY_RUNS);
   const cadence = cadenceText(row.cadence);
   const model = policy.model ?? "the profile's model";
   const { today, now, offset } = useClock();
   const source = sourceText(row, now);
   const scheduleAt = atText(row);
   const fromGit = row.source === "repo";
+  const scheduleFacts: FactRow[] = [
+    { label: "Cadence", value: { kind: "text", text: cadence ?? <span className="text-muted">none</span> } },
+    ...(scheduleAt === null ? [] : [{ label: "At", value: { kind: "text" as const, text: scheduleAt } }]),
+    ...(row.nextDueAt === null ? [] : [{ label: "Next due", value: { kind: "text" as const, text: momentText(row.nextDueAt, today, offset) } }]),
+    ...(row.args === null ? [] : [{ label: "Arguments", value: { kind: "text" as const, text: row.args } }]),
+    ...(row.timeout === null ? [] : [{ label: "Timeout", value: { kind: "text" as const, text: row.timeout } }]),
+  ];
   return (
     <div>
-      <header className="page-head">
+      <header className="page-head page-head-tight">
         <Crumbs title={row.title} />
         <h1 className="page-title page-title-sans">
           <TitleText text={row.title} />
         </h1>
         <p className="page-meta meta-flow">
-          <span className="rw-chips">
-            <KindWord kind="ritual" manual={manual} icon />
-          </span>
-          <StateWord state={ritualWord(row, today)} />
+          <Term kind="ritual" text={manual ? "manual ritual" : undefined} icon={manual ? "manual" : undefined} />
+          <StateMark {...markOf(ritualWord(row, today))} />
           {cadence === null ? null : <span>{cadence}</span>}
+          {row.host === null ? null : <EntityLink kind="machine" name={row.host} to={href({ to: "machine", host: row.host })} />}
           <code className="text-faint">{row.slug}</code>
         </p>
+        <LinkedHeadline text={ritualHeadline(row, asks.length, manual)} links={ritualHeadlineLinks(row, asks.length, { next: next !== null })} page={{ to: "ritual", ws: project, slug: row.slug }} />
         {manual ? (
           <div className="note-box">
             <p>
@@ -234,32 +262,14 @@ export default function Ritual({ loaderData }: Route.ComponentProps): React.Reac
               )}
             </p>
           </div>
-        ) : (
-          <p className="lede">{`darius runs this ritual with ${model}, in ${policy.mode} mode: ${modeText(policy.mode)}.`}</p>
-        )}
+        ) : null}
         {decision === null ? null : <p className="lede lede-tight last-decision">Last decision: {decision}.</p>}
-        {source === null ? null : <p className="lede lede-tight source-line">{source}</p>}
         {row.warnings.length === 0 ? null : (
           <div className="note-box">
             {row.warnings.map((warning) => (
               <p key={warning}>{warning}</p>
             ))}
           </div>
-        )}
-        {row.skill === null && row.host === null ? null : (
-          <p className="lede lede-tight">
-            {row.skill === null ? null : (
-              <>
-                It follows the repo skill <code className="inline-code">{row.skill}</code>.
-              </>
-            )}
-            {row.skill === null || row.host === null ? null : " "}
-            {row.host === null ? null : (
-              <>
-                Runs on <code className="inline-code">{row.host}</code> only; the timer of any other machine skips it.
-              </>
-            )}
-          </p>
         )}
       </header>
 
@@ -271,23 +281,31 @@ export default function Ritual({ loaderData }: Route.ComponentProps): React.Reac
             </Section>
           )}
 
-          {held === null ? null : (
-            <Section title="Needs you">
-              <div className="card card-accent edge-wait">
-                <Questions project={project} run={held} canWrite={canWrite} />
-              </div>
-            </Section>
-          )}
-
-          {finished === null || asks.length === 0 ? null : (
-            <Section title="Needs you" aside={<Link to={href({ to: "run", ws: project, run: finished.run })}>Open the run</Link>}>
-              <ResultQuestions project={project} row={finished} questions={asks} canWrite={canWrite} nextRun={nextRun} canRunNow />
+          {held === null && (finished === null || asks.length === 0) ? null : (
+            <Section title="Needs you" id={held === null ? "needs" : undefined} aside={held !== null || finished === null ? undefined : <Link to={href({ to: "run", ws: project, run: finished.run })}>Open the run</Link>}>
+              {held === null ? null : (
+                <ul className="nl-list">
+                  <Attention
+                    state="waits"
+                    lead={stateLabel("waits")}
+                    rows={[
+                      {
+                        id: "needs",
+                        subject: <EntityLink kind="run" name={held.run} to={href({ to: "run", ws: project, run: held.run })} />,
+                        children: held.questions.length === 0 ? "The run waits for your answer, but it has no question." : held.questions.length === 1 ? "1 question waits for your answer." : `${String(held.questions.length)} questions wait for your answer.`,
+                        foot: { label: "Answer", children: <Questions project={project} run={held} canWrite={canWrite} /> },
+                      },
+                    ]}
+                  />
+                </ul>
+              )}
+              {finished === null || asks.length === 0 ? null : <ResultQuestions project={project} row={finished} questions={asks} canWrite={canWrite} nextRun={nextRun} canRunNow />}
             </Section>
           )}
 
           {next === null ? null : (
-            <Section title="What happens next">
-              <NextStepCard step={next} canWrite={canWrite} />
+            <Section title="What happens next" id="next">
+              <NextStepBlock step={next} canWrite={canWrite} showRun />
             </Section>
           )}
 
@@ -305,10 +323,18 @@ export default function Ritual({ loaderData }: Route.ComponentProps): React.Reac
           )}
 
           {ritual.handoff === null ? null : (
-            <Section title="Note for the next run" aside={<Link to={href({ to: "run", ws: project, run: ritual.handoff.run })}>From this run</Link>}>
+            <Section title="Note for the next run" aside={<span>From <EntityLink kind="run" name={ritual.handoff.run} to={href({ to: "run", ws: project, run: ritual.handoff.run })} /></span>}>
               <HandoffCard handoff={ritual.handoff} project={project} />
             </Section>
           )}
+
+          <Section title="History" id="history">
+            <BlockHead icon="run" label="Runs" count={allRuns || sorted.length <= HISTORY_RUNS ? sorted.length : `${HISTORY_RUNS} of ${sorted.length}`} order="newest first" />
+            <div className="panel">
+              <RunList runs={shownRuns} showProject={false} showLabel={false} empty="This ritual has not run yet." nest notes={new Map(Object.entries(notes))} />
+            </div>
+            {allRuns ? null : <MoreLink shown={shownRuns.length} total={sorted.length} to="?runs=all#history" noun="run" />}
+          </Section>
 
           {activity.length === 0 ? null : (
             <Section title="Activity" id="activity">
@@ -316,11 +342,6 @@ export default function Ritual({ loaderData }: Route.ComponentProps): React.Reac
             </Section>
           )}
 
-          <Section title="History">
-            <div className="panel">
-              <RunList runs={runs} showProject={false} showLabel={false} empty="This ritual has not run yet." nest notes={new Map(Object.entries(notes))} />
-            </div>
-          </Section>
         </div>
 
         <aside className="board-rail">
@@ -328,15 +349,7 @@ export default function Ritual({ loaderData }: Route.ComponentProps): React.Reac
             <div className="folds">
               {scheduleAt === null && row.timeout === null && row.args === null && !fromGit ? null : (
                 <Fold summary="Schedule" open>
-                  <Facts
-                    facts={[
-                      { label: "Cadence", value: cadence ?? <span className="text-muted">none</span> },
-                      ...(scheduleAt === null ? [] : [{ label: "At", value: scheduleAt }]),
-                      ...(row.nextDueAt === null ? [] : [{ label: "Next due", value: momentText(row.nextDueAt, today, offset) }]),
-                      ...(row.args === null ? [] : [{ label: "Arguments", value: row.args }]),
-                      ...(row.timeout === null ? [] : [{ label: "Timeout", value: row.timeout }]),
-                    ]}
-                  />
+                  <FactsTable facts={scheduleFacts} />
                   {fromGit ? (
                     <p className="rail-note">
                       Git owns this definition. To change it, edit <code className="inline-code">.darius.toml</code> and commit. Pause, resume, machine and due stay with <code className="inline-code">darius ritual set</code>.
@@ -344,6 +357,20 @@ export default function Ritual({ loaderData }: Route.ComponentProps): React.Reac
                   ) : null}
                 </Fold>
               )}
+              <Fold summary="How it runs" open>
+                {manual ? null : <p>{`darius runs this ritual with ${model}, in ${policy.mode} mode: ${modeText(policy.mode)}.`}</p>}
+                {source === null ? null : <p className="source-line">{source}</p>}
+                {row.skill === null ? null : (
+                  <p>
+                    It follows the repo skill <code className="inline-code">{row.skill}</code>.
+                  </p>
+                )}
+                {row.host === null ? null : (
+                  <p>
+                    Runs on <EntityLink kind="machine" name={row.host} to={href({ to: "machine", host: row.host })} /> only; the timer of any other machine skips it.
+                  </p>
+                )}
+              </Fold>
               <Fold summary="Rules: what it may do, and what makes it stop and ask">
                 <Facts
                   facts={[
@@ -361,7 +388,7 @@ export default function Ritual({ loaderData }: Route.ComponentProps): React.Reac
                   ]}
                 />
               </Fold>
-              <Fold summary="Instructions" open={manual}>{ritual.body.length === 0 ? <Empty>No instructions.</Empty> : <Markdown blocks={ritual.body} />}</Fold>
+              <Fold summary="Instructions" open={manual}>{ritual.body.length === 0 ? <EmptyState noun="ritual" text="No instructions." /> : <Markdown blocks={ritual.body} />}</Fold>
             </div>
           </Section>
         </aside>

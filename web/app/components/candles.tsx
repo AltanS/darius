@@ -41,14 +41,17 @@ import {
   REPLY_LABEL,
   ritualOfSource,
   seenText,
-  statusBadge,
   vigilOfSource,
 } from "../lib/candles.ts";
+import { candleCardId } from "../lib/home.ts";
+import { candleState } from "../lib/state-marks.ts";
 import { href } from "../lib/paths.ts";
 import { postJson } from "../lib/post.ts";
 import { severityTone } from "../lib/result.ts";
+import { Attention, type AttentionRow } from "./atoms/attention.tsx";
+import { EntityLink } from "./atoms/entity-link.tsx";
+import { StateMark } from "./atoms/state-mark.tsx";
 import { BusyButton } from "./busy-button.tsx";
-import { Chip } from "./chip.tsx";
 import { NavIcon } from "./nav-icons.tsx";
 import { Tag } from "./result.tsx";
 import { Row, RowList } from "./row.tsx";
@@ -242,7 +245,6 @@ interface CandleRowsProps {
 
 function CandleItem({ row, showProject }: { row: CandleRow; showProject: boolean }): React.ReactNode {
   const { now, offset } = useClock();
-  const badge = statusBadge(row.status);
   const meta = [showProject ? row.project : null, seenText(row.reports), firstSeenText(row, now, offset)].filter((part) => part !== null);
   return (
     <Row
@@ -253,10 +255,10 @@ function CandleItem({ row, showProject }: { row: CandleRow; showProject: boolean
       chips={
         <>
           <SeverityTag row={row} />
-          {row.stillReported ? <Chip color="idle">reported again</Chip> : null}
+          {row.stillReported ? <StateMark state="reported-again" tint="icon" /> : null}
         </>
       }
-      state={badge}
+      state={candleState(row.status)}
       meta={meta}
       detail={row.target}
     />
@@ -282,4 +284,47 @@ export function SourceLink({ row }: { row: Pick<CandleRow, "project" | "source">
   const ritual = ritualOfSource(row.source);
   if (ritual !== null) return <Link to={href({ to: "ritual", ws: row.project, slug: ritual })}>{`ritual ${ritual}`}</Link>;
   return <span className="break-words">{row.source}</span>;
+}
+
+interface LitSentenceProps {
+  row: CandleRow;
+  showProject: boolean;
+}
+
+/** The one sentence of a lit candle: where it is, how often it was seen and since when. */
+function LitSentence({ row, showProject }: LitSentenceProps): React.ReactNode {
+  const { now, offset } = useClock();
+  const parts = [showProject ? row.project : null, row.target ?? null, seenText(row.reports), firstSeenText(row, now, offset)].filter((part) => part !== null);
+  return `${parts.join(", ")}.`;
+}
+
+/** The row of a lit candle: the candle as an entity link, one sentence, and the two buttons folded under "Decide". A viewer who cannot write gets a link to the candle. */
+function litRow(row: CandleRow, showProject: boolean, canWrite: boolean): AttentionRow {
+  const to = href({ to: "candle", ws: row.project, key: row.key });
+  return {
+    id: candleCardId(row),
+    subject: <EntityLink kind="candle" name={row.title} to={to} className="att-above" />,
+    children: (
+      <>
+        <SeverityTag row={row} /> <LitSentence row={row} showProject={showProject} />
+      </>
+    ),
+    ...(canWrite ? { foot: { label: "Decide", children: <CandleActions row={row} canWrite={canWrite} /> } } : { action: { text: "Open candle", to } }),
+  };
+}
+
+interface LitCandlesProps {
+  /** The lit candles, worst first. */
+  rows: readonly CandleRow[];
+  showProject: boolean;
+  canWrite: boolean;
+}
+
+/** The lit candles as one `Attention` card, worst first: the state is "lit", each row carries its severity before the sentence. */
+export function LitCandles({ rows, showProject, canWrite }: LitCandlesProps): React.ReactNode {
+  return (
+    <ul className="nl-list">
+      <Attention state="lit" lead="Lit" rows={rows.map((row) => litRow(row, showProject, canWrite))} />
+    </ul>
+  );
 }

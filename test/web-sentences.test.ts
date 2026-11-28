@@ -1,8 +1,8 @@
 /**
  * The sentences built from variables (0.141.0): the sentence at the top of a
  * machine page in each state, what needs attention there, the state split of
- * the Machines page, the Overview line and Places, and the status sentence of
- * a workspace. Pure: web/app/lib/machines.ts and web/app/lib/fleet.ts.
+ * the Machines page, the Overview line and Places, and the facts line of a
+ * workspace. Pure: web/app/lib/machines.ts and web/app/lib/fleet.ts.
  */
 
 import { test } from "node:test";
@@ -131,31 +131,41 @@ function workspace(change: Partial<FleetWorkspace> = {}): FleetWorkspace {
   };
 }
 
-function status(one: FleetWorkspace, self = "demo"): string {
-  return sentenceText(fleet.workspaceSentence(one, self), AGO);
+function factsText(one: FleetWorkspace, self = "demo"): string {
+  return sentenceText(fleet.workspaceFacts(one, self), AGO);
 }
 
-test("workspace sentence: health and why, the machines that run it, the copies", () => {
-  assert.equal(status(workspace()), "Failing: 2 high candles lit, 2 vigils flagged. Runs on demo. Copies on host-b and host-c.");
-  assert.equal(status(workspace({ health: "ok", reasons: [], places: [{ host: "demo", kind: "checkout", pinned: 0 }] })), "OK: nothing needs you. Runs on demo.");
-  assert.equal(status(workspace({ reasons: ["a", "b", "c", "d", "e"] })), "Failing: a, b, c and 2 more. Runs on demo. Copies on host-b and host-c.");
+test("workspace facts: the machines that run it and the copies; what needs a look is the headline's", () => {
+  assert.equal(factsText(workspace()), "Runs on demo. Copies on host-b and host-c.");
+  assert.equal(factsText(workspace({ health: "ok", reasons: [], places: [{ host: "demo", kind: "checkout", pinned: 0 }] })), "Runs on demo.");
+  assert.equal(factsText(workspace({ places: [{ host: "demo", kind: "checkout", pinned: 0 }, { host: "host-b", kind: "copy", pinned: 0 }] })), "Runs on demo. A copy on host-b.");
 });
 
-test("workspace sentence: a copy on this machine says when it synced; a workspace no machine runs says so", () => {
-  const copy = workspace({ health: "needs-you", reasons: ["copy not synced in 45 min"], here: "copy", places: [{ host: "demo", kind: "copy", pinned: 0 }, { host: "host-b", kind: "checkout", pinned: 0 }] });
-  assert.equal(status(copy), "Needs you: copy not synced in 45 min. Runs on host-b. This machine shows a copy, synced <T-sync>.");
-  assert.equal(status({ ...copy, lastSync: null }), "Needs you: copy not synced in 45 min. Runs on host-b. This machine shows a copy and has not synced it yet.");
-  const none = workspace({ health: "quiet", reasons: ["no activity in 14 days"], here: "copy", places: [{ host: "demo", kind: "copy", pinned: 0 }, { host: "host-c", kind: "copy", pinned: 0 }] });
-  assert.equal(status(none), "Quiet: no activity in 14 days. No machine runs it. A copy on host-c. This machine shows a copy, synced <T-sync>.");
-});
-
-test("health split and copies mark: the Overview line and the Runs on column", () => {
-  const split = fleet.healthSplit([{ health: "ok" }, { health: "ok" }, { health: "needs-you" }, { health: "failing" }, { health: "quiet" }]);
-  assert.equal(split.lead, "5 workspaces");
+test("workspace facts: the machine names are machine terms with a link; a copy on this machine says when it synced; a workspace no machine runs says so", () => {
+  const parts = fleet.workspaceFacts(workspace(), "demo");
+  const terms = parts.flatMap((part) => (part.kind === "term" ? [part] : []));
   assert.deepEqual(
-    split.parts.map((part) => part.text),
-    ["2 OK", "1 needs you", "1 failing", "1 quiet"],
+    terms.map((part) => [part.term, part.text, part.to]),
+    [
+      ["machine", "demo", { to: "machine", host: "demo" }],
+      ["machine", "host-b", { to: "machine", host: "host-b" }],
+      ["machine", "host-c", { to: "machine", host: "host-c" }],
+    ],
   );
+  const copy = workspace({ health: "needs-you", reasons: ["copy not synced in 45 min"], here: "copy", places: [{ host: "demo", kind: "copy", pinned: 0 }, { host: "host-b", kind: "checkout", pinned: 0 }] });
+  assert.equal(factsText(copy), "Runs on host-b. This machine shows a copy, synced <T-sync>.");
+  assert.equal(factsText({ ...copy, lastSync: null }), "Runs on host-b. This machine shows a copy and has not synced it yet.");
+  const none = workspace({ health: "quiet", reasons: ["no activity in 14 days"], here: "copy", places: [{ host: "demo", kind: "copy", pinned: 0 }, { host: "host-c", kind: "copy", pinned: 0 }] });
+  assert.equal(factsText(none), "No machine runs it. A copy on host-c. This machine shows a copy, synced <T-sync>.");
+});
+
+test("need verb: one thing needs you, more need you", () => {
+  assert.equal(fleet.needVerb(1), "needs you");
+  assert.equal(fleet.needVerb(0), "need you");
+  assert.equal(fleet.needVerb(3), "need you");
+});
+
+test("copies mark: the Runs on column", () => {
   assert.deepEqual(fleet.copiesMark(["host-b", "host-c"]), { text: "+2 copies", title: "Copies on host-b and host-c" });
   assert.deepEqual(fleet.copiesMark(["host-b"]), { text: "+1 copy", title: "Copies on host-b" });
   assert.equal(fleet.copiesMark([]), null);

@@ -2,13 +2,13 @@
  * The machine bar (0.139.0, labelled in 0.141.0, lit by the page in
  * 0.141.1): the label "Machines", then one chip per machine of the synced
  * store, in a sticky one-line bar at the head of `<main>`. A chip has a
- * square in the state colour, the machine name, "n running" when it has open
- * runs, and links to the machine page. The state is in words for a screen
- * reader and in the title. A chip is lit (a gold edge, `aria-current`) only
+ * state mark (0.145.0: the dot of `StateMark`, with the shape of its machine
+ * state), the machine name, "n running" when it has open runs, and links to
+ * the machine page. The state is in words for a screen reader and in the title. A chip is lit (a gold edge, `aria-current`) only
  * while the page of its machine is open; on every other page no chip is lit.
  * This machine carries a small muted "this" mark and nothing else. A machine
- * with something to check shows a small amber "!" after its name (title and
- * screen reader text "something to check"), never a number: the bar reads
+ * with something to check shows the small mark of a late state after its name
+ * (title and screen reader text "something to check"), never a number: the bar reads
  * only the probe data, so a count could disagree with Machines. The version lives on
  * Machines: the bar only marks "versions differ". A chip name is cut at about
  * 10 characters. On a phone a chip shows the run count without the word,
@@ -24,7 +24,9 @@ import { Link } from "react-router";
 import type { PeerHost } from "../../../src/web/api.ts";
 import { href } from "../lib/paths.ts";
 import { peerNeedsCheck } from "../lib/machines.ts";
+import { machineState } from "../lib/state-marks.ts";
 import { chipLit, differentVersions, openRunCount, peerMeaning, peerWord } from "../lib/peers.ts";
+import { StateMark } from "./atoms/state-mark.tsx";
 
 interface ChipProps {
   peer: PeerHost;
@@ -42,18 +44,17 @@ function MachineChip({ peer, pathname, selfVersion }: ChipProps): React.ReactNod
   return (
     <li>
       <Link to={href({ to: "machine", host: peer.host })} className={`hs-chip tone-${word.tone}${lit ? " is-lit" : ""}`} aria-current={lit ? "page" : undefined} title={`${peer.host}: ${peerMeaning(peer)}`}>
-        <span className={peer.state === "offline" || peer.state === "checking" ? "hs-dot is-hollow" : "hs-dot"} aria-hidden="true" />
+        <StateMark state={machineState(peer.state)} label={word.label} tone={word.tone} size="dot" icon className="hs-mark" />
         <span className="hs-name">{peer.host}</span>
         {peer.self ? (
           <span className="hs-this" aria-hidden="true">
             this
           </span>
         ) : null}
-        <span className="sr-only">{`, ${word.label}${peer.self ? ", this machine" : ""}`}</span>
+        {peer.self ? <span className="sr-only">, this machine</span> : null}
         {check ? (
           <span className="hs-check" title="something to check">
-            <span aria-hidden="true">!</span>
-            <span className="sr-only">, something to check</span>
+            <StateMark state="late" label="something to check" size="dot" icon />
           </span>
         ) : null}
         {runs === 0 ? null : (
@@ -62,7 +63,7 @@ function MachineChip({ peer, pathname, selfVersion }: ChipProps): React.ReactNod
             <span className="hs-runs-word" aria-hidden="true">
               {" running"}
             </span>
-            <span className="sr-only">{runs === 1 ? ", 1 open run" : `, ${String(runs)} open runs`}</span>
+            <span className="sr-only">{`, ${String(runs)} running`}</span>
           </span>
         )}
       </Link>

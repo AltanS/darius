@@ -9,7 +9,16 @@ import { isRouteErrorResponse, Link, useRevalidator, useRouteError, useRouteLoad
 import type { loader as rootLoader } from "../root.tsx";
 import { isNetworkError } from "../lib/connection.ts";
 import { href } from "../lib/paths.ts";
+import type { TermKey } from "../lib/terms.ts";
+import { EmptyState } from "./atoms/empty-state.tsx";
+import { StateMark } from "./atoms/state-mark.tsx";
 import { Gem } from "./nav-icons.tsx";
+
+/** The noun a 404 sentence is about ("No ritual x in workspace y."), for the icon of its empty state. */
+function nounOf(text: string): TermKey {
+  const found = (["ritual", "vigil", "candle", "milestone", "machine", "run"] as const).find((noun) => new RegExp(`\\b${noun}\\b`, "u").test(text.split(" in ")[0] ?? text));
+  return found ?? "workspace";
+}
 
 /** "No connection." and a Retry that loads the data of this page again. */
 export function NoConnection(): React.ReactNode {
@@ -45,6 +54,7 @@ function Back({ scope }: BackProps): React.ReactNode {
 
 export function RouteError(): React.ReactNode {
   const error = useRouteError();
+  const revalidator = useRevalidator();
   // A page outside the root loader has no last scope: it goes back to all workspaces.
   const scope = useRouteLoaderData<typeof rootLoader>("root")?.lastScope ?? null;
   if (isNetworkError(error)) return <NoConnection />;
@@ -55,9 +65,8 @@ export function RouteError(): React.ReactNode {
         <header className="page-head">
           <Gem size={32} />
           <h1 className="page-title">Nothing here</h1>
-          <p className="lede">{text}</p>
         </header>
-        <Back scope={scope} />
+        <EmptyState noun={nounOf(text)} text={text} action={{ text: `Back to ${scope ?? "All workspaces"}`, to: href({ to: "overview", ws: scope }) }} />
       </div>
     );
   }
@@ -66,10 +75,18 @@ export function RouteError(): React.ReactNode {
     <div className="stack">
       <header className="page-head">
         <Gem size={32} />
-        <h1 className="page-title ink-bad">This page failed</h1>
+        <h1 className="page-title">This page failed</h1>
+        <p>
+          <StateMark state="failed" label="darius could not show this page." />
+        </p>
       </header>
       <pre className="code-block">{message}</pre>
-      <Back scope={scope} />
+      <p className="route-error-acts">
+        <button type="button" className="act-btn" onClick={() => void revalidator.revalidate()} disabled={revalidator.state !== "idle"} aria-busy={revalidator.state !== "idle"}>
+          Reload
+        </button>{" "}
+        <Back scope={scope} />
+      </p>
     </div>
   );
 }

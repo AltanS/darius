@@ -141,6 +141,14 @@ resumes with the same run id. The web app says "waits for your answer".
 **Question.** A thing a run asks in its result block. It may list the exact commands a yes would
 run. A held run has questions. A complete run may end with an open question too.
 
+**Your answer** (web). The Runs filter for runs that wait for a person: a held run, and a run that
+finished with a question nobody answered. It was called "Questions". Same list as "waits for your
+answer".
+
+**Runs to answer** (web). The count of those runs, as the Overview says it: "2 runs to answer". It
+is a part of the "need you" count. Each part of that count links to its own list.
+- Do not say: "need you" for this one part.
+
 **Answer.** Your reply to a question. `darius run answer`, or the web form. A reply to a candle is
 also an answer, but it is a different act (see Candle).
 
@@ -174,6 +182,10 @@ first real batch". It has a due date, an event gate, or both. You close it with 
 host. One host wins per project and day. `darius vigil sweep`.
 - Do not say: scan, cron (for the sweep).
 
+**Open** (web, vigil). A vigil that waits for its gate and has nothing wrong. The CLI word is
+armed. The web app says "open" (it was "armed"). A closed vigil has a verdict.
+- Do not say: armed (web), active.
+
 **Flagged.** A vigil whose check failed and needs a look. It stays open. The web app adds why:
 "Pending" when the failure is the expected one, "Check broken" when the check itself broke.
 - Do not say: failing (that is a health word), red.
@@ -194,6 +206,11 @@ replied. Accepted: you took the risk. Out: the cause is fixed, or you blew it ou
 to run. It is not a decision request. If it needs a decision, light a candle.
 - States: open, needs-you, closed, lapsed, fixed.
 - Do not say: issue, bug, alert.
+
+**Open findings** (web). The findings that are not closed, not fixed and not lapsed: the ones that
+need a decision plus the ones that are open. One number, the same everywhere: the Findings badge of
+the places list and the "open findings" count in the calm line of an Overview.
+- A finding that needs a decision also counts in "need you". Do not add the two numbers.
 
 **Key.** The stable name of a finding or a candle. One line, at most 120 characters. The same
 problem carries the same key in every report.
@@ -312,7 +329,7 @@ the cell says "same".
 
 | Web word | CLI word | Meaning |
 |---|---|---|
-| (no badge) | armed | It waits for its gate. |
+| open | armed | It waits for its gate. |
 | Due today, N days late | fired, due | Its date has come, or its event fired. |
 | Checking | none | The web asked for a check and it has not ended. |
 | Flagged | flagged | The last check failed. |

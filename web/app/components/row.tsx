@@ -17,19 +17,11 @@ import { Fragment } from "react";
 import { Link } from "react-router";
 
 import type { Kind } from "../lib/kind.ts";
+import type { StateKey } from "../lib/state-marks.ts";
 import type { Rail } from "../lib/state-words.ts";
-import type { Badge } from "../lib/tone.ts";
+import { StateMark } from "./atoms/state-mark.tsx";
 import { KindIcon } from "./kind.tsx";
 import { Gem } from "./nav-icons.tsx";
-
-interface StateWordProps {
-  state: Badge;
-}
-
-/** A state word: sans, 13 px, weight 600, sentence case, in its tone. */
-export function StateWord({ state }: StateWordProps): React.ReactNode {
-  return <span className={`rw-state tone-${state.tone}`}>{state.label}</span>;
-}
 
 interface RowProps {
   id?: string;
@@ -49,7 +41,10 @@ interface RowProps {
   busy?: boolean;
   /** The chips at the start of the second line. */
   chips?: React.ReactNode;
-  state?: Badge | null;
+  /** The state of the row, drawn as a `StateMark` (0.145.0), with `stateLabel` when the page says it another way ("3 days late"). */
+  state?: StateKey | null;
+  /** The words of the state mark, when they differ from the word of the state. */
+  stateLabel?: string;
   /** The pieces of the meta line: they wrap whole, and a comma follows each but the last. */
   meta?: readonly string[];
   /** The last piece of the meta line, at the end of the second line: "4 h ago". */
@@ -68,7 +63,7 @@ interface RowProps {
 }
 
 /** One row of a list; put it in a `RowList`. */
-export function Row({ id, kind = "ritual", icon, manual = false, title, href, rail = null, live = false, busy = false, chips, state = null, meta = [], time, acts, detail, note, excerpt, foot, className }: RowProps): React.ReactNode {
+export function Row({ id, kind = "ritual", icon, manual = false, title, href, rail = null, live = false, busy = false, chips, state = null, stateLabel, meta = [], time, acts, detail, note, excerpt, foot, className }: RowProps): React.ReactNode {
   const classes = ["rw", rail === null ? "" : `rw-rail tone-${rail}`, live ? "rw-live" : "", className ?? ""].filter((part) => part !== "");
   const segments: React.ReactNode[] = [];
   if (chips !== undefined && chips !== null) segments.push(<span key="chips" className="rw-seg rw-chips">{chips}</span>);
@@ -76,7 +71,7 @@ export function Row({ id, kind = "ritual", icon, manual = false, title, href, ra
     segments.push(
       <span key="state" className="rw-seg">
         {busy ? <Gem size={14} busy /> : null}
-        <StateWord state={state} />
+        <StateMark state={state} label={stateLabel} />
       </span>,
     );
   }

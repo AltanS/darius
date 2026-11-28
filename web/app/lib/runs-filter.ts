@@ -68,3 +68,28 @@ export function filterSentence(filter: RunsFilter, project: string): string {
   const imported = filter.imported ? ", imported runs included" : "";
   return `${subject(filter)}${where}${BY_WORDS[filter.by]}${ACK_PHRASES[filter.ack]}${imported}, newest first.`;
 }
+
+/** The runs the Runs list shows before its "and n more" link (0.145.0). */
+export const RUNS_CAP = 50;
+
+/**
+ * What the headline of the Runs page counts, over the runs of the scope
+ * before any filter: the runs that failed in the last `FAILED_DAYS` days, the
+ * held runs, the runs with an open question, and the runs that run now. The
+ * first three need a look and are links to the filtered list; the last is calm.
+ */
+export interface RunCounts {
+  failed: number;
+  held: number;
+  asks: number;
+  running: number;
+}
+
+export function runCounts(runs: readonly RunRow[]): RunCounts {
+  return {
+    failed: runs.filter((run) => run.phase === "closed" && run.outcome === "failed").length,
+    held: runs.filter((run) => run.phase === "held").length,
+    asks: runs.filter((run) => isOpenAsk(run)).length,
+    running: runs.filter((run) => run.phase === "running").length,
+  };
+}

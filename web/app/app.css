@@ -253,19 +253,6 @@
     color: color-mix(in srgb, var(--color-parchment) 67%, var(--color-muted));
   }
 
-  /* The home verdict: the largest text on any page, in the state colour. */
-
-  .verdict-h {
-    font: 600 40px/1.1 var(--font-display);
-    letter-spacing: 0.02em;
-  }
-
-  .verdict-sub {
-    margin-top: 14px;
-    font-size: 15px;
-    color: var(--color-muted);
-  }
-
   @media (max-width: 900px) {
     .page-head {
       padding: 40px 0 32px;
@@ -1067,7 +1054,7 @@
     margin-top: 12px;
   }
 
-  /* The runs filter chips (.fchip) live in the pages block below; .pill is the status strip of pulse.tsx. */
+  /* The runs filter chips (.fchip) live in the pages block below; .pill is the status strip of a machine page (system.tsx). */
 
   /* The "on" state of the notification switch: the square and the words in the ok colour. */
 
@@ -1129,19 +1116,6 @@
     height: 8px;
     margin-top: -4px;
     background: var(--tone);
-  }
-
-  /* A segment marked with a kind icon instead of a square: same place, a little larger. */
-
-  .pill-kind {
-    position: absolute;
-    top: 50%;
-    left: 14px;
-    margin-top: -7px;
-  }
-
-  .pill-kind.is-off {
-    color: var(--color-idle);
   }
 
   .pill-n {
@@ -1306,19 +1280,11 @@
       left: 14px;
     }
 
-    .pulse .pill-kind {
-      left: 11px;
-    }
-
     .proj .pulse .pill {
       min-height: 48px;
     }
 
     .proj .pulse .pill-dot {
-      top: 22px;
-    }
-
-    .proj .pulse .pill-kind {
       top: 22px;
     }
 
@@ -1467,36 +1433,6 @@
     }
   }
 
-  /* --- home (mobile redesign) --------------------------------------------------------- */
-
-  /* The verdict, then the status strip and the board. */
-
-  .verdict {
-    padding: 48px 0 24px;
-  }
-
-  @media (max-width: 900px) {
-    .verdict {
-      padding: 32px 0 20px;
-    }
-  }
-
-  @media (max-width: 639px) {
-    .verdict {
-      padding: 20px 0 16px;
-    }
-
-    .verdict-h {
-      font-size: 24px;
-      line-height: 1.2;
-    }
-
-    .verdict-sub {
-      margin-top: 6px;
-      font-size: 14px;
-    }
-  }
-
   /* The home strip is the project page's `Pill` strip: one row on a desktop, two columns on a phone. */
 
   .pulse.pulse-home {
@@ -1522,56 +1458,6 @@
 
     .pulse-home .pill:last-child:nth-child(odd) {
       grid-column: 1 / -1;
-    }
-  }
-
-  /* The overview strip (UX revision, overview): one wrapping line of square, number and word. No borders, no tiles, the same markup
-   * on a phone and a desktop. Each item is a link; its hit area is 44 px tall by padding, not by a box. */
-
-  .pulse-line {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0 6px;
-    margin: 0 0 20px;
-  }
-
-  .pulse-line .pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    min-height: 44px;
-    padding: 0 6px 0 0;
-    white-space: nowrap;
-    color: var(--color-muted);
-  }
-
-  .pulse-line a.pill:hover {
-    text-decoration: none;
-  }
-
-  .pulse-line a.pill:hover .pill-l {
-    color: var(--color-gold-hi);
-  }
-
-  .pulse-line .pill-dot,
-  .pulse-line .pill-kind {
-    position: static;
-    flex: none;
-    margin: 0;
-  }
-
-  .pulse-line .pill-n {
-    font-size: 16px;
-  }
-
-  .pulse-line .pill-l {
-    font-size: 14px;
-  }
-
-  @media (min-width: 1024px) {
-    .pulse-line {
-      gap: 0 16px;
-      margin-bottom: 28px;
     }
   }
 
@@ -2528,17 +2414,6 @@
   .c-gold { --c: var(--color-gold-hi);
   }
 
-  /* A state word: sans, 13 px, weight 600, sentence case, in its tone. No square; the square lives in the status strip. */
-
-  .rw-state,
-  .status {
-    font: 600 13px/1.45 var(--font-sans);
-    letter-spacing: 0;
-    text-transform: none;
-    white-space: nowrap;
-    color: var(--tone);
-  }
-
   /* Chips in a row of their own, and dots between the parts of a meta line. */
 
   .rw-chips {
@@ -2738,67 +2613,6 @@
 
   .ag-day-today {
     color: var(--color-muted);
-  }
-
-  /* The Next line under the home verdict. */
-
-  .nextup {
-    display: flex;
-    align-items: center;
-    min-width: 0;
-    padding: 12px 0;
-    font-size: 15px;
-    line-height: 1.45;
-    color: var(--color-parchment);
-  }
-
-  .nextup:hover {
-    text-decoration: none;
-  }
-
-  .nextup:hover .nextup-t {
-    color: var(--color-gold-hi);
-    text-decoration: underline;
-    text-decoration-thickness: 1px;
-    text-underline-offset: 3px;
-  }
-
-  .nextup-l {
-    flex: none;
-    margin-right: 8px;
-    font: 600 13px/1 var(--font-sans);
-    color: var(--color-muted);
-  }
-
-  .nextup-icon {
-    flex: none;
-    margin-right: 6px;
-  }
-
-  /* One line: a long title ends in an ellipsis and the day stays in view. The ritual page has the full title. */
-
-  .nextup-t {
-    flex: 0 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .nextup-w {
-    flex: none;
-    white-space: nowrap;
-    color: var(--color-muted);
-  }
-
-  .nextup-w.is-today {
-    color: var(--color-gold-hi);
-  }
-
-  .nextup-w::before {
-    content: "·";
-    margin: 0 6px;
-    color: var(--color-faint);
   }
 
   /* Done lately is one line per row: a long title ends in an ellipsis. The title link still covers the row. */
@@ -3122,9 +2936,11 @@
 
   /* The badge on a tab or on a row of Places. */
 
-  .tab-bdg {
-    display: grid;
-    place-items: center;
+  .state-mark.state-mark-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
     min-width: 16px;
     height: 16px;
     padding: 0 4px;
@@ -3132,6 +2948,10 @@
     font: 700 10.5px/1 var(--font-sans);
     font-variant-numeric: tabular-nums;
     color: var(--on-solid, var(--color-night));
+  }
+
+  .state-mark.state-mark-badge > .state-mark-ico {
+    stroke-width: 2;
   }
 
   .tab-ico {
@@ -3344,7 +3164,7 @@
     font-weight: 600;
   }
 
-  .places-ws .tab-bdg {
+  .places-ws .state-mark-badge {
     flex: none;
     min-width: 20px;
     height: 20px;
@@ -3471,7 +3291,7 @@
     font-weight: 400;
   }
 
-  .places-leaf .tab-bdg {
+  .places-leaf .state-mark-badge {
     flex: none;
     min-width: 20px;
     height: 20px;
@@ -3723,7 +3543,7 @@
       line-height: 0;
     }
 
-    .tab-ico-wrap .tab-bdg {
+    .tab-ico-wrap .state-mark-badge {
       position: absolute;
       top: -7px;
       left: 14px;
@@ -4097,10 +3917,6 @@
     color: var(--color-muted);
   }
 
-  .ms-spec-meta .rw-state {
-    font-size: 12.5px;
-  }
-
   .ms-archived {
     padding: 14px 16px 0;
     font-size: 13px;
@@ -4450,10 +4266,6 @@
       padding: 32px 0 24px;
     }
 
-    .verdict {
-      padding: 28px 0 14px;
-    }
-
     .card {
       padding: 14px 18px 16px;
     }
@@ -4473,10 +4285,6 @@
 
       .page-head {
         padding: 16px 0 12px;
-      }
-
-      .verdict {
-        padding: 12px 0 10px;
       }
     }
   }
@@ -5294,38 +5102,6 @@
     }
   }
 
-  /* A small mark: a square in the state colour, then the words. Never a kind colour. Also the "this host" mark of the status page. */
-
-  .bk-mark {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 1px 8px;
-    border: 1px solid var(--color-sand);
-    background: var(--color-raised);
-    font-size: 14px;
-    white-space: nowrap;
-    color: var(--color-parchment);
-  }
-
-  .bk-mark::before {
-    content: "";
-    width: 7px;
-    height: 7px;
-    background: var(--tone);
-  }
-
-  .bk-mark-off {
-    border-style: dashed;
-    background: none;
-    color: var(--color-muted);
-  }
-
-  .bk-mark-off::before {
-    background: none;
-    box-shadow: inset 0 0 0 1px var(--tone);
-  }
-
   .bk-sha-btn {
     position: relative;
     padding: 0;
@@ -5964,18 +5740,6 @@
     box-shadow: inset 0 -2px 0 var(--color-gold);
   }
 
-  .hs-dot {
-    flex: none;
-    width: 8px;
-    height: 8px;
-    background: var(--tone);
-  }
-
-  .hs-dot.is-hollow {
-    background: none;
-    box-shadow: inset 0 0 0 1px var(--tone);
-  }
-
   .hs-name {
     min-width: 0;
     max-width: 10ch;
@@ -5994,17 +5758,12 @@
     color: var(--color-muted);
   }
 
-  /* Things to check on this machine: a small amber "!" in a square frame. The title and the screen reader text say "something to check". */
+  /* Things to check on this machine: the late mark, drawn by the StateMark inside. The title and the screen reader text say "something to check". */
 
   .hs-check {
+    display: inline-flex;
     flex: none;
-    padding: 0 4px;
-    border: 1px solid var(--color-late);
-    font-size: 10.5px;
-    font-variant-numeric: tabular-nums;
-    font-weight: 600;
-    line-height: 1.4;
-    color: var(--color-late);
+    align-items: center;
   }
 
   .hs-runs {
@@ -6199,10 +5958,6 @@
     line-height: 1.45;
   }
 
-  .fl-reasons {
-    color: var(--color-muted);
-  }
-
   .fl-more {
     color: var(--color-faint);
   }
@@ -6393,109 +6148,8 @@
     padding: 12px 16px;
   }
 
-  /* The counts: one row of compact inline items, about 44 px tall. No tiles. */
-
-  .fl-counts {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0 20px;
-    border-block: 1px solid var(--color-sand);
-  }
-
-  .fl-count {
-    display: grid;
-    grid-template-columns: auto auto;
-    grid-template-areas:
-      "n main"
-      "n sub";
-    align-content: center;
-    align-items: baseline;
-    column-gap: 8px;
-    min-height: 44px;
-    color: var(--color-parchment);
-  }
-
-  .fl-count:hover {
-    text-decoration: none;
-  }
-
-  .fl-count:hover .fl-count-label {
-    color: var(--color-parchment);
-  }
-
-  .fl-count-n {
-    grid-area: n;
-    align-self: center;
-    font-size: 20px;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .fl-count-main {
-    grid-area: main;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0 8px;
-  }
-
-  .fl-count-label {
-    font-size: 13px;
-    color: var(--color-muted);
-  }
-
-  .fl-count-alarm {
-    font-size: 12px;
-  }
-
-  .fl-count-sub {
-    grid-area: sub;
-    font-size: 12px;
-    color: var(--color-faint);
-  }
-
-  .fl-djinns {
-    display: grid;
-    gap: 2px;
-  }
-
-  .fl-djinns-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 12px;
-    margin: 0;
-    font-size: 13px;
-  }
-
-  .fl-djinn-list {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .fl-djinn {
-    display: grid;
-    grid-template-columns: minmax(10rem, 2fr) minmax(7rem, 1fr) minmax(9rem, 1.2fr) minmax(9rem, 1.2fr);
-    gap: 4px 12px;
-    align-items: baseline;
-    padding: 5px 0;
-    border-top: 1px solid var(--color-sand);
-    font-size: 14px;
-  }
-
-  .fl-djinn-name {
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-
   .fl-runs-on {
     color: var(--color-gold);
-  }
-
-  @media (max-width: 639px) {
-    .fl-djinn {
-      grid-template-columns: minmax(0, 1fr) auto;
-    }
   }
 
   .fl-group + .fl-group {
@@ -6512,11 +6166,6 @@
     margin-top: 6px;
     font-size: 13px;
   }
-
-
-
-
-
 
   /* The mark of this machine: small gold text in a square frame. */
 
@@ -6600,15 +6249,6 @@
   .mb-group {
     min-width: 0;
   }
-
-
-
-
-
-
-
-
-
 
   .mb-more {
     margin: 6px 0 0;
@@ -6730,21 +6370,6 @@
     font-family: var(--font-sans);
     letter-spacing: 0;
     text-transform: none;
-  }
-
-  /* The line under the date of the Overview (0.141.0): the health split and the machines, each a link. */
-
-  .ov-line {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px 16px;
-    margin-top: 10px;
-    font-size: 15px;
-    color: var(--color-muted);
-  }
-
-  .verdict-next {
-    padding-top: 0;
   }
 
   /* The loading text next to the busy gem (0.140.0): one line, cut with an ellipsis. */
@@ -7522,7 +7147,6 @@
     flex: none;
   }
 
-
   /* The Runs page: below 1800 px the table next to the filter is too narrow, so the filter sits above it as wrapping rows. */
 
   @media (min-width: 901px) and (max-width: 1799px) {
@@ -8152,6 +7776,244 @@
 
     .lt-day > th {
       display: block;
+    }
+  }
+
+  /* --- atoms of 0.145.0 -------------------------------------------------------------- */
+
+  /* Headline: the one sentence under a title. Its links are body text with an underline (the rule above), never gold. */
+
+  .headline {
+    margin: 10px 0 0;
+    color: var(--color-parchment);
+    overflow-wrap: anywhere;
+  }
+
+  .headline + .def-line {
+    margin-top: 8px;
+  }
+
+  /* The calm line under the headline: what goes on and needs nobody. Muted text (5:1 or better), links in the body colour with an underline. */
+
+  .ov-calm,
+  .calm-line {
+    max-width: 70ch;
+    margin: 6px 0 0;
+    font-size: 15px;
+    line-height: 1.5;
+    color: var(--color-muted);
+  }
+
+  .ov-calm a,
+  .calm-line a {
+    color: var(--color-parchment);
+    text-decoration: underline;
+    text-decoration-color: var(--color-sand-hi);
+    text-underline-offset: 3px;
+  }
+
+  .ov-calm a:hover,
+  .calm-line a:hover {
+    color: var(--color-gold-hi);
+  }
+
+  /* MoreLink: "and 3 more vigils" at the end of a capped list. */
+
+  .more-link {
+    margin: 8px 0 0;
+    font-size: 14px;
+    color: var(--color-muted);
+  }
+
+  .more-link a {
+    color: var(--color-parchment);
+    text-decoration: underline;
+    text-decoration-color: var(--color-sand-hi);
+    text-underline-offset: 3px;
+  }
+
+  .more-link a:hover {
+    color: var(--color-gold-hi);
+  }
+
+  /* StateChip: a filter chip with a state mark inside. */
+
+  .state-chip {
+    gap: 6px;
+  }
+
+  .state-chip .state-mark {
+    font-size: inherit;
+    font-weight: inherit;
+  }
+
+  .state-chip.fchip-on .state-mark {
+    font-weight: 600;
+  }
+
+  /* EmptyState: the noun icon and one sentence in muted text, then a command or a button. */
+
+  .empty-state {
+    display: grid;
+    gap: 8px;
+    justify-items: start;
+    max-width: 70ch;
+    padding: 12px 0;
+    color: var(--color-muted);
+  }
+
+  .empty-state-text,
+  .empty-state-command {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin: 0;
+    font-size: 15px;
+    line-height: 1.5;
+  }
+
+  .empty-state-ico {
+    flex: none;
+    align-self: center;
+    color: var(--color-muted);
+  }
+
+  .empty-state-command code {
+    padding: 2px 8px;
+    border: 1px solid var(--color-sand);
+    background: var(--color-surface);
+    font-size: 13px;
+    color: var(--color-parchment);
+  }
+
+  .panel > .empty-state {
+    padding: 16px 18px;
+  }
+
+  /* The foot of an Attention row: a form folded under the row, closed until asked for. */
+
+  .att-foot {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+
+  .att-foot-sum {
+    display: inline-block;
+    font-size: 13px;
+    cursor: pointer;
+    list-style: none;
+    color: var(--color-parchment);
+    text-decoration: underline;
+    text-decoration-color: var(--color-sand-hi);
+    text-underline-offset: 3px;
+  }
+
+  .att-foot-sum.act-btn {
+    color: var(--color-gold);
+    text-decoration: none;
+  }
+
+  .att-foot-sum::-webkit-details-marker {
+    display: none;
+  }
+
+  .att-foot[open] > .att-foot-sum {
+    margin-bottom: 8px;
+  }
+
+  .att-foot-body {
+    padding: 10px 12px;
+    border: 1px solid var(--color-sand);
+    background: var(--color-raised);
+  }
+
+  /* The facts line of a workspace page: the health word, the machines, the copies. */
+
+  .ws-facts {
+    display: block;
+    max-width: 100ch;
+    margin-top: 8px;
+  }
+
+  /* Latest reports of a workspace: a capped table (lt-capped sets the width); the ritual name keeps room. */
+
+  .lt-reports .lt-namebox {
+    min-width: 14rem;
+  }
+
+  /* The title row of a page with something after the title (the health mark of a workspace), and the own icon of a workspace at title size. */
+
+  .page-title-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 16px;
+  }
+
+  .page-title .ws-page-icon {
+    width: 24px;
+    height: 24px;
+  }
+
+  .page-title .ws-page-icon.ws-icon-emoji {
+    font-size: 20px;
+  }
+
+  /* "Check now" as the next step of an Attention row: gold like the other action buttons. */
+
+  .att-row .st-btn-small:not(:disabled) {
+    border-color: var(--color-gold);
+    color: var(--color-gold);
+    font-weight: 600;
+  }
+
+  .att-row .st-btn-small:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--color-gold) 14%, transparent);
+    color: var(--color-gold-hi);
+  }
+
+  /* A count inside the sentence of an Attention row is a link in a sentence: body text with an underline, not gold. */
+
+  .att-text a.term-link {
+    color: var(--color-parchment);
+    text-decoration: underline;
+    text-decoration-color: var(--color-sand-hi);
+    text-underline-offset: 3px;
+  }
+
+  .att-text a.term-link:hover {
+    color: var(--color-gold-hi);
+  }
+
+  /*
+   * A row whose only next step is its foot ("Decide", "Answer"): the button sits at the right end of the row,
+   * like the ActionButton of the other rows, and the form opens under the row. The details element drops its
+   * own box, so its summary and its body are cells of the row grid. A phone stacks them (the grid has one column).
+   */
+
+  .att-foot:has(> .att-foot-sum.act-btn) {
+    display: contents;
+  }
+
+  .att-foot > .att-foot-sum.act-btn {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: center;
+    justify-self: end;
+    margin-bottom: 0;
+  }
+
+  .att-foot:has(> .att-foot-sum.act-btn)::details-content,
+  .att-foot:has(> .att-foot-sum.act-btn) > .att-foot-body {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  @media (max-width: 720px) {
+    .att-foot > .att-foot-sum.act-btn {
+      grid-column: 1;
+      grid-row: auto;
+      justify-self: start;
     }
   }
 }

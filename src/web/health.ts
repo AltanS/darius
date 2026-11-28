@@ -91,7 +91,7 @@ function needsReasons(facts: HealthFacts, now: number): string[] {
     ...counted(facts.ritualsFailedOnce, "run failed", "runs failed"),
     ...counted(facts.runsHeld, "run waits for your answer", "runs wait for your answer"),
     ...counted(facts.candlesLow, "candle lit", "candles lit"),
-    ...counted(facts.findingsNeedYou, "open finding", "open findings"),
+    ...counted(facts.findingsNeedYou, "finding needs you", "findings need you"),
     ...counted(facts.ritualsLate, "ritual late", "rituals late"),
     ...counted(facts.vigilsDue, "vigil due", "vigils due"),
     ...counted(facts.treeConflicts, "tree conflict", "tree conflicts"),

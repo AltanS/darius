@@ -94,22 +94,22 @@ test("demo: three other machines, two online and one unreachable; workspaces of 
   );
 });
 
-test("the machine bar: the label Machines, then state dot, name, this mark and n running; only the versions-differ mark", async () => {
+test("the machine bar: the label Machines, then the state mark of each machine, name, this mark and n running; only the versions-differ mark", async () => {
   for (const path of ["/all", "/w/demo-shop/rituals", "/machines", "/workspaces"]) {
     const strip = stripOf((await page(path)).body);
     assert.ok(strip !== "", `${path}: the bar`);
     assert.match(strip, /<span class="hs-label">Machines<\/span>/u, `${path}: the label`);
     for (const host of ["demo", "host-b", "host-c"]) assert.ok(strip.includes(`href="/machines/${host}"`), `${path}: ${host} links to its page`);
-    assert.match(strip, /class="hs-this" aria-hidden="true">this<\/span><span class="sr-only">, online, this machine<\/span>/u);
-    assert.match(strip, /, online<\/span>/u);
-    assert.match(strip, /, unreachable<\/span>/u);
+    assert.match(strip, /class="hs-this" aria-hidden="true">this<\/span><span class="sr-only">, this machine<\/span>/u);
+    assert.match(strip, /<span class="state-mark tone-ok state-mark-dot hs-mark"><svg[^>]*>.*?<\/svg><span class="sr-only">online<\/span><\/span><span class="hs-name">demo<\/span>/u, "a machine state is a state mark with its own shape and its word");
+    assert.match(strip, /<span class="sr-only">unreachable<\/span><\/span><span class="hs-name">host-c<\/span>/u);
     assert.match(strip, /title="host-c: Unreachable: its darius serve did not answer \(connection refused\)\."/u);
-    assert.match(strip, /class="hs-runs"><span aria-hidden="true">\d+<\/span><span class="hs-runs-word" aria-hidden="true"> running<\/span><span class="sr-only">, \d+ open runs?<\/span>/u, "this machine has open runs");
+    assert.match(strip, /class="hs-runs"><span aria-hidden="true">\d+<\/span><span class="hs-runs-word" aria-hidden="true"> running<\/span><span class="sr-only">, \d+ running<\/span>/u, "this machine has open runs, said with one word");
     assert.match(strip, /versions differ/u, "host-b runs another darius");
     const chips = strip.slice(0, strip.indexOf("</ul>"));
     assert.doesNotMatch(chips, /demo-next|hs-ver/u, "no version on a chip");
     assert.doesNotMatch(strip, /aria-current|is-lit|is-self/u, `${path}: no chip is lit`);
-    assert.match(strip, /class="hs-check" title="something to check"><span aria-hidden="true">!<\/span><span class="sr-only">, something to check<\/span>/u, `${path}: a machine with something to check shows the mark, no number`);
+    assert.match(strip, /class="hs-check" title="something to check"><span class="state-mark tone-late state-mark-dot"><svg[^>]*>.*?<\/svg><span class="sr-only">something to check<\/span>/u, `${path}: a machine with something to check shows a state mark, no number and no "!"`);
   }
 });
 
@@ -143,7 +143,7 @@ test("Places: three primary rows in order, one lit row, one open branch, one-lin
   assert.doesNotMatch(all, /all clear|places-group|This host/u);
   const names = [...all.matchAll(/class="places-row places-ws[^"]*"[^>]*>.*?<span class="places-name">([^<]+)</gu)].map((match) => match[1]);
   assert.deepEqual(names.slice(0, 3), ["broken-store", "demo-shop", "mail-relay"], "worst health first");
-  assert.match(all, /state-mark tone-bad state-mark-dot places-dot" aria-hidden="true"><svg class="state-mark-ico" width="12" height="12"[^>]*>.*?<\/svg><span class="sr-only">Unreadable<\/span><\/span>.*?broken-store<\/span><span class="sr-only">, Unreadable<\/span><span class="places-word tone-bad">unreadable<\/span>/u, "unreadable keeps its word");
+  assert.match(all, /state-mark tone-bad state-mark-dot places-dot" aria-hidden="true"><svg class="state-mark-ico" width="12" height="12"[^>]*>.*?<\/svg><span class="sr-only">Unreadable<\/span><\/span>.*?broken-store<\/span><span class="sr-only">, Unreadable<\/span><span class="state-mark tone-bad places-word"><svg class="state-mark-ico"[^>]*>.*?<\/svg><span class="state-mark-word">Unreadable<\/span><\/span>/u, "unreadable keeps its word");
   assert.match(all, /title="demo-shop: Failing"/u, "the dot has the same health as the Workspaces table");
   assert.match(all, /class="places-foot"><ul class="places-foot-rows">.*Profiles.*Settings/u, "Profiles and Settings sit in the foot");
 
@@ -178,50 +178,75 @@ test("old addresses answer 301 to the new ones", async () => {
   }
 });
 
-test("/workspaces: the headline with linked counts, the legend, Runs on with the copies, zeros muted, no matrix", async () => {
+test("/workspaces: the headline counts the problems first, a Needs a look block by health, the words defined, a muted table of the rest, no matrix", async () => {
   const { status, body } = await page("/workspaces");
   assert.equal(status, 200);
   const html = markup(body);
-  assert.match(html, /<h1 class="page-title">Workspaces<\/h1>/u);
-  assert.match(html, /8 workspaces on \d machines: <span><a [^>]*href="\/workspaces\?health=ok#workspaces"[^>]*>2 OK<\/a><\/span>/u);
-  assert.match(html, /A machine runs a workspace when its project folder is linked there\. A copy only shows the workspace and starts nothing\./u);
-  const names = [...html.matchAll(/class="fl-name">([^<]+)</gu)].map((match) => match[1]);
+  assert.match(html, /<h1 class="page-title has-title-icon"><svg[^>]*>.*?<\/svg>Workspaces<\/h1>/su);
+  assert.equal(textOf(/<p class="fl-headline headline">(.*?)<\/p>/su.exec(html)?.[1] ?? "").replace(/\s+/gu, " "), "1 unreadable workspace, 2 failing workspaces and 3 workspaces that need you. 8 workspaces on 4 machines, 2 OK and 2 quiet.");
+  assert.match(html, /<a [^>]*href="\/workspaces\?health=failing#workspaces"[^>]*><span class="term-text">2 failing workspaces<\/span><\/a>/u, "each count is a link that filters the list, in the body colour");
+  assert.match(html, /<a [^>]*href="\/workspaces\?health=ok#workspaces"[^>]*>2 OK<\/a>/u);
+  assert.match(textOf(html), /A copy is a workspace this machine can show but does not run\./u, "the words are defined, not a legend");
+  assert.equal(html.includes("fl-legend"), false);
+  const askedAt = html.indexOf('id="needs-a-look"');
+  const asked = html.slice(askedAt, html.indexOf('<div class="nl-group">', askedAt + 10));
+  assert.deepEqual([...asked.matchAll(/class="att-lead"><span class="state-mark[^"]*"><svg[^>]*>.*?<\/svg><span class="state-mark-word">([^<]+)<\/span>/gsu)].map((match) => match[1]), ["Unreadable", "Failing", "Needs you"], "one card for each health, the worst first");
+  const names = [...html.matchAll(/class="att-above" href="\/w\/([^/"]+)"/gu)].map((match) => match[1]);
   assert.deepEqual(names.slice(0, 3), ["broken-store", "demo-shop", "mail-relay"], "unreadable, then failing");
-  assert.deepEqual(names.slice(-2), ["archive-2025", "old-site"], "quiet last");
-  assert.match(html, /<span>Runs on<\/span>/u);
-  assert.match(html, /<span class="fl-runs-names">demo<\/span><span class="fl-copies" title="Copies on host-b and host-c"> \+2 copies<\/span>/u);
-  assert.match(html, /fl-n is-zero/u, "a zero is muted");
+  assert.match(html, /<span class="term-text">2 runs to answer<\/span>.*?<span class="term-text">1 failed ritual<\/span>.*?<span class="term-text">2 flagged vigils<\/span>.*?<span class="term-text">3 lit candles<\/span>/su, "the Why is the parts of the need-you count of the badge");
+  assert.match(html, /<span class="entity entity-machine"><svg[^>]*>.*?<\/svg><a class="lt-above" href="\/machines\/demo"[^>]*>demo<\/a><\/span>/su, "a machine that runs a workspace is an entity link");
+  assert.match(html, /<span class="fl-copies" title="Copies on host-b and host-c"> \+2 copies<\/span>/u);
+  const table = html.slice(html.indexOf('<table class="lt lt-ws'));
+  assert.deepEqual([...table.matchAll(/class="lt-title lt-link"[^>]*>([^<]+)</gu)].map((match) => match[1]).slice(-2), ["archive-2025", "old-site"], "quiet last");
+  assert.match(table, /<th [^>]*>Runs on<\/th>/u);
+  assert.match(table, /lt-dash/u, "a zero is a muted dash");
   assert.doesNotMatch(html, /checkout|Placement|fl-matrix|Where</u);
   assert.match(html, /Not copied to this machine yet/u);
   assert.match(html, /big-media/u);
   const failing = markup((await page("/workspaces?health=failing")).body);
   assert.deepEqual(
-    [...failing.matchAll(/class="fl-name">([^<]+)</gu)].map((match) => match[1]),
+    [...failing.matchAll(/class="att-above" href="\/w\/([^/"]+)"/gu)].map((match) => match[1]),
     ["demo-shop", "mail-relay"],
   );
+  assert.equal(failing.includes("<table"), false, "no calm table when only the failing ones show");
   assert.match(failing, /Only Failing\. Show all/u);
 });
 
-test("/all: the Overview line under the date links the health split and the machines", async () => {
+test("/all: the headline counts the need-you parts, the calm line holds the counts, the next item and one link to Machines", async () => {
   const html = markup((await page("/all")).body);
-  assert.match(textOf(html), /10 workspaces: 2 OK, 3 need you, 2 failing, 1 unreadable, 2 quiet\./u);
-  assert.ok(html.includes('href="/workspaces?health=failing"'));
+  assert.match(textOf(/<p class="fl-headline headline">(.*?)<\/p>/su.exec(html)?.[1] ?? ""), /^2 runs to answer, 1 failed ritual, 2 flagged vigils, 4 lit candles and 1 unreadable workspace need you\.$/u);
+  assert.match(html, /<span class="block-head-label">Needs you<\/span><span class="block-head-count"> 10<\/span>/u, "the block counts the same ten");
+  assert.match(textOf(/<p class="ov-calm text-muted">(.*?)<\/p>/su.exec(html)?.[1] ?? ""), /^2 running, 2 late, 4 due today, 3 vigils due, 8 open findings\. Next: Changelog digest, today\. 4 machines: 3 online, 1 unreachable\.$/u);
   assert.match(html, /<a [^>]*href="\/machines"[^>]*>4 machines: 3 online, 1 unreachable\.<\/a>/u);
+  assert.equal(html.includes("ov-line"), false, "the health split line is gone: /workspaces has it");
 });
 
-test("the workspace page: trail, the name as the title with its health, the status sentence, counts and the rituals darius starts, Needs you with its count", async () => {
-  const html = markup((await page("/w/demo-shop")).body);
+test("the workspace page: trail, the name as the title, one headline that counts what needs you and adds up to the badge, the facts, the rituals darius starts as a table, Needs you with its count", async () => {
+  const shop = await page("/w/demo-shop");
+  const html = markup(shop.body);
   assert.match(html, /<nav aria-label="Breadcrumb" class="crumbs"><ol class="crumbs-list"><li class="crumb crumb-back"><a href="\/workspaces"[^>]*>Workspaces<\/a><\/li><li class="crumb crumb-here"><span aria-current="page">demo-shop<\/span>/u);
-  assert.match(html, /<h1 class="page-title ws-title">.*?<span class="ws-title-name">demo-shop<\/span><span class="state-mark tone-bad"><svg class="state-mark-ico"[^>]*>.*?<\/svg><span class="state-mark-word">Failing<\/span>/u, "the health word with its state mark");
-  assert.match(textOf(html), /Failing: 2 high candles lit, 2 vigils flagged, 1 run failed and 4 more\. Runs on demo\. Copies on host-b and host-c\./u);
-  assert.ok(html.indexOf("ws-sentence") < html.indexOf("fl-counts"), "the counts follow the sentence");
-  for (const label of ["Rituals", "Vigils", "Candles", "Findings"]) assert.ok(html.includes(`fl-count-label">${label}<`), label);
-  assert.match(html, /<span class="fl-runs-on">only on host-b<\/span>/u, "a pinned ritual names its only machine");
-  assert.match(html, /<span>runs here<\/span><\/span>/u, "a ritual of this machine says runs here, and nothing about a checkout");
-  assert.match(html, /<span class="label">Rituals darius starts<\/span>/u, "the row is a ritual; djinn is no heading");
-  assert.doesNotMatch(textOf(html), /lives here|lives on|\(pinned\)|\d+ djinns?\b/u, "no djinn count, no pinned mark");
+  assert.match(html, /<div class="page-title-row"><h1 class="page-title has-title-icon"><span class="ws-icon ws-page-icon ws-icon-emoji" aria-hidden="true">[^<]+<\/span>demo-shop<\/h1><span class="state-mark tone-bad"><svg class="state-mark-ico"[^>]*>.*?<\/svg><span class="state-mark-word">Failing<\/span><\/span><\/div>/u, "the name is the title, with the own icon of the workspace before it and its health mark after it, outside the heading");
+  const text = textOf(html);
+  assert.match(text, /2 runs to answer, 1 failed ritual, 2 flagged vigils and 3 lit candles need you\./u, "the headline counts the parts of the need-you count, problems first");
+  const headline = /<p class="fl-headline headline">(.*?)<\/p>/su.exec(html)?.[1] ?? "";
+  assert.equal([...headline.matchAll(/href="\/w\/demo-shop#needs"/gu)].length, 4, "each counted part links to the Needs you block");
+  assert.doesNotMatch(headline, /<svg/u, "a sentence is running prose: no icons in it");
+  const badge = /<span class="places-name">demo-shop<\/span><span class="sr-only">[^<]*<\/span><span class="state-mark tone-wait state-mark-badge" title="(\d+) need you">/u.exec(placesOf(shop.body))?.[1];
+  assert.equal(badge, "8", "the badge in Places says the sum of the parts");
+  assert.match(html, /<h3 class="block-head"><svg [^>]*>.*?<\/svg><span class="block-head-label">Needs you<\/span><span class="block-head-count"> 8<\/span><\/h3>/su, "the Needs you block counts the same 8");
+  assert.match(html, /<p class="page-meta ws-facts"><span>Runs on /u, "the facts line leads with the machines, the health is the mark after the title");
+  assert.match(text, /Runs on demo\. Copies on host-b and host-c\./u, "the machines that run it and the copies");
+  assert.match(html, /<a class="term term-machine term-link" href="\/machines\/host-b"[^>]*>.*?host-b<\/span><\/a>/su, "a machine name is a machine term with a link");
+  assert.equal(html.includes("fl-counts") || html.includes("fl-count-label") || html.includes("ws-sentence") || html.includes('class="pulse-line"'), false, "no count tiles, no status sentence, no status strip");
+  assert.ok(html.indexOf('class="page-meta ws-facts"') < html.indexOf('id="needs"'), "the head comes before Needs you");
+  assert.match(html, /<p class="def-line">.*?<strong class="def-word">vigil<\/strong>.*?<strong class="def-word">candle<\/strong>.*?<strong class="def-word">finding<\/strong>/su, "the words used below are defined under the headline");
+  assert.match(html, /<span class="block-head-label">Rituals darius starts<\/span>/u, "the row is a ritual; djinn is no heading");
+  assert.match(html, /<th scope="col" class="lt-h lt-name">Ritual<\/th><th scope="col" class="lt-h lt-state">State<\/th><th scope="col" class="lt-h lt-text">Runs on<\/th><th scope="col" class="lt-h lt-time">Last run<\/th>/u, "the rituals are a table");
+  assert.match(html, /only on <span class="entity entity-machine"><svg [^>]*>.*?<\/svg><a class="lt-above" href="\/machines\/host-b"[^>]*>host-b<\/a><\/span>/su, "a pinned ritual names its only machine, as an entity link");
+  assert.match(html, /<span class="entity entity-machine">.*?<a class="lt-above" href="\/machines\/demo"[^>]*>demo<\/a><\/span><span class="text-muted"> \(this machine\)<\/span>/su, "a ritual of this machine says so, and nothing about a checkout");
+  assert.match(html, /<span class="state-mark tone-run lt-word"><svg [^>]*>.*?<\/svg><span class="state-mark-word">Running<\/span>/su, "a ritual state is a state mark");
+  assert.doesNotMatch(text, /lives here|lives on|\(pinned\)|\d+ djinns?\b|darius starts\d/u, "no djinn count, no pinned mark");
   assert.doesNotMatch(html, /verdict-h|\(checkout\)|Lives on/u);
-  assert.match(html, /Needs you, \d+/u);
   const copy = textOf(markup((await page("/w/infra-notes")).body));
   assert.match(copy, /Runs on host-b\. This machine shows a copy, synced /u);
   const list = markup((await page("/w/demo-shop/vigils")).body);
@@ -265,7 +290,7 @@ test("/machines: machines then rituals in the headline, words defined in view, t
   assert.match(hostD, /<p class="nl-none">Nothing needs a look here\.<\/p>/u, "a machine with nothing to look at says so in one line");
   // The workspaces: the Why starts with the same count as the badge in Places.
   const places = placesOf(body);
-  const shopBadge = /<span class="places-name">demo-shop<\/span><span class="sr-only">[^<]*<\/span><span class="tab-bdg tone-wait" title="(\d+) need you">/u.exec(places)?.[1];
+  const shopBadge = /<span class="places-name">demo-shop<\/span><span class="sr-only">[^<]*<\/span><span class="state-mark tone-wait state-mark-badge" title="(\d+) need you">/u.exec(places)?.[1];
   assert.ok(shopBadge !== undefined, "demo-shop has a badge in Places");
   assert.match(demo, new RegExp(`data-label="Why"><span class="count-strip"><span class="sr-only">${shopBadge ?? "x"} items need you: </span><a class="term term-run term-link lt-above lt-why-link" href="/w/demo-shop/runs"[^>]*><svg class="term-ico term-ico-state"[^>]*>.*?</svg><span class="term-text">2 runs to answer</span></a>`, "su"), "the Why cell and the badge show one number, the parts a strip of nouns with their icons");
   assert.match(textOf(demo), /demo-shop8 items need you: 2 runs to answer, 1 failed ritual, 2 flagged vigils, 3 lit candles3running/u, "exactly the parts of the count, no health reason");

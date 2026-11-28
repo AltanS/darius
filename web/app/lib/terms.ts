@@ -24,8 +24,14 @@ export const TERMS = {
   vigil: { word: "vigil", plural: "vigils", definition: "a one-time check that waits for a date or an event", icon: "vigil" },
   candle: { word: "candle", plural: "candles", definition: "a problem that needs your decision", icon: "candle" },
   finding: { word: "finding", plural: "findings", definition: "an item a run reported, kept until it is fixed or closed", icon: "finding" },
+  milestone: { word: "milestone", plural: "milestones", definition: "a plan in the project tracker, with its specs and its progress", icon: "milestone" },
   copy: { word: "copy", plural: "copies", definition: "a workspace this machine can show but does not run", icon: "workspace" },
   sandboxCheck: { word: "sandbox check", plural: "sandbox checks", definition: "a test that the run sandbox on this machine works", icon: "ok" },
+  question: { word: "question", plural: "questions", definition: "something a run asks you before it can go on; your answer decides what happens next", icon: "waits" },
+  spec: { word: "spec", plural: "specs", definition: "one piece of planned work in a milestone, with its tasks and its checks", icon: "activity" },
+  profile: { word: "profile", plural: "profiles", definition: "a named preset for starting an agent", icon: "profile" },
+  harness: { word: "harness", plural: "harnesses", definition: "the program that runs the agent, such as Claude Code", icon: "gear" },
+  followUp: { word: "follow-up", plural: "follow-ups", definition: "a run that goes on from another run with the answers you approved", icon: "next" },
   late: { word: "late", plural: "late", definition: "its due time has passed and it has not run", icon: "late" },
 } as const satisfies Record<string, Term>;
 

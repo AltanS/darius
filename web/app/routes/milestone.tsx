@@ -4,8 +4,12 @@ import type { Route } from "./+types/milestone";
 import { Crumbs } from "../components/crumbs.tsx";
 import { DetailStrip, FileFold, SpecFold, worklogWords } from "../components/milestone-detail.tsx";
 import { Markdown } from "../components/markdown.tsx";
-import { StateWord } from "../components/row.tsx";
-import { Empty, Section, TitleText } from "../components/ui.tsx";
+import { EmptyState } from "../components/atoms/empty-state.tsx";
+import { DefLine } from "../components/atoms/def-line.tsx";
+import { StateMark } from "../components/atoms/state-mark.tsx";
+import { Term } from "../components/atoms/term.tsx";
+import { Section, TitleText } from "../components/ui.tsx";
+import { markOf } from "../lib/detail-marks.ts";
 import { milestoneDetailView, omittedText } from "../lib/milestones.ts";
 import { statusOf } from "../lib/status.ts";
 
@@ -43,7 +47,8 @@ export default function Milestone({ loaderData }: Route.ComponentProps): React.R
         </h1>
         {view.summary === null ? null : <p className="msd-summary">{view.summary}</p>}
         <p className="ms-meta msd-meta">
-          <StateWord state={view.status} />
+          <Term kind="milestone" />
+          <StateMark {...markOf(view.status)} />
           <span>{head.started === null ? "not started" : `started ${head.started}`}</span>
           {target === null ? <span>no target</span> : target.past ? <span className="ms-late">{`target ${target.text}, past`}</span> : <span>{`target ${target.text}`}</span>}
           <code className="msd-dir">{`${view.dir}/`}</code>
@@ -52,16 +57,17 @@ export default function Milestone({ loaderData }: Route.ComponentProps): React.R
           <progress className={`ms-bar${head.ticked ? " ms-bar-done" : ""}`} value={head.done} max={Math.max(head.total, 1)} aria-hidden="true" />
           <span className="ms-count">{head.checks}</span>
         </p>
-        <p className="ms-sub">Read-only, from the tracker</p>
+        <p className="ms-sub">A plan from the project tracker. You cannot edit it here.</p>
+        <DefLine terms={["spec"]} />
       </header>
 
       <DetailStrip counts={view.counts} />
 
       <Section title="README" id="readme">
         {view.readme === null ? (
-          <Empty>This milestone has no README.</Empty>
+          <EmptyState noun="milestone" text="This milestone has no README." />
         ) : view.readme.body === null ? (
-          <Empty>{readmeWhy ?? "The README could not be read."}</Empty>
+          <EmptyState noun="milestone" text={readmeWhy ?? "The README could not be read."} />
         ) : (
           <div className="msd-card measure">
             <Markdown blocks={view.readme.body} />
@@ -71,7 +77,7 @@ export default function Milestone({ loaderData }: Route.ComponentProps): React.R
 
       <Section title={`Specs (${view.specs.length})`} id="specs">
         {view.specs.length === 0 ? (
-          <Empty>No specs yet.</Empty>
+          <EmptyState noun="milestone" text="No specs yet." />
         ) : (
           <ul className="msd-list">
             {view.specs.map((spec) => (
@@ -83,7 +89,7 @@ export default function Milestone({ loaderData }: Route.ComponentProps): React.R
 
       <Section title={`Worklogs (${view.worklogs.length})`} id="worklogs">
         {view.worklogs.length === 0 ? (
-          <Empty>No worklog belongs to this milestone.</Empty>
+          <EmptyState noun="milestone" text="No worklog belongs to this milestone." />
         ) : (
           <ul className="msd-list">
             {view.worklogs.map((worklog) => (

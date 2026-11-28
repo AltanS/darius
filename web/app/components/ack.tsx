@@ -15,8 +15,13 @@
 import { useId, useState } from "react";
 import { useRevalidator } from "react-router";
 
+import { href } from "../lib/paths.ts";
 import { postJson } from "../lib/post.ts";
+import type { NextStep } from "../lib/view.ts";
+import { Attention } from "./atoms/attention.tsx";
+import { EntityLink } from "./atoms/entity-link.tsx";
 import { BusyButton } from "./busy-button.tsx";
+import { Command } from "./command.tsx";
 import { Fold } from "./ui.tsx";
 
 /** What the loopback viewer reads where the button would be: the cause and the two ways on. Avoids the word "Acknowledge", which only a live button carries. */
@@ -82,5 +87,64 @@ export function AckButton({ project, run, canWrite, subject }: AckButtonProps): 
         </p>
       )}
     </form>
+  );
+}
+
+interface NextStepActionsProps {
+  /** A step that is still open: the two commands a person has. */
+  step: Extract<NextStep, { kind: "open" }>;
+  /** False for the loopback viewer: the Acknowledge button does not draw. */
+  canWrite: boolean;
+}
+
+/** The foot of the "What happens next" item (0.145.0): run it now, and mark it seen with the button or its command. */
+export function NextStepActions({ step, canWrite }: NextStepActionsProps): React.ReactNode {
+  return (
+    <>
+      <div className="next-cmd">
+        <p>Run it now:</p>
+        <Command command={step.runNow} />
+      </div>
+      <div className="next-cmd">
+        <p>Seen it:</p>
+        <AckButton project={step.project} run={step.run} canWrite={canWrite} subject="this failed run" />
+        <Command command={step.ack} />
+      </div>
+    </>
+  );
+}
+
+interface NextStepBlockProps {
+  step: NextStep;
+  canWrite: boolean;
+  /** The run page is about this run, so it does not name it; a ritual page does. */
+  showRun: boolean;
+}
+
+/** "What happens next" after a failed run (0.145.0): an item that needs a look (the failed or abandoned state, one sentence, the two commands behind it), or, once someone saw it, one calm line. */
+export function NextStepBlock({ step, canWrite, showRun }: NextStepBlockProps): React.ReactNode {
+  if (step.kind === "seen") {
+    return (
+      <div className="card next">
+        <p>{step.text}</p>
+      </div>
+    );
+  }
+  const failed = step.tone === "bad";
+  return (
+    <ul className="nl-list">
+      <Attention
+        state={failed ? "failed" : "quiet"}
+        lead={failed ? "Failed" : "Abandoned"}
+        rows={[
+          {
+            id: "next-step",
+            subject: showRun ? <EntityLink kind="run" name={step.run} to={href({ to: "run", ws: step.project, run: step.run })} /> : undefined,
+            children: step.text,
+            foot: { label: "What you can do", open: true, children: <NextStepActions step={step} canWrite={canWrite} /> },
+          },
+        ]}
+      />
+    </ul>
   );
 }

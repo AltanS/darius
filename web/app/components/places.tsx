@@ -23,7 +23,8 @@ import { Gem, NavIcon, type NavIconName } from "./nav-icons.tsx";
 import { WorkspaceGlyph } from "./workspace-icon.tsx";
 import { healthWord } from "../lib/fleet.ts";
 import { clockTime } from "../lib/format.ts";
-import { healthState } from "../lib/state-marks.ts";
+import { healthState, type StateKey } from "../lib/state-marks.ts";
+import type { Tone } from "../lib/tone.ts";
 import { machinesRowText, stateSplit } from "../lib/machines.ts";
 import { href, type Branch, type LitRow, type Section } from "../lib/paths.ts";
 import { NO_TABS, type TabCounts, type WorkspaceEntry } from "../lib/scope.ts";
@@ -31,18 +32,18 @@ import { NO_TABS, type TabCounts, type WorkspaceEntry } from "../lib/scope.ts";
 interface SectionSpec {
   section: Section;
   label: string;
-  /** The badge counts these: the sentence reads "3 late". */
-  badge: (tabs: TabCounts) => { count: number; tone: "wait" | "late"; text: string };
+  /** The badge counts these: the sentence reads "3 late". The shape is the state's; `tone` is another tone than the state's own. */
+  badge: (tabs: TabCounts) => { count: number; state: StateKey; label: string; tone?: Tone };
 }
 
-const NO_BADGE: SectionSpec["badge"] = () => ({ count: 0, tone: "wait", text: "" });
+const NO_BADGE: SectionSpec["badge"] = () => ({ count: 0, state: "quiet", label: "" });
 
 /** The five sections that are tabs, in order. The badge of Vigils counts those due today or late, the badge of Rituals those late, the badge of Candles those lit. */
 export const TAB_SECTIONS: readonly SectionSpec[] = [
-  { section: "vigils", label: "Vigils", badge: (tabs) => ({ count: tabs.vigils, tone: "wait", text: "due today or late" }) },
-  { section: "rituals", label: "Rituals", badge: (tabs) => ({ count: tabs.rituals, tone: "late", text: "late" }) },
-  { section: "findings", label: "Findings", badge: (tabs) => ({ count: tabs.findings, tone: "wait", text: "need you" }) },
-  { section: "candles", label: "Candles", badge: (tabs) => ({ count: tabs.candles, tone: "wait", text: "lit" }) },
+  { section: "vigils", label: "Vigils", badge: (tabs) => ({ count: tabs.vigils, state: "due-today", label: "due today or late" }) },
+  { section: "rituals", label: "Rituals", badge: (tabs) => ({ count: tabs.rituals, state: "late", label: "late" }) },
+  { section: "findings", label: "Findings", badge: (tabs) => ({ count: tabs.findings, state: "open", label: "open findings", tone: "wait" }) },
+  { section: "candles", label: "Candles", badge: (tabs) => ({ count: tabs.candles, state: "lit", label: "lit" }) },
   { section: "milestones", label: "Milestones", badge: NO_BADGE },
 ];
 
@@ -61,23 +62,6 @@ export function SectionIcon({ section, size }: SectionIconProps): React.ReactNod
   if (section === "runs") return <NavIcon name="run" size={size} className="tab-ico" />;
   if (section === "activity") return <NavIcon name="activity" size={size} className="tab-ico" />;
   return <KindIcon kind={section === "vigils" ? "vigil" : "ritual"} size={size} className="tab-ico" />;
-}
-
-interface BadgeProps {
-  count: number;
-  tone: "wait" | "late";
-  text: string;
-}
-
-/** The count on a tab or a row: a small solid square with the number; screen readers hear what it counts. */
-export function TabBadge({ count, tone, text }: BadgeProps): React.ReactNode {
-  if (count === 0) return null;
-  return (
-    <span className={`tab-bdg tone-${tone}`} title={`${count} ${text}`}>
-      <span aria-hidden="true">{count}</span>
-      <span className="sr-only">{`${count} ${text}`}</span>
-    </span>
-  );
 }
 
 /** Shuts every open menu (the phone drawer). */
@@ -155,7 +139,7 @@ function BranchPlaces({ scope, tabs, lit, withOverview }: { scope: string | null
       ) : null}
       {PLACES.map(({ section, label, badge }) => (
         <li key={section}>
-          <Row to={href({ to: "section", ws: scope, section })} label={label} icon={<SectionIcon section={section} size={18} />} lit={lit === section} aside={<TabBadge {...badge(tabs)} />} className="places-leaf" />
+          <Row to={href({ to: "section", ws: scope, section })} label={label} icon={<SectionIcon section={section} size={18} />} lit={lit === section} aside={<StateMark size="badge" {...badge(tabs)} />} className="places-leaf" />
         </li>
       ))}
     </ul>
@@ -171,7 +155,7 @@ function WorkspaceRow({ entry, open }: { entry: WorkspaceEntry; open: boolean })
       <WorkspaceGlyph icon={entry.icon} className="places-ico" fallback={<NavIcon name="workspace" size={18} className="places-ico" />} />
       <span className="places-name">{entry.name}</span>
       <span className="sr-only">{`, ${word.label}`}</span>
-      {entry.error ? <span className="places-word tone-bad">unreadable</span> : <TabBadge count={entry.needs} tone="wait" text={entry.needs === 1 ? "needs you" : "need you"} />}
+      {entry.error ? <StateMark state="unreadable" size="md" className="places-word" /> : <StateMark size="badge" state="waits" count={entry.needs} label={entry.needs === 1 ? "needs you" : "need you"} />}
     </Link>
   );
 }

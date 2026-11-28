@@ -3,13 +3,7 @@
 import { useClock } from "../lib/clock.tsx";
 import { relativeAge, relativeDate, relativeTime } from "../lib/format.ts";
 import type { GlyphName } from "../lib/glyphs.ts";
-import type { Tone } from "../lib/tone.ts";
 import { Icon } from "./icon.tsx";
-
-interface StatusProps {
-  tone: Tone;
-  label: string;
-}
 
 interface TitleTextProps {
   text: string;
@@ -18,11 +12,6 @@ interface TitleTextProps {
 /** A title in which a date such as 2026-09-30 never breaks at its hyphens. */
 export function TitleText({ text }: TitleTextProps): React.ReactNode {
   return text.split(/(\d{4}-\d{2}-\d{2})/u).map((part, index) => (/^\d{4}-\d{2}-\d{2}$/u.test(part) ? <span key={`${index}`} className="whitespace-nowrap">{part}</span> : part));
-}
-
-/** A state in words, in the state colour: sans, 13 px, weight 600, sentence case (no square; the square stays in the status strip). */
-export function Status({ tone, label }: StatusProps): React.ReactNode {
-  return <span className={`status tone-${tone}`}>{label}</span>;
 }
 
 interface TimeProps {

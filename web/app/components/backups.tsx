@@ -25,7 +25,9 @@ import { postJson, type PostBody } from "../lib/post.ts";
 import { BusyButton } from "./busy-button.tsx";
 import { NavIcon } from "./nav-icons.tsx";
 import { SettingRow, SettingsCard, Switch } from "./settings-ui.tsx";
-import { Fold, Status, Time } from "./ui.tsx";
+import { Attention } from "./atoms/attention.tsx";
+import { StateMark } from "./atoms/state-mark.tsx";
+import { Fold, Time } from "./ui.tsx";
 
 const POLL_MS = 3_000;
 const GIVE_UP_MS = 120_000;
@@ -62,12 +64,13 @@ interface ProblemsProps {
 function Problems({ problems }: ProblemsProps): React.ReactNode {
   if (problems.length === 0) return null;
   return (
-    <div className="page-warn bk-problems tone-late" role="alert">
-      <p className="bk-problems-head">{problems.length === 1 ? "One thing blocks backups." : `${problems.length} things block backups.`}</p>
-      <ul>
-        {problems.map((problem) => (
-          <li key={problem}>{problem}</li>
-        ))}
+    <div className="bk-problems" role="alert">
+      <ul className="nl-list">
+        <Attention
+          state="attention"
+          lead={problems.length === 1 ? "One thing blocks backups." : `${problems.length} things block backups.`}
+          rows={problems.map((problem, index) => ({ id: `backup-problem-${String(index)}`, children: problem }))}
+        />
       </ul>
     </div>
   );
@@ -80,7 +83,7 @@ function CheckLine({ backups }: StateProps): React.ReactNode {
   const facts = `the key ${check.delete === "refused" ? "cannot delete" : "may delete"}, versioning ${check.versioning}`;
   return (
     <>
-      <Status tone={check.warnings.length === 0 ? "ok" : "late"} label={check.warnings.length === 0 ? "ok" : "warning"} /> <Time iso={check.at} />, {facts}
+      <StateMark state={check.warnings.length === 0 ? "ok" : "stale"} label={check.warnings.length === 0 ? "ok" : "warning"} /> <Time iso={check.at} />, {facts}
       {check.warnings.map((warning) => (
         <span key={warning} className="bk-err ink-bad">
           {warning}
@@ -104,7 +107,7 @@ function StateLines({ backups }: StateProps): React.ReactNode {
             "No backup has run yet."
           ) : (
             <>
-              <Status tone={last.ok ? "ok" : "bad"} label={last.ok ? "ok" : "failed"} /> <Time iso={last.at} />, {momentText(last.at, today, offset)}
+              <StateMark state={last.ok ? "ok" : "failed"} label={last.ok ? "ok" : "failed"} /> <Time iso={last.at} />, {momentText(last.at, today, offset)}
               {last.name === null ? null : <code className="bk-file">{last.name}</code>}
               {last.error === null ? null : <span className="bk-err ink-bad">{last.error}</span>}
             </>
@@ -118,7 +121,7 @@ function StateLines({ backups }: StateProps): React.ReactNode {
             "No backup runs."
           ) : (
             <>
-              <Status tone="run" label="running" /> since {momentText(running.startedAt, today, offset)}
+              <StateMark state="running" label="running" /> since {momentText(running.startedAt, today, offset)}
             </>
           )}
         </dd>
@@ -132,7 +135,7 @@ function StateLines({ backups }: StateProps): React.ReactNode {
             "Not contacted yet."
           ) : (
             <>
-              <Status tone={remote.ok ? "ok" : "bad"} label={remote.ok ? "ok" : "error"} /> last contact <Time iso={remote.at} />, {remote.ok ? `it held ${remote.count} ${remote.count === 1 ? "snapshot" : "snapshots"}` : "the last try failed"}
+              <StateMark state={remote.ok ? "ok" : "failed"} label={remote.ok ? "ok" : "error"} /> last contact <Time iso={remote.at} />, {remote.ok ? `it held ${remote.count} ${remote.count === 1 ? "snapshot" : "snapshots"}` : "the last try failed"}
               {remote.error === null ? null : <span className="bk-err ink-bad">{remote.error}</span>}
             </>
           )}
@@ -219,7 +222,7 @@ interface MarkProps {
 
 /** Where a copy is: a square in the state colour and a word. Never a kind colour. */
 function Mark({ on, yes, no }: MarkProps): React.ReactNode {
-  return <span className={on ? "bk-mark tone-ok" : "bk-mark bk-mark-off tone-idle"}>{on ? yes : no}</span>;
+  return <StateMark state={on ? "ok" : "quiet"} label={on ? yes : no} tint="icon" />;
 }
 
 interface SnapshotRowProps {

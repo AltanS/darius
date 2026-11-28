@@ -1,27 +1,27 @@
 /**
  * The parts of the workspace pages (0.140.0, 0.141.0): a health word with
- * its dot, the reasons, and the head of a workspace Overview: the trail, the
- * name as the title with its health word, the status sentence, four compact
- * count links and the rituals darius starts for it (0.143.0: the row is a
- * ritual; a djinn is the session that performs one). Colour is never the
- * only signal: every dot comes with its word.
+ * its dot, the facts line of a workspace Overview and the table
+ * of the rituals darius starts for it (0.143.0: the row is a ritual; a djinn
+ * is the session that performs one). 0.145.0: the head is the `PageHead` of
+ * the Overview, the rituals are a table with a state mark and entity links.
+ * Colour is never the only signal: every dot comes with its word.
  */
 
 import { Link } from "react-router";
 
 import type { FleetDjinn, FleetWorkspace, WorkspaceHealth } from "../../../src/web/api.ts";
-import { healthWord, shownReasons, workspaceSentence } from "../lib/fleet.ts";
-import { reasonNoun } from "../lib/look.ts";
-import { healthState } from "../lib/state-marks.ts";
+import { useClock } from "../lib/clock.tsx";
+import { healthWord, workspaceFacts } from "../lib/fleet.ts";
+import { lastRunWord, nextText } from "../lib/lists.ts";
+import { badgeMark, healthState, type StateKey } from "../lib/state-marks.ts";
 import { href } from "../lib/paths.ts";
-import { LABELS, STATE_WORDS } from "../lib/terms.ts";
-import { outcomeTone, type Tone } from "../lib/tone.ts";
+import { LABELS } from "../lib/terms.ts";
+import type { Badge } from "../lib/tone.ts";
+import { EntityLink } from "./atoms/entity-link.tsx";
+import { MoreLink } from "./atoms/more-link.tsx";
 import { StateMark } from "./atoms/state-mark.tsx";
-import { Term } from "./atoms/term.tsx";
-import { Crumbs } from "./crumbs.tsx";
-import { Sentence } from "./sentence.tsx";
-import { Status, Time } from "./ui.tsx";
-import { WorkspaceGlyph } from "./workspace-icon.tsx";
+import { Cell, Dash, ListRow, ListTable, NameCell, When } from "./list-table.tsx";
+import { Parts } from "./sentence.tsx";
 
 interface HealthProps {
   health: WorkspaceHealth;
@@ -33,161 +33,118 @@ export function HealthWord({ health }: HealthProps): React.ReactNode {
   return <StateMark state={healthState(health)} label={word.label} tone={word.tone} />;
 }
 
-interface ReasonsProps {
-  reasons: readonly string[];
-  max?: number;
+/** The rituals the Overview lists before "and n more". */
+export const HEADER_DJINNS = 5;
+
+/** The mark of a ritual's state: its own key, and the words when they are not the word of the key. */
+interface DjinnMark {
+  state: StateKey;
+  label: string | undefined;
 }
 
-/** The counted reasons, at most `max`, then "+n". A reason that names a noun carries its icon. */
-export function Reasons({ reasons, max = 2 }: ReasonsProps): React.ReactNode {
-  if (reasons.length === 0) return null;
-  const { shown, more } = shownReasons(reasons, max);
+/** The state of a ritual darius starts, as a mark. */
+function djinnMark(djinn: FleetDjinn, clock: { now: number; today: string; offset: number }): DjinnMark {
+  if (djinn.state === "running") return { state: "running", label: undefined };
+  if (djinn.state === "held") return { state: "waits", label: undefined };
+  if (djinn.state === "late") return { state: "late", label: undefined };
+  if (djinn.state === "due") return { state: "due-today", label: undefined };
+  const next = nextText(djinn, clock);
+  // "due tomorrow", "due Fri 2 Oct 07:00", "due now": the icon says "next due", the words say when.
+  return next === null ? { state: "quiet", label: "no schedule" } : { state: "next-due", label: next.text.startsWith("due") ? next.text : `due ${next.text}` };
+}
+
+/** A last run: the word and the time; a run that completed is muted, any other word keeps its state mark. */
+function LastRunCell({ djinn }: { djinn: FleetDjinn }): React.ReactNode {
+  if (djinn.lastOutcome === null || djinn.lastAt === null) return <Dash title={LABELS.noRunYet} />;
+  const word: Badge = lastRunWord(djinn.lastOutcome === "running" || djinn.lastOutcome === "held" ? null : djinn.lastOutcome, djinn.lastOutcome === "running" ? "running" : djinn.lastOutcome === "held" ? "held" : null);
+  const quiet = word.label === "complete";
   return (
-    <span className="fl-reasons" title={reasons.join(", ")}>
-      {shown.map((reason, index) => {
-        const noun = reasonNoun(reason);
-        return (
-          <span key={reason}>
-            {index === 0 ? null : ", "}
-            {noun === null ? reason : <Term kind={noun} text={reason} />}
-          </span>
-        );
-      })}
-      {more === 0 ? null : <span className="fl-more">{` +${String(more)}`}</span>}
-    </span>
+    <>
+      {quiet ? <span className="lt-word-muted">{word.label}</span> : <StateMark {...badgeMark(word)} className="lt-outcome" />} <When iso={djinn.lastAt} />
+    </>
   );
 }
 
-const DJINN_STATES = {
-  running: { tone: "run", label: "running" },
-  held: { tone: "wait", label: STATE_WORDS.waits },
-  late: { tone: "late", label: "late" },
-  due: { tone: "wait", label: "due today" },
-  idle: { tone: "idle", label: "next due" },
-} as const;
-
-/** The tone of a last run: an open one (running, held) is blue, a closed one has its outcome's tone. */
-function lastTone(outcome: string): Tone {
-  return outcome === "running" || outcome === "held" ? "run" : outcomeTone(outcome);
-}
-
-interface DjinnRowProps {
-  ws: string;
+interface RunsOnProps {
   djinn: FleetDjinn;
   self: string;
 }
 
-function DjinnRow({ ws, djinn, self }: DjinnRowProps): React.ReactNode {
-  const state = DJINN_STATES[djinn.state];
+/** The machine that runs a ritual: an entity link ("only on" before it when the ritual is pinned there), with a muted note when it is this machine. */
+function RunsOn({ djinn, self }: RunsOnProps): React.ReactNode {
+  if (djinn.host === null) return <span className="text-muted">any machine</span>;
   return (
-    <li className="fl-djinn">
-      <Link to={href({ to: "ritual", ws, slug: djinn.slug })} className="fl-djinn-name">
-        {djinn.title}
-      </Link>
-      <span className="fl-djinn-state">
-        <Status tone={state.tone} label={state.label} />
-        {djinn.state === "idle" && djinn.nextDue !== null ? <span className="text-muted">{` ${djinn.nextDue}`}</span> : null}
-      </span>
-      <span className="fl-djinn-host">
-        {djinn.host === null ? (
-          <span className="text-muted">any machine</span>
-        ) : djinn.why === "pinned" ? (
-          <span className="fl-runs-on">{djinn.host === self ? "only on this machine" : `only on ${djinn.host}`}</span>
-        ) : djinn.host === self ? (
-          <span>runs here</span>
-        ) : (
-          <span className="fl-runs-on">{`runs on ${djinn.host}`}</span>
-        )}
-      </span>
-      <span className="fl-djinn-last">
-        {djinn.lastOutcome === null ? (
-          <span className="text-muted">no run yet</span>
-        ) : (
-          <>
-            <Status tone={lastTone(djinn.lastOutcome)} label={djinn.lastOutcome === "held" ? STATE_WORDS.waits : djinn.lastOutcome} /> <Time iso={djinn.lastAt} />
-          </>
-        )}
-      </span>
-    </li>
+    <>
+      {djinn.why === "pinned" ? "only on " : null}
+      <EntityLink kind="machine" name={djinn.host} to={href({ to: "machine", host: djinn.host })} className="lt-above" />
+      {djinn.host === self ? <span className="text-muted"> (this machine)</span> : null}
+    </>
   );
 }
 
-interface CountLinkProps {
-  to: string;
-  label: string;
-  count: number;
-  alarm: number;
-  alarmText: string;
-  tone: "late" | "bad" | "wait";
-  /** A second line under the label: "11 darius starts". */
-  sub?: string;
-}
-
-function CountLink({ to, label, count, alarm, alarmText, tone, sub }: CountLinkProps): React.ReactNode {
-  return (
-    <Link to={to} className="fl-count">
-      <span className="fl-count-n">{count}</span>
-      <span className="fl-count-main">
-        <span className="fl-count-label">{label}</span>
-        {alarm === 0 ? null : <span className={`fl-count-alarm ink-${tone}`}>{`${String(alarm)} ${alarmText}`}</span>}
-      </span>
-      {sub === undefined ? null : <span className="fl-count-sub">{sub}</span>}
-    </Link>
-  );
-}
-
-/** The rituals the header lists before "Show all". */
-const HEADER_DJINNS = 3;
-
-interface HeaderProps {
+interface RitualsTableProps {
   workspace: FleetWorkspace;
   self: string;
 }
 
-/**
- * The head of a workspace Overview (0.141.0): the trail "Workspaces / name",
- * the name as the title with its health word, the status sentence, then four
- * counts in one row and its djinns.
- */
-export function WorkspaceHeader({ workspace, self }: HeaderProps): React.ReactNode {
+/** The rituals darius starts for a workspace: Ritual, State, Runs on, Last run; at most five, with "and n more" to the Rituals page. */
+export function WorkspaceRituals({ workspace, self }: RitualsTableProps): React.ReactNode {
+  const clock = useClock();
   const ws = workspace.name;
-  const { counts } = workspace;
-  const djinns = workspace.djinns.slice(0, HEADER_DJINNS);
-  const ritualsHref = href({ to: "section", ws, section: "rituals" });
+  const shown = workspace.djinns.slice(0, HEADER_DJINNS);
   return (
     <>
-      <header className="page-head ws-head">
-        <Crumbs />
-        <h1 className="page-title ws-title">
-          <WorkspaceGlyph icon={workspace.icon} className="ws-title-icon" />
-          <span className="ws-title-name">{ws}</span>
-          <HealthWord health={workspace.health} />
-        </h1>
-        <Sentence className="ws-sentence" parts={workspaceSentence(workspace, self)} />
-      </header>
-      <section className="fl-head panel" aria-label={`${ws}: counts and rituals`}>
-        <nav className="fl-counts" aria-label={`${ws}: counts`}>
-          <CountLink to={ritualsHref} label="Rituals" count={counts.rituals} alarm={counts.ritualsLate} alarmText="late" tone="late" sub={`${String(counts.djinns)} darius starts`} />
-          <CountLink to={href({ to: "section", ws, section: "vigils" })} label="Vigils" count={counts.vigilsOpen} alarm={counts.vigilsFlagged} alarmText="flagged" tone="bad" />
-          <CountLink to={href({ to: "section", ws, section: "candles" })} label="Candles" count={counts.candlesLit} alarm={0} alarmText="" tone="wait" />
-          <CountLink to={href({ to: "section", ws, section: "findings" })} label="Findings" count={counts.findingsOpen} alarm={counts.findingsNeedYou} alarmText="to decide" tone="wait" />
-        </nav>
-        <div id="djinns" className="fl-djinns">
-          <p className="fl-djinns-head">
-            <span className="label">{LABELS.ritualsDarius}</span>
-            {workspace.djinns.length > HEADER_DJINNS ? <Link to={ritualsHref}>{`Show all ${String(workspace.djinns.length)}`}</Link> : null}
-          </p>
-          {djinns.length === 0 ? (
-            <p className="text-muted">darius starts no ritual for this workspace.</p>
-          ) : (
-            <ul className="fl-djinn-list">
-              {djinns.map((djinn) => (
-                <DjinnRow key={djinn.slug} ws={ws} djinn={djinn} self={self} />
-              ))}
-            </ul>
-          )}
-        </div>
-      </section>
+      <ListTable
+        caption={`${LABELS.ritualsDarius} for ${ws}`}
+        className="lt-rituals lt-capped"
+        columns={[
+          { label: LABELS.columnRitual, kind: "name" },
+          { label: "State", kind: "state" },
+          { label: "Runs on", kind: "text" },
+          { label: LABELS.columnLastRun, kind: "time" },
+        ]}
+      >
+        <tbody>
+          {shown.map((djinn) => {
+            const mark = djinnMark(djinn, clock);
+            return (
+              <ListRow key={djinn.slug}>
+                <NameCell title={djinn.title} to={href({ to: "ritual", ws, slug: djinn.slug })} entity="ritual" wrap />
+                <Cell label="State" kind="state">
+                  <StateMark state={mark.state} label={mark.label} className="lt-word" />
+                </Cell>
+                <Cell label="Runs on">
+                  <RunsOn djinn={djinn} self={self} />
+                </Cell>
+                <Cell label={LABELS.columnLastRun} kind="time">
+                  {djinn.lastRun === null ? (
+                    <LastRunCell djinn={djinn} />
+                  ) : (
+                    <Link to={href({ to: "run", ws, run: djinn.lastRun })} className="lt-above">
+                      <LastRunCell djinn={djinn} />
+                    </Link>
+                  )}
+                </Cell>
+              </ListRow>
+            );
+          })}
+        </tbody>
+      </ListTable>
+      <MoreLink shown={shown.length} total={workspace.djinns.length} to={href({ to: "section", ws, section: "rituals" })} noun="ritual" />
     </>
+  );
+}
+
+interface FactsProps {
+  workspace: FleetWorkspace;
+  self: string;
+}
+
+/** The facts line under the headline: the machines that run the workspace and its copies (its health is the mark after the title). Machine names are entity-style terms with their icons. */
+export function WorkspaceFacts({ workspace, self }: FactsProps): React.ReactNode {
+  return (
+    <p className="page-meta ws-facts">
+      <Parts parts={workspaceFacts(workspace, self)} />
+    </p>
   );
 }

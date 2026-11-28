@@ -67,12 +67,20 @@ async function page(path: string, local = false): Promise<string> {
 
 const text = (html: string): string => html.replaceAll(/<script\b[\s\S]*?<\/script>/gu, " ").replaceAll(/<[^>]*>/gu, " ").replaceAll("&quot;", '"').replaceAll(/\s+/gu, " ").replaceAll(" :", ":");
 
-/** The card of a flagged vigil on the Overview, by its title. */
+/** The row of a flagged vigil in Needs you on the Overview, by its title (0.145.0: a row of an Attention card). */
 function cardOf(html: string, title: string): string {
-  const articles = html.split("<article ").slice(1);
-  const found = articles.find((article) => article.includes(`>${title}<`));
+  const rows = html.split('<li id="flagged-').slice(1);
+  const found = rows.find((row) => row.includes(`>${title}<`));
   assert.ok(found, `no card for ${title}`);
-  return found.split("</article>")[0] ?? "";
+  return found.split("</li>")[0] ?? "";
+}
+
+/** The row of a flagged vigil in Needs a look on the Vigils page, by its title. */
+function lookRowOf(html: string, title: string): string {
+  const rows = html.split('<li id="vigil-').slice(1);
+  const found = rows.find((row) => row.split("</li>")[0]?.includes(`>${title}<`) === true);
+  assert.ok(found, `no row for ${title}`);
+  return found.split("</li>")[0] ?? "";
 }
 
 test("the vigil page of a running check shows the busy gem and the host, not the button", async () => {
@@ -110,18 +118,20 @@ test("a vigil never swept draws no Activity section", async () => {
   assert.equal(/Activity \d\d:\d\d/u.test(body), false);
 });
 
-test("the Vigils list says Checking, with the busy gem, for a vigil with a check; the other rows keep their words", async () => {
+test("the Vigils page says Checking, with the busy gem, for a flagged vigil with a check, in Needs a look; the other rows keep their words", async () => {
   const html = await page(`/w/${PROJECT}/vigils`);
-  const rows = html.split("<li ").filter((row) => row.includes('class="rw'));
-  const running = rows.find((row) => row.includes("Soak test")) ?? "";
-  assert.match(running, /<div class="rw-foot"><div role="status"><p class="gem-line"><svg[^>]*class="gem gem-busy"/u, "the busy gem sits in the checking line, once");
+  const running = lookRowOf(html, "Soak test");
+  assert.match(running, /<div role="status"><p class="gem-line"><svg[^>]*class="gem gem-busy"/u, "the busy gem sits in the checking line, once");
   assert.equal((running.match(/gem-busy/gu) ?? []).length, 1, "the state word has no second gem: one gem for one wait");
   assert.equal(running.includes("live-bar"), false, "no running light");
   assert.match(text(running), /Checking/u);
-  const idle = rows.find((row) => row.includes("Queue empty")) ?? "";
+  const idle = lookRowOf(html, "Queue empty");
   assert.equal(text(idle).includes("Checking"), false);
   assert.ok(idle.includes("Check now: Queue empty"));
   assert.equal((running.match(/Check now: Soak test/gu) ?? []).length, 0, "no button while it runs");
+  const calm = html.split("<li ").map((row) => row.split("</li>")[0] ?? "").filter((row) => row.startsWith("id=") && row.includes('class="rw'));
+  assert.equal(calm.some((row) => row.includes("Soak test") || row.includes("Queue empty")), false, "a problem shows once: the calm list leaves the flagged vigils out");
+  assert.ok(calm.some((row) => row.includes("Calm one")), "a vigil with nothing to look at stays in the calm list");
 });
 
 test("a row of a vigil that is not flagged still says Checking while its check runs, and has no button", async () => {

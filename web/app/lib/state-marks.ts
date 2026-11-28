@@ -6,7 +6,7 @@
  * `tone.ts`. `StateMark` (components/atoms/state-mark.tsx) draws them. Pure.
  */
 
-import type { PeerState, WorkspaceHealth } from "../../../src/web/api.ts";
+import type { CandleRowStatus, HostBackupState, PeerState, ResultStatus, WorkspaceHealth } from "../../../src/web/api.ts";
 import type { GlyphName } from "./glyphs.ts";
 import { STATE_WORDS } from "./terms.ts";
 import type { Badge, Tone } from "./tone.ts";
@@ -40,6 +40,43 @@ export const STATE_MARKS = {
   checking: { icon: "checking", tone: "idle", word: "checking" },
   /** Nothing to report: a quiet workspace, a state with no verdict. */
   quiet: { icon: "quiet", tone: "idle", word: "quiet" },
+  // 0.145.0: the states the pages had drawn by hand. A word that means a state above uses that state (a result that failed is "failed").
+  /** A ritual or vigil whose date is today. */
+  "due-today": { icon: "today", tone: "wait", word: "due today" },
+  /** The date a ritual is next due, when nothing is wrong. */
+  "next-due": { icon: "next", tone: "idle", word: "next due" },
+  /** A report nobody refreshed: its data is older than it should be. Also a backup that did not run in time. */
+  stale: { icon: "stale", tone: "late", word: "stale" },
+  /** A finding that was closed and came back. */
+  reopened: { icon: "reopened", tone: "late", word: "reopened" },
+  /** A finding or a candle a new run reported again. */
+  "reported-again": { icon: "again", tone: "wait", word: "reported again" },
+  /** The checks of a milestone that are not done. */
+  "checks-open": { icon: "checkopen", tone: "idle", word: "checks open" },
+  /** The checks of a milestone that are done. */
+  "checks-done": { icon: "checkdone", tone: "ok", word: "checks done" },
+  /** A vigil that is open (armed), a finding not yet fixed. */
+  open: { icon: "open", tone: "idle", word: "open" },
+  /** A vigil whose check failed: it needs a look, and its shape (a diamond) is its own. */
+  flagged: { icon: "flagged", tone: "bad", word: "flagged" },
+  /** A result that is not a failure and not ok: it needs a look. */
+  attention: { icon: "attention", tone: "wait", word: "needs attention" },
+  /** A candle that burns: it needs a decision. */
+  lit: { icon: "candle", tone: "wait", word: "lit" },
+  /** A candle someone answered. */
+  answered: { icon: "answered", tone: "ok", word: "answered" },
+  /** A candle someone accepted as a risk. */
+  accepted: { icon: "accepted", tone: "idle", word: "accepted" },
+  /** A candle that went out. */
+  out: { icon: "out", tone: "ok", word: "out" },
+  /** A milestone that has begun. */
+  "in-progress": { icon: "progress", tone: "run", word: "in progress" },
+  /** A milestone no work has begun. */
+  "not-started": { icon: "notstarted", tone: "idle", word: "not started" },
+  /** Off on purpose: a mode, a backup, a follow-up. */
+  off: { icon: "power", tone: "idle", word: "off" },
+  /** A backup line that nothing has written for a long time. */
+  silent: { icon: "silent", tone: "idle", word: "silent" },
 } as const satisfies Record<string, StateMark>;
 
 export type StateKey = keyof typeof STATE_MARKS;
@@ -92,4 +129,37 @@ export function badgeMark(badge: Badge): BadgeMark {
 export function stateLabel(key: StateKey): string {
   const { word } = STATE_MARKS[key];
   return `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
+}
+
+/** The state of a candle by its status. */
+const CANDLE_STATES = { lit: "lit", answered: "answered", accepted: "accepted", out: "out" } as const satisfies Record<CandleRowStatus, StateKey>;
+
+export function candleState(status: CandleRowStatus): StateKey {
+  return CANDLE_STATES[status];
+}
+
+/** The state of a run result: ok, needs attention, failed. */
+const RESULT_STATES = { ok: "ok", attention: "attention", failed: "failed" } as const satisfies Record<ResultStatus, StateKey>;
+
+export function resultState(status: ResultStatus): StateKey {
+  return RESULT_STATES[status];
+}
+
+/** The state of a host's backups: ok, stale, failed, off, silent. */
+const BACKUP_STATES = { ok: "ok", stale: "stale", failed: "failed", off: "off", silent: "silent" } as const satisfies Record<HostBackupState, StateKey>;
+
+export function backupState(state: HostBackupState): StateKey {
+  return BACKUP_STATES[state];
+}
+
+/** The state of a milestone by its group: in progress, not started, complete (ok), closed (quiet). */
+export function milestoneState(group: "progress" | "notstarted" | "complete" | "closed"): StateKey {
+  if (group === "progress") return "in-progress";
+  if (group === "notstarted") return "not-started";
+  return group === "complete" ? "ok" : "quiet";
+}
+
+/** What a badge says aloud and on hover: "3 lit candles". Null for a count of zero: a badge of zero is not drawn. */
+export function badgeText(count: number, words: string): string | null {
+  return count <= 0 ? null : `${String(count)} ${words}`;
 }

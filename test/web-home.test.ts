@@ -9,7 +9,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { HostStatus, PendingStart, ProjectActivityEntry, ProjectStatus, RitualRow, RunDetail, RunRow, VigilRow } from "../src/web/api.ts";
-import { doneLately, DONE_ROWS, homeView, nowStarts, type DonePending, type DoneReceipt, type DoneRow } from "../web/app/lib/home.ts";
+import { doneLately, DONE_ROWS, homeView, needCounts, needGroups, needHeadline, nowStarts, type DonePending, type DoneReceipt, type DoneRow } from "../web/app/lib/home.ts";
+import { tabCounts } from "../web/app/lib/scope.ts";
+import { headlineWords } from "../web/app/lib/headline.ts";
 import { pendingText, receiptText, NO_FACTS } from "../web/app/lib/receipt.ts";
 
 const NOW = Date.parse("2026-10-15T09:30:00.000Z");
@@ -357,4 +359,64 @@ test("a run whose start line was written by a clock a little behind still counts
   const running = run("01NEW", "ritual/report", "2026-10-15T09:11:50.000Z", { phase: "running", outcome: null, endedAt: null, who: "web:altan", startedBy: "web" });
   const view = homeView(status([project("shop", [REPORT], [running])]), () => null, undefined, { activity: [started, answered], pending: [] });
   assert.deepEqual(view.now[0]?.note, { text: "after your answer", href: "/w/shop/runs/01ASKED" });
+});
+
+// --- the headline and the groups of Needs you (0.145.0) ---------------------------------------------
+
+function flaggedVigil(slug: string): VigilRow {
+  return { ...vigil(slug), flagged: true, lastOutcome: "failed", due: "2026-10-14" };
+}
+
+test("the headline of an Overview counts the need-you parts, problems first, and they add up to the badge total", () => {
+  const held = run("01HELD", "ritual/report", "2026-10-15T06:00:00.000Z", { phase: "held", outcome: null, questions: ["which branch?"] });
+  const failed = run("01BAD", "ritual/other", "2026-10-15T07:00:00.000Z", { outcome: "failed" });
+  const shop = project("shop", [REPORT, ritual("other")], [held, failed], [flaggedVigil("a"), flaggedVigil("b")]);
+  const docs = project("docs", [REPORT], [], [flaggedVigil("c")]);
+  const view = homeView(status([shop, docs]), () => null);
+  assert.equal(view.needTotal, needCounts(status([shop, docs])).total, "the same number as the badges of Places");
+  assert.equal(view.needTotal, view.needs.length, "one card for each thing");
+  assert.equal(headlineWords(needHeadline(view.needParts, null)), "1 run to answer, 1 failed ritual and 3 flagged vigils");
+  assert.deepEqual(needHeadline(view.needParts, null).map((part) => part.to), Array.from({ length: 3 }, () => ({ to: "overview", ws: null, hash: "needs" })), "each part links to the Needs you block");
+  assert.equal(headlineWords(needHeadline(needCounts(status([shop, docs])).partsByProject["docs"] ?? [], "docs")), "1 flagged vigil");
+});
+
+test("an unreadable workspace is a part of the headline of its own", () => {
+  const broken = { ...project("broken", []), error: "cannot read the store" };
+  const view = homeView(status([broken]), () => null);
+  assert.equal(headlineWords(needHeadline(view.needParts, null)), "1 unreadable workspace");
+  assert.equal(view.needTotal, 1);
+});
+
+test("Needs you groups the cards by state: a held run and a run that asks share one group", () => {
+  const held = run("01HELD", "ritual/report", "2026-10-15T06:00:00.000Z", { phase: "held", outcome: null, questions: ["which branch?"] });
+  const asking = run("01ASK", "ritual/other", "2026-10-15T07:00:00.000Z", { result: { status: "attention", questions: 2, open: { critical: 0, high: 0, medium: 0, low: 0, info: 0 }, fixed: 0 } });
+  const shop = project("shop", [REPORT, ritual("other")], [held, asking], [flaggedVigil("a")]);
+  const groups = needGroups(homeView(status([shop]), () => null).needs);
+  assert.deepEqual(groups.map((group) => [group.state, group.lead, group.cards.map((card) => card.kind)]), [
+    ["waits", "Waits for your answer", ["held", "asks"]],
+    ["flagged", "Flagged", ["flagged"]],
+  ]);
+});
+
+test("a Needs you card names its workspace and says one sentence with the cause", () => {
+  const held = run("01HELD", "ritual/report", "2026-10-15T06:00:00.000Z", { phase: "held", outcome: null, questions: ["a?", "b?"] });
+  const failed = run("01BAD", "ritual/other", "2026-10-15T07:00:00.000Z", { outcome: "failed", endedAt: "2026-10-15T07:02:00.000Z" });
+  const shop = project("shop", [REPORT, ritual("other")], [held, failed], [flaggedVigil("a")]);
+  const sentences = Object.fromEntries(homeView(status([shop]), () => null).needs.map((card) => [card.kind, [card.project, card.sentence]]));
+  assert.deepEqual(sentences["held"], ["shop", "It stopped to ask you 2 questions 3 h ago."]);
+  assert.deepEqual(sentences["failed"], ["shop", "Its last run failed 2 h ago, took 2 min."]);
+  assert.equal(sentences["flagged"]?.[0], "shop");
+  assert.equal(sentences["flagged"]?.[1], "Last check failed. Due yesterday.");
+});
+
+test("the open findings are one number: the calm line of an Overview and the Findings badge of Places", () => {
+  const shop: ProjectStatus = { ...project("shop", [REPORT]), findings: { needsYou: 1, open: 4 } };
+  const docs: ProjectStatus = { ...project("docs", [REPORT]), findings: { needsYou: 0, open: 2 } };
+  const view = homeView(status([shop, docs]), () => null);
+  const calm = view.calm.find((part) => part.key === "findings");
+  assert.equal(calm?.count, 6, "needs-you plus open, of both workspaces");
+  assert.equal(tabCounts([shop, docs], TODAY).findings, calm?.count, "the badge shows the number of the calm line");
+  assert.equal(calm?.label, "open findings");
+  const one = homeView(status([shop, docs]), () => null, { workspace: "docs", includeSelftest: false });
+  assert.equal(one.calm.find((part) => part.key === "findings")?.count, tabCounts([docs], TODAY).findings, "the same in one workspace");
 });
