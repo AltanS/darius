@@ -38,7 +38,7 @@ interface RunListProps {
   phoneShown?: number;
   /** Put a follow-up under its parent run, indented (0.91.0). Off for lists that mix rituals. */
   nest?: boolean;
-  /** A line under a run by its id: "follow-up by web:altan, approved Q2", "read your answer of 09:12". */
+  /** A line under a run by its id: "follow-up by web:robin, approved Q2", "read your answer of 09:12". */
   notes?: ReadonlyMap<string, string>;
 }
 

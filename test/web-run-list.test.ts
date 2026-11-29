@@ -20,7 +20,7 @@ function run(id: string, startedAt: string, extra: Partial<RunRow> = {}): RunRow
 }
 
 function entry(kind: ActivityEntry["kind"], at: string, extra: Partial<ActivityEntry> = {}): ActivityEntry {
-  return { at, who: "web:altan", actor: "web", kind, item: { type: "run", id: extra.run ?? "01RUN", title: "Report" }, text: "", links: { ritual: "report", run: extra.run ?? "01RUN" }, tone: "ok", ...extra };
+  return { at, who: "web:robin", actor: "web", kind, item: { type: "run", id: extra.run ?? "01RUN", title: "Report" }, text: "", links: { ritual: "report", run: extra.run ?? "01RUN" }, tone: "ok", ...extra };
 }
 
 const CLOCK = { offset: 0 };
@@ -49,13 +49,13 @@ test("a run that follows itself stays on top level", () => {
 test("History notes: who started a follow-up and what it was told, and which answer a run read", () => {
   const entries = [
     entry("run-started", "2026-10-15T09:13:00.000Z", { run: "R1", text: "Run started by timer", who: "timer", actor: "timer", detail: ["Read 1 answer"] }),
-    entry("follow-up-started", "2026-10-15T09:20:00.000Z", { run: "F1", text: "Follow-up of P started by web:altan: approved Q2; note: be careful" }),
-    entry("follow-up-started", "2026-10-15T09:25:00.000Z", { run: "F2", text: "Follow-up of P started by web:altan" }),
-    entry("ack-answered", "2026-10-15T09:12:00.000Z", { run: "P", text: "Answered by web:altan", detail: ["Q1: y"] }),
+    entry("follow-up-started", "2026-10-15T09:20:00.000Z", { run: "F1", text: "Follow-up of P started by web:robin: approved Q2; note: be careful" }),
+    entry("follow-up-started", "2026-10-15T09:25:00.000Z", { run: "F2", text: "Follow-up of P started by web:robin" }),
+    entry("ack-answered", "2026-10-15T09:12:00.000Z", { run: "P", text: "Answered by web:robin", detail: ["Q1: y"] }),
   ];
   const notes = runNotes(entries, CLOCK);
-  assert.equal(notes.get("F1"), "follow-up by web:altan, approved Q2");
-  assert.equal(notes.get("F2"), "follow-up by web:altan");
+  assert.equal(notes.get("F1"), "follow-up by web:robin, approved Q2");
+  assert.equal(notes.get("F2"), "follow-up by web:robin");
   assert.equal(notes.get("R1"), "read your answer of 09:12");
   assert.equal(notes.has("P"), false);
 });
@@ -69,16 +69,16 @@ test("the timeline groups by the host's day, newest first", () => {
 });
 
 test("Last decision: an answer says how many answers wait and when the next run is; a read answer names its run", () => {
-  const answered = entry("ack-answered", "2026-10-15T09:12:00.000Z", { run: "P", text: "Answered by web:altan", detail: ["Q1: y", "Q2: n"] });
-  assert.equal(lastDecision([answered], [], "Fri 16 Oct 05:00 Europe/Berlin", CLOCK), "Answered by web:altan at 09:12, 2 answers wait for the next run, Fri 16 Oct 05:00 Europe/Berlin");
+  const answered = entry("ack-answered", "2026-10-15T09:12:00.000Z", { run: "P", text: "Answered by web:robin", detail: ["Q1: y", "Q2: n"] });
+  assert.equal(lastDecision([answered], [], "Fri 16 Oct 05:00 Europe/Berlin", CLOCK), "Answered by web:robin at 09:12, 2 answers wait for the next run, Fri 16 Oct 05:00 Europe/Berlin");
   const read = entry("run-started", "2026-10-15T10:00:00.000Z", { run: "R9ABCDEFGH", text: "Run started by timer", who: "timer", actor: "timer", detail: ["Read 2 answers"] });
-  assert.equal(lastDecision([read, answered], [], null, CLOCK), "Answered by web:altan at 09:12, read by run R9ABCDEFGH");
+  assert.equal(lastDecision([read, answered], [], null, CLOCK), "Answered by web:robin at 09:12, read by run R9ABCDEFGH");
 });
 
 test("Last decision: a follow-up the operator started says where it stands", () => {
-  const started = entry("follow-up-started", "2026-10-15T09:12:00.000Z", { run: "F1", text: "Follow-up of P started by web:altan: approved Q2" });
+  const started = entry("follow-up-started", "2026-10-15T09:12:00.000Z", { run: "F1", text: "Follow-up of P started by web:robin: approved Q2" });
   const done = run("F1", "2026-10-15T09:12:00.000Z", { followUpOf: "P", result: { status: "ok", questions: 0, open: { critical: 0, high: 0, medium: 0, low: 0, info: 0 }, fixed: 1 } });
-  assert.equal(lastDecision([started], [done], null, CLOCK), "Follow-up of P started by web:altan at 09:12: approved Q2, done, 1 changed");
+  assert.equal(lastDecision([started], [done], null, CLOCK), "Follow-up of P started by web:robin at 09:12: approved Q2, done, 1 changed");
 });
 
 test("Last decision: nothing decided, nothing said; the starts and sweeps of other kinds do not count", () => {
@@ -96,12 +96,12 @@ function find(filter: Partial<RunsFilter>, rows: readonly RunRow[]): string[] {
 
 const LIST: RunRow[] = [
   run("TIMER", "2026-10-15T05:00:00.000Z"),
-  run("HAND", "2026-10-15T06:00:00.000Z", { who: "altan@host", startedBy: "cli" }),
-  run("WEB", "2026-10-15T07:00:00.000Z", { who: "web:altan", startedBy: "web" }),
-  run("FOLLOW", "2026-10-15T08:00:00.000Z", { who: "web:altan", startedBy: "web", followUpOf: "TIMER" }),
+  run("HAND", "2026-10-15T06:00:00.000Z", { who: "robin@host", startedBy: "cli" }),
+  run("WEB", "2026-10-15T07:00:00.000Z", { who: "web:robin", startedBy: "web" }),
+  run("FOLLOW", "2026-10-15T08:00:00.000Z", { who: "web:robin", startedBy: "web", followUpOf: "TIMER" }),
   run("FOLLOW-TIMER", "2026-10-15T08:30:00.000Z", { followUpOf: "HAND" }),
-  run("ANSWERED", "2026-10-14T05:00:00.000Z", { result: ASKS, acknowledged: { at: "x", who: "web:altan", note: null }, ackKind: "answered" }),
-  run("DISMISSED", "2026-10-13T05:00:00.000Z", { result: ASKS, acknowledged: { at: "x", who: "web:altan", note: null }, ackKind: "dismissed" }),
+  run("ANSWERED", "2026-10-14T05:00:00.000Z", { result: ASKS, acknowledged: { at: "x", who: "web:robin", note: null }, ackKind: "answered" }),
+  run("DISMISSED", "2026-10-13T05:00:00.000Z", { result: ASKS, acknowledged: { at: "x", who: "web:robin", note: null }, ackKind: "dismissed" }),
   run("OPEN", "2026-10-12T05:00:00.000Z", { result: ASKS }),
   run("RUNNING", "2026-10-15T09:00:00.000Z", { phase: "running", outcome: null, endedAt: null }),
   run("FAILED", "2026-10-11T05:00:00.000Z", { outcome: "failed" }),
@@ -125,9 +125,9 @@ test("the ack filter: answered and dismissed read the first acknowledgement, ope
   assert.deepEqual(find({ ack: "answered" }, LIST), ["ANSWERED"]);
   assert.deepEqual(find({ ack: "dismissed" }, LIST), ["DISMISSED"]);
   assert.deepEqual(find({ ack: "open" }, LIST), ["OPEN"]);
-  const seen = run("SEEN", "2026-10-10T05:00:00.000Z", { outcome: "failed", acknowledged: { at: "x", who: "web:altan", note: null }, ackKind: "dismissed" });
+  const seen = run("SEEN", "2026-10-10T05:00:00.000Z", { outcome: "failed", acknowledged: { at: "x", who: "web:robin", note: null }, ackKind: "dismissed" });
   assert.deepEqual(find({ ack: "dismissed" }, [...LIST, seen]), ["DISMISSED"], "the seen-it ack of a failed run asked no question, so it is no dismissal");
-  const older = run("OLDER", "2026-10-09T05:00:00.000Z", { result: ASKS, acknowledged: { at: "x", who: "web:altan", note: null } });
+  const older = run("OLDER", "2026-10-09T05:00:00.000Z", { result: ASKS, acknowledged: { at: "x", who: "web:robin", note: null } });
   assert.deepEqual(find({ ack: "answered" }, [older]), ["OLDER"], "a row that was acknowledged with no kind reads as answered, as its chip does");
   const superseded = [run("NEW", "2026-10-15T10:00:00.000Z"), run("OLD", "2026-10-14T10:00:00.000Z", { result: ASKS })];
   assert.deepEqual(find({ ack: "open" }, superseded), ["OLD"], "an ask a newer run replaced is still one nobody decided on");

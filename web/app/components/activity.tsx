@@ -176,7 +176,7 @@ interface SentenceLineProps {
   project: string;
 }
 
-/** A sentence of the run page's header with its run as a link: "Follow-up of <run>, started by web:altan at 09:12." */
+/** A sentence of the run page's header with its run as a link: "Follow-up of <run>, started by web:robin at 09:12." */
 export function SentenceLine({ sentence, project }: SentenceLineProps): React.ReactNode {
   return (
     <p className="break-words">

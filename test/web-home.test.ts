@@ -70,7 +70,7 @@ function entry(kind: ProjectActivityEntry["kind"], at: string, extra: Partial<Pr
   return {
     project: "shop",
     at,
-    who: "web:altan",
+    who: "web:robin",
     actor: "web",
     kind,
     item: { type: "run", id: extra.run ?? "01RUN", title: `Title of ${slug}` },
@@ -82,7 +82,7 @@ function entry(kind: ProjectActivityEntry["kind"], at: string, extra: Partial<Pr
 }
 
 function start(extra: Partial<PendingStart> = {}): PendingStart {
-  return { id: "p1", at: "2026-10-15T09:12:00.000Z", who: "web:altan", kind: "follow-up", project: "shop", ritual: "report", parent: "01PARENT", host: "host-b", state: "starting", ...extra };
+  return { id: "p1", at: "2026-10-15T09:12:00.000Z", who: "web:robin", kind: "follow-up", project: "shop", ritual: "report", parent: "01PARENT", host: "host-b", state: "starting", ...extra };
 }
 
 const REPORT = ritual("report");
@@ -92,10 +92,10 @@ const receipts = (rows: readonly DoneRow[]): DoneReceipt[] => rows.filter((row) 
 const pendings = (rows: readonly DoneRow[]): DonePending[] => rows.filter((row) => row.kind === "pending");
 
 test("an answer reads who, when, how many answers wait and when the next run is", () => {
-  const answered = entry("ack-answered", "2026-10-15T09:12:00.000Z", { text: "Answered by web:altan", detail: ["Q1: yes", "Q2: no"], run: "01ASKED" });
+  const answered = entry("ack-answered", "2026-10-15T09:12:00.000Z", { text: "Answered by web:robin", detail: ["Q1: yes", "Q2: no"], run: "01ASKED" });
   const [row] = receipts(doneLately(status([SHOP]), [], [answered], NOW));
   assert.ok(row);
-  assert.match(row.text, /^Answered by web:altan at 09:12, 2 answers wait for the next run, /u);
+  assert.match(row.text, /^Answered by web:robin at 09:12, 2 answers wait for the next run, /u);
   assert.match(row.text, /16 Oct 05:00/u, "the next run of the ritual");
   assert.equal(row.href, "/w/shop/runs/01ASKED", "the row opens the answered run");
   assert.deepEqual(row.links, [{ text: "History", href: "/w/shop/rituals/report" }]);
@@ -112,69 +112,69 @@ test("an answer on a ritual darius does not run (no skill, mode off) still leave
 });
 
 test("close dismissals of one ritual by one person read as one row: Dismissed 3 asks", () => {
-  const dismissals = ["09:00:00", "09:00:20", "09:00:40"].map((time, index) => entry("ack-dismissed", `2026-10-15T${time}.000Z`, { text: `Dismissed by web:altan`, tone: "idle", run: `01ASK${index}` }));
-  const lone = entry("ack-dismissed", "2026-10-15T07:00:00.000Z", { text: "Dismissed by web:altan", tone: "idle", run: "01LONE" });
+  const dismissals = ["09:00:00", "09:00:20", "09:00:40"].map((time, index) => entry("ack-dismissed", `2026-10-15T${time}.000Z`, { text: `Dismissed by web:robin`, tone: "idle", run: `01ASK${index}` }));
+  const lone = entry("ack-dismissed", "2026-10-15T07:00:00.000Z", { text: "Dismissed by web:robin", tone: "idle", run: "01LONE" });
   const rows = receipts(doneLately(status([SHOP]), [], [...dismissals, lone], NOW));
   assert.equal(rows.length, 2);
-  assert.match(rows[0]?.text ?? "", /^Dismissed 3 asks by web:altan at 09:00/u);
-  assert.match(rows[1]?.text ?? "", /^Dismissed by web:altan at 07:00/u);
+  assert.match(rows[0]?.text ?? "", /^Dismissed 3 asks by web:robin at 09:00/u);
+  assert.match(rows[1]?.text ?? "", /^Dismissed by web:robin at 07:00/u);
 });
 
 test("a note on a failed run leaves a receipt with the note", () => {
-  const noted = entry("ack-note", "2026-10-15T09:00:00.000Z", { text: "Noted by web:altan: disk was full", tone: "idle" });
+  const noted = entry("ack-note", "2026-10-15T09:00:00.000Z", { text: "Noted by web:robin: disk was full", tone: "idle" });
   const [row] = receipts(doneLately(status([SHOP]), [], [noted], NOW));
-  assert.equal(row?.text, "Noted by web:altan at 09:00: disk was full");
+  assert.equal(row?.text, "Noted by web:robin at 09:00: disk was full");
 });
 
 test("a follow-up says where it runs, then that it is done and how many things changed", () => {
-  const followed = entry("follow-up-started", "2026-10-15T09:12:00.000Z", { text: "Follow-up of 01PARENT started by web:altan: approved Q2", run: "01CHILD", item: { type: "run", id: "01CHILD", title: "Title of report" } });
+  const followed = entry("follow-up-started", "2026-10-15T09:12:00.000Z", { text: "Follow-up of 01PARENT started by web:robin: approved Q2", run: "01CHILD", item: { type: "run", id: "01CHILD", title: "Title of report" } });
   const started = start({ state: "started", run: "01CHILD" });
   const running = project("shop", [REPORT], [run("01CHILD", "ritual/report", "2026-10-15T09:12:00.000Z", { phase: "running", outcome: null, endedAt: null, followUpOf: "01PARENT" })]);
-  assert.equal(receipts(doneLately(status([running]), [started], [followed], NOW))[0]?.text, "Follow-up of 01PARENT started by web:altan at 09:12: approved Q2, running on host-b");
+  assert.equal(receipts(doneLately(status([running]), [started], [followed], NOW))[0]?.text, "Follow-up of 01PARENT started by web:robin at 09:12: approved Q2, running on host-b");
   const finished = project("shop", [REPORT], [run("01CHILD", "ritual/report", "2026-10-15T09:12:00.000Z", { followUpOf: "01PARENT", result: { status: "ok", questions: 0, open: { critical: 0, high: 0, medium: 0, low: 0, info: 0 }, fixed: 2 } })]);
-  assert.equal(receipts(doneLately(status([finished]), [started], [followed], NOW))[0]?.text, "Follow-up of 01PARENT started by web:altan at 09:12: approved Q2, done, 2 changed");
+  assert.equal(receipts(doneLately(status([finished]), [started], [followed], NOW))[0]?.text, "Follow-up of 01PARENT started by web:robin at 09:12: approved Q2, done, 2 changed");
   assert.equal(pendings(doneLately(status([finished]), [started], [followed], NOW)).length, 0, "a start that has its run is not shown twice");
 });
 
 test("a run started by Send and run now joins the answer's receipt and shows once", () => {
-  const answered = entry("ack-answered", "2026-10-15T09:12:00.000Z", { text: "Answered by web:altan", detail: ["Q1: yes"], run: "01ASKED" });
-  const started = entry("run-started", "2026-10-15T09:12:03.000Z", { text: "Run started by web:altan", detail: ["Read 1 answer"], run: "01NEW", tone: "run" });
+  const answered = entry("ack-answered", "2026-10-15T09:12:00.000Z", { text: "Answered by web:robin", detail: ["Q1: yes"], run: "01ASKED" });
+  const started = entry("run-started", "2026-10-15T09:12:03.000Z", { text: "Run started by web:robin", detail: ["Read 1 answer"], run: "01NEW", tone: "run" });
   const rows = doneLately(status([SHOP]), [], [started, answered], NOW);
   const found = receipts(rows);
   assert.equal(found.length, 1);
-  assert.equal(found[0]?.text, "Answered by web:altan at 09:12, run 01NEW started with it");
+  assert.equal(found[0]?.text, "Answered by web:robin at 09:12, run 01NEW started with it");
   assert.deepEqual(found[0]?.links.map((link) => link.href), ["/w/shop/rituals/report", "/w/shop/runs/01NEW"]);
 });
 
 test("a run the web started after an answer, apart from the answer, says so", () => {
-  const started = entry("run-started", "2026-10-15T09:12:03.000Z", { text: "Run started by web:altan", detail: ["Read 1 answer"], run: "01NEW", tone: "run" });
-  assert.equal(receipts(doneLately(status([SHOP]), [], [started], NOW))[0]?.text, "Run started by web:altan at 09:12, after your answer");
+  const started = entry("run-started", "2026-10-15T09:12:03.000Z", { text: "Run started by web:robin", detail: ["Read 1 answer"], run: "01NEW", tone: "run" });
+  assert.equal(receipts(doneLately(status([SHOP]), [], [started], NOW))[0]?.text, "Run started by web:robin at 09:12, after your answer");
 });
 
 test("a run that read a dismissal, started by the timer or the CLI, is not a decision and shows no row", () => {
   const byTimer = entry("run-started", "2026-10-15T09:00:00.000Z", { text: "Run started by timer", who: "timer", actor: "timer", detail: ["Read 1 answer"], run: "01TIMED" });
-  const byCli = entry("run-started", "2026-10-15T09:01:00.000Z", { text: "Run started by altan", who: "altan", actor: "cli", detail: ["Read 1 answer"], run: "01HAND" });
+  const byCli = entry("run-started", "2026-10-15T09:01:00.000Z", { text: "Run started by robin", who: "robin", actor: "cli", detail: ["Read 1 answer"], run: "01HAND" });
   assert.deepEqual(receipts(doneLately(status([SHOP]), [], [byTimer, byCli], NOW)), []);
 });
 
 test("a run id in a sentence shows its last eight characters", () => {
-  const followed = entry("follow-up-started", "2026-10-15T09:12:00.000Z", { text: "Follow-up of 01M4ZKEABA7FKHCP8XSJBSBDCF started by web:altan", run: "01CHILD" });
-  assert.equal(receipts(doneLately(status([SHOP]), [], [followed], NOW))[0]?.text, "Follow-up of SJBSBDCF started by web:altan at 09:12");
+  const followed = entry("follow-up-started", "2026-10-15T09:12:00.000Z", { text: "Follow-up of 01M4ZKEABA7FKHCP8XSJBSBDCF started by web:robin", run: "01CHILD" });
+  assert.equal(receipts(doneLately(status([SHOP]), [], [followed], NOW))[0]?.text, "Follow-up of SJBSBDCF started by web:robin at 09:12");
 });
 
 test("a check and a finding close by a person show; a check by the timer does not", () => {
-  const checkedByPerson = entry("vigil-swept", "2026-10-15T09:00:00.000Z", { text: "Checked by web:altan: held", item: { type: "vigil", id: "soak", title: "Vigil soak" }, links: { vigil: "soak" }, run: undefined });
+  const checkedByPerson = entry("vigil-swept", "2026-10-15T09:00:00.000Z", { text: "Checked by web:robin: held", item: { type: "vigil", id: "soak", title: "Vigil soak" }, links: { vigil: "soak" }, run: undefined });
   const checkedByTimer = entry("vigil-swept", "2026-10-15T08:00:00.000Z", { text: "Checked by timer: held", who: "timer", actor: "timer", item: { type: "vigil", id: "soak", title: "Vigil soak" }, links: { vigil: "soak" }, run: undefined });
-  const closed = entry("finding-closed", "2026-10-15T07:00:00.000Z", { text: "Finding abc closed by web:altan: fixed", item: { type: "finding", id: "abc", title: "abc" }, links: { finding: "abc" }, run: undefined, tone: "idle" });
+  const closed = entry("finding-closed", "2026-10-15T07:00:00.000Z", { text: "Finding abc closed by web:robin: fixed", item: { type: "finding", id: "abc", title: "abc" }, links: { finding: "abc" }, run: undefined, tone: "idle" });
   const rows = receipts(doneLately(status([project("shop", [REPORT], [], [vigil("soak")])]), [], [checkedByTimer, checkedByPerson, closed], NOW));
-  assert.deepEqual(rows.map((row) => row.text), ["Checked by web:altan at 09:00: held", "Finding abc closed by web:altan at 07:00: fixed"]);
+  assert.deepEqual(rows.map((row) => row.text), ["Checked by web:robin at 09:00: held", "Finding abc closed by web:robin at 07:00: fixed"]);
   assert.equal(rows[0]?.item, "vigil");
   assert.equal(rows[0]?.href, "/w/shop/vigils/soak");
   assert.equal(rows[1]?.href, "/w/shop/findings");
 });
 
 test("a refused start sits on top with its sentence, whatever the other rows say", () => {
-  const answered = entry("ack-answered", "2026-10-15T09:20:00.000Z", { text: "Answered by web:altan", detail: ["Q1: y"] });
+  const answered = entry("ack-answered", "2026-10-15T09:20:00.000Z", { text: "Answered by web:robin", detail: ["Q1: y"] });
   const rows = doneLately(status([SHOP]), [start({ at: "2026-10-15T09:12:00.000Z", state: "refused", sentence: "run is still running" })], [answered], NOW);
   assert.deepEqual(rows.map((row) => row.kind), ["pending", "receipt"]);
   const top = pendings(rows)[0];
@@ -213,7 +213,7 @@ test("Now shows a pending check as Checking and a pending run as Starting, with 
   ]);
   assert.equal(rows[1]?.item, "vigil");
   assert.equal(rows[1]?.href, "/w/shop/vigils/soak");
-  assert.equal(JSON.stringify(rows).includes("web:altan"), false);
+  assert.equal(JSON.stringify(rows).includes("web:robin"), false);
   assert.equal(JSON.stringify(rows).includes("host-b"), false);
 });
 
@@ -231,7 +231,7 @@ test("Now shows no row for a check whose flagged card in Needs you draws its own
 });
 
 test("Done lately keeps the newest rows only, one line each: no extract, no second line", () => {
-  const notes = Array.from({ length: DONE_ROWS + 4 }, (_, index) => entry("ack-note", `2026-10-15T09:${String(10 + index).padStart(2, "0")}:00.000Z`, { text: `Noted by web:altan: n${index}`, tone: "idle", run: `01RUN${index}` }));
+  const notes = Array.from({ length: DONE_ROWS + 4 }, (_, index) => entry("ack-note", `2026-10-15T09:${String(10 + index).padStart(2, "0")}:00.000Z`, { text: `Noted by web:robin: n${index}`, tone: "idle", run: `01RUN${index}` }));
   const view = homeView(status([SHOP]), () => null, undefined, { activity: notes, pending: [] });
   assert.equal(view.doneLately.length, DONE_ROWS);
   assert.equal(view.doneLately[0]?.at, "2026-10-15T09:21:00.000Z", "the newest first");
@@ -273,9 +273,9 @@ test("a refused or lost start shows the sentence and a Try again link to the par
 });
 
 test("only the last 24 hours show, newest first", () => {
-  const old = entry("ack-note", "2026-10-14T09:00:00.000Z", { text: "Noted by web:altan: old", tone: "idle" });
-  const edge = entry("ack-note", "2026-10-14T09:31:00.000Z", { text: "Noted by web:altan: edge", tone: "idle" });
-  const fresh = entry("ack-note", "2026-10-15T09:00:00.000Z", { text: "Noted by web:altan: fresh", tone: "idle" });
+  const old = entry("ack-note", "2026-10-14T09:00:00.000Z", { text: "Noted by web:robin: old", tone: "idle" });
+  const edge = entry("ack-note", "2026-10-14T09:31:00.000Z", { text: "Noted by web:robin: edge", tone: "idle" });
+  const fresh = entry("ack-note", "2026-10-15T09:00:00.000Z", { text: "Noted by web:robin: fresh", tone: "idle" });
   const rows = receipts(doneLately(status([SHOP]), [], [fresh, old, edge], NOW));
   assert.deepEqual(rows.map((row) => row.text.split(": ")[1]), ["fresh", "edge"]);
   assert.equal(pendings(doneLately(status([SHOP]), [start({ at: "2026-10-14T09:00:00.000Z" })], [], NOW)).length, 0);
@@ -283,7 +283,7 @@ test("only the last 24 hours show, newest first", () => {
 
 test("the self-test workspace is left out unless the scope shows it, and a workspace scope keeps only its own rows", () => {
   const selftest = project("darius-selftest", [REPORT]);
-  const note = (name: string) => entry("ack-note", "2026-10-15T09:00:00.000Z", { project: name, text: "Noted by web:altan: x", tone: "idle" });
+  const note = (name: string) => entry("ack-note", "2026-10-15T09:00:00.000Z", { project: name, text: "Noted by web:robin: x", tone: "idle" });
   const all = status([SHOP, selftest]);
   assert.deepEqual(receipts(doneLately(all, [], [note("shop"), note("darius-selftest")], NOW)).map((row) => row.project), ["shop"]);
   assert.deepEqual(receipts(doneLately(all, [], [note("shop"), note("darius-selftest")], NOW, { scope: { workspace: "darius-selftest", includeSelftest: false } })).map((row) => row.project), ["darius-selftest"]);
@@ -293,19 +293,19 @@ test("a finished run keeps its card; a decision on that run replaces the card wi
   const finished = run("01DONE", "ritual/report", "2026-10-15T05:00:00.000Z");
   const withRun = project("shop", [REPORT], [finished]);
   assert.deepEqual(doneLately(status([withRun]), [], [], NOW).map((row) => row.kind), ["run"]);
-  const dismissed = entry("ack-dismissed", "2026-10-15T09:00:00.000Z", { text: "Dismissed by web:altan", tone: "idle", run: "01DONE" });
+  const dismissed = entry("ack-dismissed", "2026-10-15T09:00:00.000Z", { text: "Dismissed by web:robin", tone: "idle", run: "01DONE" });
   assert.deepEqual(doneLately(status([withRun]), [], [dismissed], NOW).map((row) => row.kind), ["receipt"]);
 });
 
 test("a receipt depends on its inputs alone: the same input gives the same rows", () => {
-  const answered = entry("ack-answered", "2026-10-15T09:12:00.000Z", { text: "Answered by web:altan", detail: ["Q1: yes"] });
+  const answered = entry("ack-answered", "2026-10-15T09:12:00.000Z", { text: "Answered by web:robin", detail: ["Q1: yes"] });
   const input = [status([SHOP]), [start()], [answered], NOW] as const;
   assert.deepEqual(doneLately(...input), doneLately(...input));
 });
 
 test("receiptText names the ledger's who; pendingText never shows the raw who, only where the ask came from", () => {
-  const answered = entry("ack-answered", "2026-10-15T09:12:00.000Z", { text: "Answered by web:altan; note: later", detail: [] });
-  assert.equal(receiptText(answered, NO_FACTS, { offset: 120 }), "Answered by web:altan at 11:12; note: later");
+  const answered = entry("ack-answered", "2026-10-15T09:12:00.000Z", { text: "Answered by web:robin; note: later", detail: [] });
+  assert.equal(receiptText(answered, NO_FACTS, { offset: 120 }), "Answered by web:robin at 11:12; note: later");
   assert.equal(pendingText(start({ kind: "resume" }), { offset: 0 }), "Starting a resume on host-b, asked 09:12");
   assert.equal(pendingText(start({ kind: "resume", from: "web" }), { offset: 0 }), "Starting a resume on host-b, asked 09:12 from the web");
   assert.equal(pendingText(start({ kind: "vigil-check", from: "web" }), { offset: 0 }), "Checking on host-b, asked 09:12 from the web", "a vigil is checking, a run is starting");
@@ -315,10 +315,10 @@ test("receiptText names the ledger's who; pendingText never shows the raw who, o
 // --- Now ----------------------------------------------------------------------------------
 
 test("Now labels a follow-up with its parent run and a run an answer started with the answered run", () => {
-  const follow = run("01FOLLOWCHILD0000000000AA", "ritual/report", "2026-10-15T09:20:00.000Z", { phase: "running", outcome: null, endedAt: null, followUpOf: "01PARENT0000000000000000AA", who: "web:altan", startedBy: "web" });
-  const after = run("01AFTERANSWER00000000000AA", "ritual/report", "2026-10-15T09:25:00.000Z", { phase: "running", outcome: null, endedAt: null, who: "web:altan", startedBy: "web" });
-  const answered = entry("ack-answered", "2026-10-15T09:24:50.000Z", { text: "Answered by web:altan", detail: ["Q1: y"], run: "01ASKED" });
-  const started = entry("run-started", "2026-10-15T09:25:00.000Z", { text: "Run started by web:altan", detail: ["Read 1 answer"], run: after.run, tone: "run" });
+  const follow = run("01FOLLOWCHILD0000000000AA", "ritual/report", "2026-10-15T09:20:00.000Z", { phase: "running", outcome: null, endedAt: null, followUpOf: "01PARENT0000000000000000AA", who: "web:robin", startedBy: "web" });
+  const after = run("01AFTERANSWER00000000000AA", "ritual/report", "2026-10-15T09:25:00.000Z", { phase: "running", outcome: null, endedAt: null, who: "web:robin", startedBy: "web" });
+  const answered = entry("ack-answered", "2026-10-15T09:24:50.000Z", { text: "Answered by web:robin", detail: ["Q1: y"], run: "01ASKED" });
+  const started = entry("run-started", "2026-10-15T09:25:00.000Z", { text: "Run started by web:robin", detail: ["Read 1 answer"], run: after.run, tone: "run" });
   const view = homeView(status([project("shop", [REPORT], [follow, after])]), () => null, undefined, { activity: [started, answered], pending: [] });
   const notes = Object.fromEntries(view.now.map((row) => [row.id, row.note]));
   assert.deepEqual(notes[follow.run], { text: "follow-up of 000000AA", href: "/w/shop/runs/01PARENT0000000000000000AA" });
@@ -337,11 +337,11 @@ test("homeView without a feed has an empty Done lately and no Now notes", () => 
 test("a finished follow-up and a finished run-now run have no card besides their receipt", () => {
   const parentRun = run("01PARENT", "ritual/report", "2026-10-15T05:00:00.000Z");
   const childRun = run("01CHILD", "ritual/report", "2026-10-15T09:12:00.000Z", { followUpOf: "01PARENT" });
-  const followed = entry("follow-up-started", "2026-10-15T09:12:00.000Z", { text: "Follow-up of 01PARENT started by web:altan", run: "01CHILD" });
+  const followed = entry("follow-up-started", "2026-10-15T09:12:00.000Z", { text: "Follow-up of 01PARENT started by web:robin", run: "01CHILD" });
   assert.deepEqual(doneLately(status([project("shop", [REPORT], [childRun, parentRun])]), [], [followed], NOW).map((row) => row.kind), ["receipt"], "the child is the newest run, and its receipt stands for it");
   assert.deepEqual(doneLately(status([project("shop", [REPORT], [childRun, parentRun])]), [], [], NOW).map((row) => row.kind), ["run"], "without the receipt the card shows");
-  const answered = entry("ack-answered", "2026-10-15T09:12:00.000Z", { text: "Answered by web:altan", detail: ["Q1: y"], run: "01ASKED" });
-  const started = entry("run-started", "2026-10-15T09:12:03.000Z", { text: "Run started by web:altan", detail: ["Read 1 answer"], run: "01NEW", tone: "run" });
+  const answered = entry("ack-answered", "2026-10-15T09:12:00.000Z", { text: "Answered by web:robin", detail: ["Q1: y"], run: "01ASKED" });
+  const started = entry("run-started", "2026-10-15T09:12:03.000Z", { text: "Run started by web:robin", detail: ["Read 1 answer"], run: "01NEW", tone: "run" });
   const newest = run("01NEW", "ritual/report", "2026-10-15T09:12:03.000Z");
   const rows = doneLately(status([project("shop", [REPORT], [newest])]), [], [started, answered], NOW);
   assert.deepEqual(rows.map((row) => row.kind), ["receipt"], "the run the answer started shows once, in the answer's receipt");
@@ -353,10 +353,10 @@ test("a refusal sentence that ends in a period does not get a second one", () =>
 });
 
 test("a run whose start line was written by a clock a little behind still counts as the reader of the answer", () => {
-  const answered = entry("ack-answered", "2026-10-15T09:12:00.000Z", { text: "Answered by web:altan", detail: ["Q1: y"], run: "01ASKED" });
-  const started = entry("run-started", "2026-10-15T09:11:50.000Z", { text: "Run started by web:altan", detail: ["Read 1 answer"], run: "01NEW", tone: "run" });
-  assert.equal(receipts(doneLately(status([SHOP]), [], [started, answered], NOW))[0]?.text, "Answered by web:altan at 09:12, run 01NEW started with it");
-  const running = run("01NEW", "ritual/report", "2026-10-15T09:11:50.000Z", { phase: "running", outcome: null, endedAt: null, who: "web:altan", startedBy: "web" });
+  const answered = entry("ack-answered", "2026-10-15T09:12:00.000Z", { text: "Answered by web:robin", detail: ["Q1: y"], run: "01ASKED" });
+  const started = entry("run-started", "2026-10-15T09:11:50.000Z", { text: "Run started by web:robin", detail: ["Read 1 answer"], run: "01NEW", tone: "run" });
+  assert.equal(receipts(doneLately(status([SHOP]), [], [started, answered], NOW))[0]?.text, "Answered by web:robin at 09:12, run 01NEW started with it");
+  const running = run("01NEW", "ritual/report", "2026-10-15T09:11:50.000Z", { phase: "running", outcome: null, endedAt: null, who: "web:robin", startedBy: "web" });
   const view = homeView(status([project("shop", [REPORT], [running])]), () => null, undefined, { activity: [started, answered], pending: [] });
   assert.deepEqual(view.now[0]?.note, { text: "after your answer", href: "/w/shop/runs/01ASKED" });
 });

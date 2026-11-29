@@ -57,13 +57,13 @@ async function seed(): Promise<{ parent: string; child: string }> {
   const parent = JSON.parse(await cli(runCommand, ["start", "heartbeat", "--json"])).run;
   const block = JSON.stringify({ v: 1, status: "attention", summary: "checked", questions: [{ text: "Apply it?" }, { text: "Which branch?" }] });
   await cli(runCommand, ["complete", parent, "--outcome", "complete", "--findings-stdin"], `done\n\`\`\`darius-result\n${block}\n\`\`\`\n`);
-  await cli(runCommand, ["ack", parent, "--who", "web:altan", "--answer", "1=Yes", "--answer", "2=main", "--json"]);
+  await cli(runCommand, ["ack", parent, "--who", "web:robin", "--answer", "1=Yes", "--answer", "2=main", "--json"]);
   const project = openProject(PROJECT);
   const child = ulid();
-  appendLine(project, { who: "web:altan", type: "run.started", item: "ritual/heartbeat", run: child, follow_up_of: parent, approved: [1] });
-  appendLine(project, { who: "web:altan", type: "run.completed", item: "ritual/heartbeat", run: child, outcome: "complete" });
-  recordPending({ at: new Date().toISOString(), who: "web:altan", kind: "run-now", project: PROJECT, ritual: "heartbeat", parent, host: "host-b", log: join(SANDBOX, "none.log"), offset: 0 });
-  recordPending({ at: new Date(Date.now() - 60_000).toISOString(), who: "web:altan", kind: "follow-up", project: PROJECT, ritual: "other", parent, host: "host-b", log: join(SANDBOX, "none.log"), offset: 0 });
+  appendLine(project, { who: "web:robin", type: "run.started", item: "ritual/heartbeat", run: child, follow_up_of: parent, approved: [1] });
+  appendLine(project, { who: "web:robin", type: "run.completed", item: "ritual/heartbeat", run: child, outcome: "complete" });
+  recordPending({ at: new Date().toISOString(), who: "web:robin", kind: "run-now", project: PROJECT, ritual: "heartbeat", parent, host: "host-b", log: join(SANDBOX, "none.log"), offset: 0 });
+  recordPending({ at: new Date(Date.now() - 60_000).toISOString(), who: "web:robin", kind: "follow-up", project: PROJECT, ritual: "other", parent, host: "host-b", log: join(SANDBOX, "none.log"), offset: 0 });
   return { parent, child };
 }
 
@@ -87,19 +87,19 @@ test("the ritual page shows the Starting card for a start without a run, and not
 
 test("Last decision names the answer, when it was given, and what comes next", async () => {
   const body = text(await page("/w/darius-selftest/rituals/heartbeat"));
-  assert.match(body, /Last decision: Follow-up of \w{8} started by web:altan at \d\d:\d\d: approved Q1, done \./u, "the follow-up is the newest decision");
+  assert.match(body, /Last decision: Follow-up of \w{8} started by web:robin at \d\d:\d\d: approved Q1, done \./u, "the follow-up is the newest decision");
 });
 
 test("Activity lists every event of the ritual, newest first, grouped by day, with a link to the run", async () => {
   const html = await page("/w/darius-selftest/rituals/heartbeat");
   const body = text(html);
   assert.match(body, /Activity Today /u);
-  assert.match(body, /\d\d:\d\d Answered by web:altan/u);
+  assert.match(body, /\d\d:\d\d Answered by web:robin/u);
   assert.match(body, /Run completed with 2 questions for you/u);
   assert.ok(html.includes(`/w/darius-selftest/runs/${parent}`), "a link to the run");
   assert.equal(html.includes("Show older"), false, "nothing older to load");
   const trail = body.slice(body.indexOf("Activity Today"));
-  assert.equal(trail.indexOf("Answered by web:altan") > trail.indexOf("Follow-up of"), true, "newest first: the follow-up comes before the answer");
+  assert.equal(trail.indexOf("Answered by web:robin") > trail.indexOf("Follow-up of"), true, "newest first: the follow-up comes before the answer");
   assert.equal(/Follow-up of [0-9A-Z]{26}/u.test(body), false, "a run id shows its last eight characters");
   assert.equal(html.includes(EVIL), false);
 });
@@ -112,7 +112,7 @@ test("History puts the follow-up under its parent and says who started it and wh
   const history = html.slice(html.indexOf(">History<"));
   assert.ok(history.indexOf(`/runs/${parent}"`) < history.indexOf(`/runs/${child}"`), "the follow-up sits right after its parent");
   assert.match(html, /class="rw rw-nested/u);
-  assert.match(text(html), /follow-up by web:altan, approved Q1/u);
+  assert.match(text(html), /follow-up by web:robin, approved Q1/u);
 });
 
 test("a ritual with no activity draws no Activity section, and ?days= falls back to 30", async () => {
@@ -131,13 +131,13 @@ async function seedAged(): Promise<void> {
   await cli(ritualCommand, ["add", "aged", "--title", "Aged", "--cadence", "1d"]);
   const project = openProject(PROJECT);
   const note = (daysAgo: number, said: string): void => {
-    appendLine(project, { who: "web:altan", type: "run.acknowledged", item: "ritual/aged", run: ulid(), note: said, at: new Date(Date.now() - daysAgo * DAY_MS).toISOString() });
+    appendLine(project, { who: "web:robin", type: "run.acknowledged", item: "ritual/aged", run: ulid(), note: said, at: new Date(Date.now() - daysAgo * DAY_MS).toISOString() });
   };
   note(10, "ten days old");
   note(45, "forty-five days old");
   const log = join(SANDBOX, "refused.log");
   writeFileSync(log, "darius run follow-up: run 01PARENTRUN is still running.\n");
-  const id = recordPending({ at: new Date().toISOString(), who: "web:altan", kind: "follow-up", project: PROJECT, ritual: "aged", parent: "01PARENTRUN", host: "host-b", log, offset: 0 });
+  const id = recordPending({ at: new Date().toISOString(), who: "web:robin", kind: "follow-up", project: PROJECT, ritual: "aged", parent: "01PARENTRUN", host: "host-b", log, offset: 0 });
   markEnded(id, 1);
 }
 
@@ -170,8 +170,8 @@ test("a refused start shows the CLI's sentence and a Try again link to the paren
 test("Last decision and the History notes read past the 30 day window", async () => {
   await cli(ritualCommand, ["add", "slow", "--title", "Slow", "--cadence", "1d"]);
   const project = openProject(PROJECT);
-  appendLine(project, { who: "web:altan", type: "run.acknowledged", item: "ritual/slow", run: ulid(), note: "decided long ago", at: new Date(Date.now() - 50 * DAY_MS).toISOString() });
+  appendLine(project, { who: "web:robin", type: "run.acknowledged", item: "ritual/slow", run: ulid(), note: "decided long ago", at: new Date(Date.now() - 50 * DAY_MS).toISOString() });
   const body = text(await page("/w/darius-selftest/rituals/slow"));
-  assert.match(body, /Last decision: Noted by web:altan at \d\d:\d\d: decided long ago/u);
+  assert.match(body, /Last decision: Noted by web:robin at \d\d:\d\d: decided long ago/u);
   assert.equal(body.includes("Activity Today"), false, "the timeline keeps its 30 day window");
 });

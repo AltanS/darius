@@ -299,7 +299,7 @@ function holdsMarker(dir: string): boolean {
   }
 }
 
-/** `a darius project is below: klaracase/ (cd klaracase); ` for the folders `cwd` holds, or an empty text. */
+/** `a darius project is below: acme-web/ (cd acme-web); ` for the folders `cwd` holds, or an empty text. */
 function belowHint(cwd: string): string {
   const below = projectsBelow(cwd);
   if (below.length === 0) return "";

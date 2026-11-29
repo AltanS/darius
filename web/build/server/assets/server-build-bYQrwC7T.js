@@ -14270,7 +14270,7 @@ function recommendText(decision) {
 function noteTail$1(note) {
 	return note === void 0 || note === "" ? "" : `: ${note}`;
 }
-/** "Answered by web:altan on 27 Sep: patched on the next release." One line per decision in force; empty when the candle is lit. */
+/** "Answered by web:robin on 27 Sep: patched on the next release." One line per decision in force; empty when the candle is lit. */
 function decisionLines(row, offset) {
 	const day = (iso) => shortDate(hostDate(iso, offset));
 	const lines = [];
@@ -14500,7 +14500,7 @@ function answerBefore(start, entries) {
 function shortRuns(sentence) {
 	return sentence.replaceAll(/\b[0-9A-Z]{26}\b/gu, (run) => shortRun(run));
 }
-/** "Answered by web:altan" -> "Answered by web:altan at 09:12": the time goes after the name. */
+/** "Answered by web:robin" -> "Answered by web:robin at 09:12": the time goes after the name. */
 function withTime(entry, time) {
 	const text = shortRuns(entry.text);
 	const marker = `by ${entry.who}`;
@@ -21346,7 +21346,7 @@ var DECISIONS = /* @__PURE__ */ new Set([
 	"ack-note",
 	"follow-up-started"
 ]);
-/** "approved Q2" out of "Follow-up of X started by web:altan: approved Q2; note: y": what the follow-up was told to do. */
+/** "approved Q2" out of "Follow-up of X started by web:robin: approved Q2; note: y": what the follow-up was told to do. */
 function followWhat(entry) {
 	const marker = `started by ${entry.who}: `;
 	const at = entry.text.indexOf(marker);
@@ -21381,9 +21381,9 @@ function followFacts(run) {
 }
 /**
 * The newest decision of a ritual as one sentence: an answer, a dismissal, a
-* note, or a follow-up the operator started. "Answered by web:altan at 09:12,
+* note, or a follow-up the operator started. "Answered by web:robin at 09:12,
 * 2 answers wait for the next run, Thu 05:00", or "Follow-up X started by
-* web:altan at 09:12: approved Q2, done". Null when nothing was decided.
+* web:robin at 09:12: approved Q2, done". Null when nothing was decided.
 */
 function lastDecision(entries, runs, nextRun, clock) {
 	const entry = entries.find((candidate) => DECISIONS.has(candidate.kind));
@@ -21394,7 +21394,7 @@ function lastDecision(entries, runs, nextRun, clock) {
 		readBy: entry.kind === "ack-answered" ? readerOf(entry, entries) : null
 	}, clock);
 }
-/** The note under a run in History, by run id: "follow-up by web:altan, approved Q2" and "read your answer of 09:12". */
+/** The note under a run in History, by run id: "follow-up by web:robin, approved Q2" and "read your answer of 09:12". */
 function runNotes(entries, clock) {
 	const notes = /* @__PURE__ */ new Map();
 	for (const entry of entries) {
@@ -23102,7 +23102,7 @@ function stepRun(step) {
 function stepKey(step, index) {
 	return `${String(index)}-${step.kind}-${step.at}`;
 }
-/** "Closed by web:altan on 12 Oct: known issue" while a close is in force; null otherwise. */
+/** "Closed by web:robin on 12 Oct: known issue" while a close is in force; null otherwise. */
 function closedText(row, offset) {
 	const { closed } = row;
 	if (closed === void 0) return null;
@@ -24169,7 +24169,7 @@ function leadOf(entry) {
 		title: entry.item.title
 	};
 }
-/** The sentence of an entry after its lead: "Answered by web:altan" reads "answered by web:altan". A word like "Q1" keeps its capital. */
+/** The sentence of an entry after its lead: "Answered by web:robin" reads "answered by web:robin". A word like "Q1" keeps its capital. */
 function afterLead(text) {
 	const second = text.charAt(1);
 	return second !== "" && second === second.toLowerCase() && !/\d/u.test(second) ? text.charAt(0).toLowerCase() + text.slice(1) : text;
@@ -24186,7 +24186,7 @@ function filterSentence$1(filter, project) {
 	const where = project === "" ? "every workspace" : project;
 	return `${filter.kind === "" ? "Everything that happened" : `Only "${KIND_WORDS$1[filter.kind]}" events`}${BY_WORDS$1[filter.by]} in the last ${filter.days} days in ${where}, newest first.`;
 }
-/** "Paused by web:altan until 2026-10-20: waiting" reads "... until 20 Oct: waiting". The vigil page uses it; a text without such a date is as it was. */
+/** "Paused by web:robin until 2026-10-20: waiting" reads "... until 20 Oct: waiting". The vigil page uses it; a text without such a date is as it was. */
 function untilShort(text) {
 	return text.replace(/ until (\d{4}-\d{2}-\d{2})(?=$|[:;,.\s])/u, (_all, date) => ` until ${shortDate(date)}`);
 }
@@ -24376,7 +24376,7 @@ function Timeline({ entries, project, olderHref, isCapped, lead, starting = [], 
 		]
 	});
 }
-/** A sentence of the run page's header with its run as a link: "Follow-up of <run>, started by web:altan at 09:12." */
+/** A sentence of the run page's header with its run as a link: "Follow-up of <run>, started by web:robin at 09:12." */
 function SentenceLine({ sentence, project }) {
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
 		className: "break-words",
@@ -26561,7 +26561,7 @@ function answerRuns(answers) {
 	}));
 }
 /**
-* The header of a run: "Follow-up of <parent>, started by web:altan at 09:12.",
+* The header of a run: "Follow-up of <parent>, started by web:robin at 09:12.",
 * what it was approved to do, the lines it was granted and the note. A run
 * that read an answer says which: "Started after your answer of 08:50 on run
 * <run>." (read when it started) or "Resumed with your answer of 08:50 on run

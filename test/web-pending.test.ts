@@ -49,7 +49,7 @@ function logFile(text: string): string {
 }
 
 function request(extra: Partial<PendingRequest> = {}): PendingRequest {
-  return { id: `01JREQ${String(counter).padStart(20, "0")}`, at: ASKED, who: "web:altan", kind: "follow-up", project: PROJECT, ritual: "daily", parent: PARENT, host: "host-a", log: "/nowhere", offset: 0, ...extra };
+  return { id: `01JREQ${String(counter).padStart(20, "0")}`, at: ASKED, who: "web:robin", kind: "follow-up", project: PROJECT, ritual: "daily", parent: PARENT, host: "host-a", log: "/nowhere", offset: 0, ...extra };
 }
 
 function ledgerLine(type: string, who: string, at: string, extra: { [key: string]: JsonValue } = {}): LedgerLine {
@@ -64,47 +64,47 @@ function resolve(req: PendingRequest, lines: LedgerLine[] = [], output = "", end
 const STARTED_TEXT = `darius run follow-up: started run ${CHILD} on host-a\n`;
 
 test("started: a follow-up, a run now, a resume and a vigil check each resolve from the ledger line they asked for", () => {
-  const followUp = resolve(request(), [ledgerLine("run.started", "web:altan", "2026-10-15T09:58:02.000Z", { item: "ritual/daily", run: CHILD, follow_up_of: PARENT })]);
+  const followUp = resolve(request(), [ledgerLine("run.started", "web:robin", "2026-10-15T09:58:02.000Z", { item: "ritual/daily", run: CHILD, follow_up_of: PARENT })]);
   assert.deepEqual([followUp.state, followUp.run], ["started", CHILD]);
-  const runNow = resolve(request({ kind: "run-now" }), [ledgerLine("run.started", "web:altan", "2026-10-15T09:58:02.000Z", { item: "ritual/daily", run: CHILD })]);
+  const runNow = resolve(request({ kind: "run-now" }), [ledgerLine("run.started", "web:robin", "2026-10-15T09:58:02.000Z", { item: "ritual/daily", run: CHILD })]);
   assert.deepEqual([runNow.state, runNow.run], ["started", CHILD]);
-  const resume = resolve(request({ kind: "resume" }), [ledgerLine("run.resumed", "web:altan", "2026-10-15T09:58:02.000Z", { item: "ritual/daily", run: PARENT, fresh: true })]);
+  const resume = resolve(request({ kind: "resume" }), [ledgerLine("run.resumed", "web:robin", "2026-10-15T09:58:02.000Z", { item: "ritual/daily", run: PARENT, fresh: true })]);
   assert.deepEqual([resume.state, resume.run], ["started", PARENT]);
-  const check = resolve(request({ kind: "vigil-check", vigil: "queue" }), [ledgerLine("vigil.swept", "web:altan", "2026-10-15T09:58:09.000Z", { item: "vigil/queue", outcome: "held" })]);
+  const check = resolve(request({ kind: "vigil-check", vigil: "queue" }), [ledgerLine("vigil.swept", "web:robin", "2026-10-15T09:58:09.000Z", { item: "vigil/queue", outcome: "held" })]);
   assert.equal(check.state, "started");
 });
 
 test("a line that is not the answer does not resolve: another ritual, another who, an older time, another parent", () => {
   const stray = [
-    ledgerLine("run.started", "web:altan", "2026-10-15T09:58:02.000Z", { item: "ritual/other", run: CHILD }),
+    ledgerLine("run.started", "web:robin", "2026-10-15T09:58:02.000Z", { item: "ritual/other", run: CHILD }),
     ledgerLine("run.started", "timer", "2026-10-15T09:58:03.000Z", { item: "ritual/daily", run: CHILD }),
-    ledgerLine("run.started", "web:altan", "2026-10-15T09:00:00.000Z", { item: "ritual/daily", run: CHILD }),
-    ledgerLine("run.started", "web:altan", "2026-10-15T09:58:04.000Z", { item: "ritual/daily", run: CHILD, follow_up_of: "01JOTHER0000000000000000Z" }),
+    ledgerLine("run.started", "web:robin", "2026-10-15T09:00:00.000Z", { item: "ritual/daily", run: CHILD }),
+    ledgerLine("run.started", "web:robin", "2026-10-15T09:58:04.000Z", { item: "ritual/daily", run: CHILD, follow_up_of: "01JOTHER0000000000000000Z" }),
   ];
   assert.equal(resolve(request({ kind: "run-now" }), stray).state, "starting");
   assert.equal(resolve(request({ kind: "follow-up" }), stray).state, "starting");
   assert.equal(resolve(request({ kind: "resume" }), stray).state, "starting");
-  const sweep = ledgerLine("vigil.swept", "web:altan", "2026-10-15T09:58:03.000Z", { item: "vigil/other", outcome: "held" });
+  const sweep = ledgerLine("vigil.swept", "web:robin", "2026-10-15T09:58:03.000Z", { item: "vigil/other", outcome: "held" });
   assert.equal(resolve(request({ kind: "vigil-check", vigil: "queue" }), [sweep]).state, "starting");
-  const dry = ledgerLine("vigil.swept", "web:altan", "2026-10-15T09:58:03.000Z", { item: "vigil/queue", outcome: "held", dry_run: true });
+  const dry = ledgerLine("vigil.swept", "web:robin", "2026-10-15T09:58:03.000Z", { item: "vigil/queue", outcome: "held", dry_run: true });
   assert.equal(resolve(request({ kind: "vigil-check", vigil: "queue" }), [dry]).state, "starting");
 });
 
 test("the who of a forwarded verb ends with 'via ssh' and still matches; the clock window is two minutes, for a forwarded start only", () => {
-  const forwarded = ledgerLine("run.started", "web:altan via ssh", "2026-10-15T09:58:02.000Z", { item: "ritual/daily", run: CHILD, follow_up_of: PARENT });
+  const forwarded = ledgerLine("run.started", "web:robin via ssh", "2026-10-15T09:58:02.000Z", { item: "ritual/daily", run: CHILD, follow_up_of: PARENT });
   assert.equal(resolve(request(), [forwarded]).state, "started");
-  const skewed = ledgerLine("run.started", "web:altan", new Date(Date.parse(ASKED) - CLOCK_SKEW_MS + 1000).toISOString(), { item: "ritual/daily", run: CHILD, follow_up_of: PARENT });
+  const skewed = ledgerLine("run.started", "web:robin", new Date(Date.parse(ASKED) - CLOCK_SKEW_MS + 1000).toISOString(), { item: "ritual/daily", run: CHILD, follow_up_of: PARENT });
   assert.equal(resolvePending(request(), { lines: [skewed], output: "", ended: undefined, now: NOW, isForwarded: true }).state, "started", "inside the window");
   assert.equal(resolve(request(), [skewed]).state, "starting", "on this host a line before the request is not its answer");
-  const early = ledgerLine("run.started", "web:altan", new Date(Date.parse(ASKED) - CLOCK_SKEW_MS - 1000).toISOString(), { item: "ritual/daily", run: CHILD, follow_up_of: PARENT });
+  const early = ledgerLine("run.started", "web:robin", new Date(Date.parse(ASKED) - CLOCK_SKEW_MS - 1000).toISOString(), { item: "ritual/daily", run: CHILD, follow_up_of: PARENT });
   assert.equal(resolvePending(request(), { lines: [early], output: "", ended: undefined, now: NOW, isForwarded: true }).state, "starting", "outside the window");
 });
 
 test("a second request within two minutes is not answered by the first one's line", () => {
-  const first = ledgerLine("vigil.swept", "web:altan", "2026-10-15T09:57:30.000Z", { item: "vigil/queue", outcome: "skipped", reason: "manual only" });
+  const first = ledgerLine("vigil.swept", "web:robin", "2026-10-15T09:57:30.000Z", { item: "vigil/queue", outcome: "skipped", reason: "manual only" });
   const check = request({ kind: "vigil-check", vigil: "queue" });
   assert.equal(resolve(check, [first]).state, "starting");
-  const runNow = ledgerLine("run.started", "web:altan", "2026-10-15T09:57:40.000Z", { item: "ritual/daily", run: CHILD });
+  const runNow = ledgerLine("run.started", "web:robin", "2026-10-15T09:57:40.000Z", { item: "ritual/daily", run: CHILD });
   assert.equal(resolve(request({ kind: "run-now" }), [runNow]).state, "starting");
 });
 
@@ -142,14 +142,14 @@ test("a vigil check keeps its rule: the started line of the log is not enough, t
   const output = "darius vigil sweep: started queue on host-b\n";
   assert.equal(resolvePending(check, { lines: [], output, ended: undefined, now: NOW, isForwarded: true }).state, "starting");
   assert.equal(resolvePending(check, { lines: [], output, ended: 0, now: NOW, isForwarded: true }).state, "starting");
-  const swept = ledgerLine("vigil.swept", "web:altan via ssh", "2026-10-15T09:58:20.000Z", { item: "vigil/queue", outcome: "held" });
+  const swept = ledgerLine("vigil.swept", "web:robin via ssh", "2026-10-15T09:58:20.000Z", { item: "vigil/queue", outcome: "held" });
   assert.equal(resolvePending(check, { lines: [swept], output, ended: undefined, now: NOW, isForwarded: true }).state, "started");
 });
 
 test("a start knows where it came from without parsing who", () => {
   assert.equal(resolve(request()).from, "web");
   assert.equal(resolve(request({ who: "timer" })).from, "other");
-  assert.equal(resolve(request({ who: "web:altan via the proxy" })).who, "web:altan via the proxy", "the raw who stays");
+  assert.equal(resolve(request({ who: "web:robin via the proxy" })).who, "web:robin via the proxy", "the raw who stays");
 });
 
 test("refused: an ended spawn without a start line says the CLI's sentence; no sentence says the exit code; null says it could not start", () => {
@@ -171,14 +171,14 @@ test("a warning before the start line, or text with no end, stays starting; afte
 
 test("a late start beats lost", () => {
   const old = Date.parse(ASKED) + STARTING_MS + 60_000;
-  const late = ledgerLine("run.started", "web:altan", new Date(old - 1000).toISOString(), { item: "ritual/daily", run: CHILD, follow_up_of: PARENT });
+  const late = ledgerLine("run.started", "web:robin", new Date(old - 1000).toISOString(), { item: "ritual/daily", run: CHILD, follow_up_of: PARENT });
   assert.equal(resolve(request(), [], "", undefined, old).state, "lost");
   assert.equal(resolve(request(), [late], "", undefined, old).state, "started");
 });
 
 test("a skipped sweep is refused with its reason: from the ledger line, and from the --json result after a start line", () => {
   const check = request({ kind: "vigil-check", vigil: "queue" });
-  const skipped = ledgerLine("vigil.swept", "web:altan", "2026-10-15T09:58:09.000Z", { item: "vigil/queue", outcome: "skipped", reason: "the vigil is heavy; pass --include-heavy" });
+  const skipped = ledgerLine("vigil.swept", "web:robin", "2026-10-15T09:58:09.000Z", { item: "vigil/queue", outcome: "skipped", reason: "the vigil is heavy; pass --include-heavy" });
   const fromLedger = resolve(check, [skipped]);
   assert.deepEqual([fromLedger.state, fromLedger.sentence], ["refused", "the vigil is heavy; pass --include-heavy"]);
   const log = `darius vigil sweep: started queue on host-a\n${JSON.stringify({ ok: true, skipped: { detail: "manual only" } })}\n`;
@@ -192,7 +192,7 @@ test("every sentence is masked", () => {
   const refused = resolve(request(), [], `darius run follow-up: push failed with token=${token}\n`, 1);
   assert.ok(!(refused.sentence ?? "").includes(token), refused.sentence);
   assert.ok((refused.sentence ?? "").includes("[masked]"));
-  const skipped = ledgerLine("vigil.swept", "web:altan", "2026-10-15T09:58:09.000Z", { item: "vigil/queue", outcome: "skipped", reason: `held by ${token}` });
+  const skipped = ledgerLine("vigil.swept", "web:robin", "2026-10-15T09:58:09.000Z", { item: "vigil/queue", outcome: "skipped", reason: `held by ${token}` });
   assert.ok(!(resolve(request({ kind: "vigil-check", vigil: "queue" }), [skipped]).sentence ?? "").includes(token));
   const lost = resolve(request(), [], `api_key=${token}\n`, undefined, Date.parse(ASKED) + STARTING_MS + 1000);
   assert.ok(!(lost.sentence ?? "").includes(token));
@@ -209,7 +209,7 @@ test("logSince reads the text after the offset, and the whole log when it is sho
 // --- the file ------------------------------------------------------------------------------
 
 function input(extra: Partial<PendingInput> = {}): PendingInput {
-  return { at: new Date().toISOString(), who: "web:altan", kind: "follow-up", project: PROJECT, parent: PARENT, host: "host-a", log: "/nowhere", offset: 0, ...extra };
+  return { at: new Date().toISOString(), who: "web:robin", kind: "follow-up", project: PROJECT, parent: PARENT, host: "host-a", log: "/nowhere", offset: 0, ...extra };
 }
 
 test("the registry is <state dir>/web/pending-starts.jsonl, outside every project folder", () => {
@@ -270,7 +270,7 @@ test("pendingStarts lists the last 24 hours, newest first, for one project or al
     const views: string[] = [];
     const view = (name: string): LedgerLine[] => {
       views.push(name);
-      return name === "beta" ? [{ ...ledgerLine("run.started", "web:altan", at(30 * 60_000 + 5_000), { item: "ritual/daily", run: CHILD, follow_up_of: PARENT }), project: "beta" }] : [];
+      return name === "beta" ? [{ ...ledgerLine("run.started", "web:robin", at(30 * 60_000 + 5_000), { item: "ritual/daily", run: CHILD, follow_up_of: PARENT }), project: "beta" }] : [];
     };
     const all = pendingStarts(null, view, new Date(at(60 * 60_000)));
     assert.deepEqual(all.map((one) => [one.id, one.state]), [[second, "started"], [first, "lost"]]);
@@ -296,7 +296,7 @@ test("several processes write while another compacts: no line is lost", async ()
       "if (wait > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);",
       "for (let n = 0; n < 12; n += 1) {",
       '  const old = n % 3 === 0 ? new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString() : new Date().toISOString();',
-      '  const id = recordPending({ at: old, who: "web:altan", kind: "follow-up", project: "p", parent: process.env.TAG + "-" + n, host: "h", log: "/x", offset: 0 });',
+      '  const id = recordPending({ at: old, who: "web:robin", kind: "follow-up", project: "p", parent: process.env.TAG + "-" + n, host: "h", log: "/x", offset: 0 });',
       "  markEnded(id, 0);",
       "}",
     ].join("\n"),
@@ -337,15 +337,15 @@ test("pendingActivity: starting, refused and lost make entries; a started one do
     resolve(request({ id: "01JA", kind: "follow-up" })),
     resolve(request({ id: "01JB", kind: "run-now", parent: undefined, at: "2026-10-15T09:50:00.000Z" }), [], "darius run now: the ritual is paused\n", 1),
     resolve(request({ id: "01JC", kind: "vigil-check", vigil: "queue", ritual: undefined, parent: undefined, at: "2026-10-15T09:40:00.000Z" }), [], "noise\n", undefined, NOW + STARTING_MS),
-    resolve(request({ id: "01JD" }), [ledgerLine("run.started", "web:altan", "2026-10-15T09:58:02.000Z", { item: "ritual/daily", run: CHILD, follow_up_of: PARENT })]),
+    resolve(request({ id: "01JD" }), [ledgerLine("run.started", "web:robin", "2026-10-15T09:58:02.000Z", { item: "ritual/daily", run: CHILD, follow_up_of: PARENT })]),
   ];
   const entries = pendingActivity(starts, { titleOf: (type, id) => (type === "ritual" && id === "daily" ? "Daily" : undefined) });
   assert.deepEqual(entries.map((entry) => entry.kind), ["start-requested", "start-refused", "start-lost"].toSorted((left, right) => entries.findIndex((one) => one.kind === left) - entries.findIndex((one) => one.kind === right)));
   assert.equal(entries.length, 3);
   const byKind = new Map(entries.map((entry) => [entry.kind, entry]));
-  assert.equal(byKind.get("start-requested")?.text, "Follow-up of 01JPARENT0000000000000000A asked by web:altan on host-a: starting");
+  assert.equal(byKind.get("start-requested")?.text, "Follow-up of 01JPARENT0000000000000000A asked by web:robin on host-a: starting");
   assert.equal(byKind.get("start-requested")?.tone, "wait");
-  assert.equal(byKind.get("start-refused")?.text, "Run now of daily refused for web:altan: the ritual is paused");
+  assert.equal(byKind.get("start-refused")?.text, "Run now of daily refused for web:robin: the ritual is paused");
   assert.equal(byKind.get("start-refused")?.tone, "bad");
   assert.equal(byKind.get("start-refused")?.item.type, "ritual");
   assert.ok(byKind.get("start-lost")?.text.endsWith("no start seen after 15 minutes; last line: noise"));
@@ -374,7 +374,7 @@ test("WebContext.pending and WebContext.activity show a start that has no ledger
   assert.equal(waiting[0]?.project, "ctx-shop");
   assert.equal(ctx.activity("ctx-shop", { ritual: "other" }).filter((entry) => entry.kind === "start-requested").length, 0);
 
-  appendLine(store, { who: "web:altan", type: "run.started", item: "ritual/daily", run: CHILD, follow_up_of: PARENT });
+  appendLine(store, { who: "web:robin", type: "run.started", item: "ritual/daily", run: CHILD, follow_up_of: PARENT });
   assert.deepEqual(ctx.pending("ctx-shop").map((one) => [one.id, one.state, one.run]), [[id, "started", CHILD]]);
   assert.equal(ctx.activity("ctx-shop").filter((entry) => entry.kind === "start-requested").length, 0, "the ledger line is its entry now");
   assert.ok(ctx.activity("ctx-shop").some((entry) => entry.kind === "follow-up-started"));

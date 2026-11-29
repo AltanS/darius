@@ -66,7 +66,7 @@ export function shortRuns(sentence: string): string {
   return sentence.replaceAll(/\b[0-9A-Z]{26}\b/gu, (run) => shortRun(run));
 }
 
-/** "Answered by web:altan" -> "Answered by web:altan at 09:12": the time goes after the name. */
+/** "Answered by web:robin" -> "Answered by web:robin at 09:12": the time goes after the name. */
 function withTime(entry: ActivityEntry, time: string): string {
   const text = shortRuns(entry.text);
   const marker = `by ${entry.who}`;

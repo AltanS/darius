@@ -69,11 +69,11 @@ test("noTreeReason names the direct child folders that hold a .darius.toml, at m
   mkdirSync(umbrella, { recursive: true });
   const plain = noTreeReason(umbrella);
   assert.match(plain, /so this is not a darius project; cd into the repo that holds the tracker, then run: darius root$/u);
-  for (const name of ["klaracase", ".hidden", "node_modules", "plain"]) mkdirSync(join(umbrella, name), { recursive: true });
-  for (const name of ["klaracase", ".hidden", "node_modules"]) writeFileSync(join(umbrella, name, ".darius.toml"), 'v = 3\nproject = "x"\ntz = "UTC"\n');
-  mkdirSync(join(umbrella, "klaracase", "deep", "inner"), { recursive: true });
-  writeFileSync(join(umbrella, "klaracase", "deep", "inner", ".darius.toml"), "");
-  assert.match(noTreeReason(umbrella), /not a darius project; a darius project is below: klaracase\/ \(cd klaracase\); or cd into the repo that holds the tracker, then run: darius root$/u);
+  for (const name of ["acme-web", ".hidden", "node_modules", "plain"]) mkdirSync(join(umbrella, name), { recursive: true });
+  for (const name of ["acme-web", ".hidden", "node_modules"]) writeFileSync(join(umbrella, name, ".darius.toml"), 'v = 3\nproject = "x"\ntz = "UTC"\n');
+  mkdirSync(join(umbrella, "acme-web", "deep", "inner"), { recursive: true });
+  writeFileSync(join(umbrella, "acme-web", "deep", "inner", ".darius.toml"), "");
+  assert.match(noTreeReason(umbrella), /not a darius project; a darius project is below: acme-web\/ \(cd acme-web\); or cd into the repo that holds the tracker, then run: darius root$/u);
   for (const name of ["a1", "a2", "a3", "a4", "a5", "a6"]) {
     mkdirSync(join(umbrella, name), { recursive: true });
     writeFileSync(join(umbrella, name, ".darius.toml"), "");
@@ -81,7 +81,7 @@ test("noTreeReason names the direct child folders that hold a .darius.toml, at m
   const many = noTreeReason(umbrella);
   assert.match(many, /darius projects are below: a1\/ \(cd a1\), a2\/ \(cd a2\), a3\/ \(cd a3\), a4\/ \(cd a4\), a5\/ \(cd a5\); or cd into/u);
   // Only the list: the random temp path before it can hold "a6" by chance.
-  assert.doesNotMatch(many.slice(many.indexOf("are below:")), /a6|klaracase|hidden|node_modules/u, "five at most, sorted, no dot folders");
+  assert.doesNotMatch(many.slice(many.indexOf("are below:")), /a6|acme-web|hidden|node_modules/u, "five at most, sorted, no dot folders");
   // A marker that has no tracker gets the hint too.
   const marked = join(SANDBOX, "umbrella-marked");
   mkdirSync(join(marked, "inner"), { recursive: true });

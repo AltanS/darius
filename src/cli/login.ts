@@ -26,6 +26,7 @@ import { findMarker, type Marker } from "../core/marker.ts";
 import { GLOBAL_SCOPE, workspaceScope } from "../core/keys.ts";
 import { orderWords, readLoginDefaults, setLoginDefault, type LoginDefaultView } from "../core/login-default.ts";
 import { loginOrderProblem, type LoginOrder, type Profile, type Ritual } from "../core/model.ts";
+import { ritualLifecycle } from "../core/due.ts";
 import { readLedger } from "../core/ledger.ts";
 import { GLOBAL_PROJECT, listProjects, openProject, type Project } from "../core/store.ts";
 import { projectWorkdir } from "../core/workdir.ts";
@@ -148,15 +149,21 @@ function projectLogins(name: string, defaults: LoginDefaultView): ProjectLogins 
   if (!listProjects().includes(name)) return { project: name, rituals: [] };
   const project = openProject(name);
   const found = projectMarker(project);
-  const slugs = project.listItems("ritual");
+  const slugs = unretiredSlugs(project);
   if ("missing" in found) return { project: name, noCheckout: found.missing, rituals: slugs.map((slug) => ({ slug, order: null, from: "unknown" })) };
-  return { project: name, rituals: ritualLogins(project, { marker: found.marker, defaults }) };
+  return { project: name, rituals: ritualLogins(slugs, { project, marker: found.marker, defaults }) };
 }
 
-function ritualLogins(project: Project, input: { marker: Marker | null; defaults: LoginDefaultView }): RitualLogin[] {
-  const { marker, defaults } = input;
+/** The rituals that can still run. A retired ritual is terminal and never runs, so it has no login order to show. */
+function unretiredSlugs(project: Project): string[] {
+  const ledger = readLedger(project);
+  return project.listItems("ritual").filter((slug) => ritualLifecycle(ledger, slug) !== "retired");
+}
+
+function ritualLogins(slugs: string[], input: { project: Project; marker: Marker | null; defaults: LoginDefaultView }): RitualLogin[] {
+  const { project, marker, defaults } = input;
   const global = listProjects().includes(GLOBAL_PROJECT) ? openProject(GLOBAL_PROJECT) : null;
-  return project.listItems("ritual").map((slug): RitualLogin => {
+  return slugs.map((slug): RitualLogin => {
     const doc = project.readItem<Ritual>("ritual", slug);
     if (doc === null) return { slug, order: null, from: "built-in", problem: "the ritual cannot be read" };
     try {

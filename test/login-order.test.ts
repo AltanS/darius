@@ -575,6 +575,26 @@ test("login show --project reads the marker of the project's linked checkout; wi
   fresh();
 });
 
+test("login show lists only rituals that can still run: a retired ritual with a missing profile is not shown, in text and in --json", async () => {
+  fresh(["lo-retired"]);
+  linkedCheckout("lo-retired", 'v = 2\n[profiles.k]\nlogin = "key"\n[defaults]\nritual = "k"\n');
+  seedRitual("lo-retired");
+  seedRitual("lo-retired", "old-check");
+  const project = openProject("lo-retired");
+  const old = project.readItem<Ritual>("ritual", "old-check");
+  assert.ok(old !== null);
+  project.writeItem({ header: { ...old.header, policy: { ...POLICY, profile: "x" } }, body: old.body }, { who: "test" });
+  const before = JSON.parse((await cli(loginCommand, ["show", "--project", "lo-retired", "--json"])).stdout);
+  assert.match(JSON.stringify(before.rituals), /profile \\"x\\" is not defined/u, "while it is active, its problem shows");
+  appendLine(project, { who: "test", type: "ritual.lifecycle", item: "ritual/old-check", state: "retired" });
+  const json = JSON.parse((await cli(loginCommand, ["show", "--project", "lo-retired", "--json"])).stdout);
+  assert.deepEqual(json.rituals, [{ slug: "heartbeat", order: ["key"], from: "profile" }]);
+  const text = (await cli(loginCommand, ["show", "--project", "lo-retired"])).stdout;
+  assert.match(text, /^ {2}heartbeat: key \(from its profile\)$/mu);
+  assert.doesNotMatch(text, /old-check|is not defined/u);
+  fresh();
+});
+
 test("the run gate denies darius login set and unset, /api/login/ and /api/login.json, and lets login show and other text pass", () => {
   for (const command of ["darius login set plan", "darius --json login unset --workspace acme-web", "./bin/darius login set key,plan", "bun src/cli.ts login set plan"]) {
     assert.equal(changesLogin(command), true, command);

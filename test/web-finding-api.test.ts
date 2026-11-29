@@ -163,7 +163,7 @@ test("reopen: when the CLI refuses, the answer is 409 with its reason", async ()
 
 test("reopen: with the real CLI the finding opens again, and its history lists the close and the reopen with who and note", async () => {
   const real: FindingDeps = { ...reopenDeps(), run: runCli };
-  const answer = await findingApi(reopenRequest({ ...REOPEN, key: "--odd", note: "was wrong" }), { who: "altan" }, real);
+  const answer = await findingApi(reopenRequest({ ...REOPEN, key: "--odd", note: "was wrong" }), { who: "robin" }, real);
   assert.equal(answer.status, 200, errorOf(answer.body));
   const found = seed.find("check", "--odd");
   assert.equal(found.status, "open");
@@ -172,7 +172,7 @@ test("reopen: with the real CLI the finding opens again, and its history lists t
     [
       ["report", undefined, undefined],
       ["closed", "op", undefined],
-      ["reopened", "web:altan", "was wrong"],
+      ["reopened", "web:robin", "was wrong"],
     ],
   );
   const again = await findingApi(reopenRequest({ ...REOPEN, key: "--odd" }), OWNER, real);

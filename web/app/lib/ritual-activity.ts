@@ -34,7 +34,7 @@ export function timelineDays(entries: readonly ActivityEntry[], today: string, o
 /** The kinds a person decides with: these make the "Last decision". */
 const DECISIONS: ReadonlySet<string> = new Set(["ack-answered", "ack-dismissed", "ack-note", "follow-up-started"]);
 
-/** "approved Q2" out of "Follow-up of X started by web:altan: approved Q2; note: y": what the follow-up was told to do. */
+/** "approved Q2" out of "Follow-up of X started by web:robin: approved Q2; note: y": what the follow-up was told to do. */
 function followWhat(entry: ActivityEntry): string | null {
   const marker = `started by ${entry.who}: `;
   const at = entry.text.indexOf(marker);
@@ -55,9 +55,9 @@ function followFacts(run: RunRow | undefined): ReceiptFacts["follow"] {
 
 /**
  * The newest decision of a ritual as one sentence: an answer, a dismissal, a
- * note, or a follow-up the operator started. "Answered by web:altan at 09:12,
+ * note, or a follow-up the operator started. "Answered by web:robin at 09:12,
  * 2 answers wait for the next run, Thu 05:00", or "Follow-up X started by
- * web:altan at 09:12: approved Q2, done". Null when nothing was decided.
+ * web:robin at 09:12: approved Q2, done". Null when nothing was decided.
  */
 export function lastDecision(entries: readonly ActivityEntry[], runs: readonly RunRow[], nextRun: string | null, clock: ReceiptClock): string | null {
   const entry = entries.find((candidate) => DECISIONS.has(candidate.kind));
@@ -70,7 +70,7 @@ export function lastDecision(entries: readonly ActivityEntry[], runs: readonly R
   return receiptText(entry, facts, clock);
 }
 
-/** The note under a run in History, by run id: "follow-up by web:altan, approved Q2" and "read your answer of 09:12". */
+/** The note under a run in History, by run id: "follow-up by web:robin, approved Q2" and "read your answer of 09:12". */
 export function runNotes(entries: readonly ActivityEntry[], clock: ReceiptClock): Map<string, string> {
   const notes = new Map<string, string>();
   for (const entry of entries) {

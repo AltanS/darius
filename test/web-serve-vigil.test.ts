@@ -43,14 +43,14 @@ function flagged(slug: string, title: string): void {
 function ask(slug: string, at: string): string {
   const log = join(SANDBOX, `${slug}.log`);
   writeFileSync(log, "");
-  return recordPending({ at, who: "web:altan", kind: "vigil-check", project: PROJECT, vigil: slug, host: "host-b", log, offset: 0 });
+  return recordPending({ at, who: "web:robin", kind: "vigil-check", project: PROJECT, vigil: slug, host: "host-b", log, offset: 0 });
 }
 
 flagged("running", "Soak test");
 flagged("idle", "Queue empty");
 flagged("refused", "Backups fresh");
 flagged("paused", "Cert renewed");
-pauseVigil(openProject(PROJECT), { slug: "paused", reason: "waiting for the release", until: "2026-10-20", who: "web:altan" });
+pauseVigil(openProject(PROJECT), { slug: "paused", reason: "waiting for the release", until: "2026-10-20", who: "web:robin" });
 addVigil(openProject(PROJECT), { slug: "calm", title: "Calm one", body: BODY, due: "2999-01-01", heavy: false, who: "test" });
 ask("running", ago(2 * MINUTE));
 ask("calm", ago(MINUTE));
@@ -104,10 +104,10 @@ test("a vigil with no check running keeps its button; a refused check says why a
 
 test("the vigil page lists its sweeps and pauses in an Activity section, and the table stays", async () => {
   const body = text(await page(`/w/${PROJECT}/vigils/paused`));
-  assert.match(body, /Activity Today \d\d:\d\d Paused by web:altan until 20 Oct: waiting for the release/u);
+  assert.match(body, /Activity Today \d\d:\d\d Paused by web:robin until 20 Oct: waiting for the release/u);
   assert.match(body, /Checked by timer: failed/u);
   assert.ok(body.includes("Last sweeps"));
-  assert.equal(body.includes("Paused by web:altan until 2026-10-20"), false, "the date reads as a short date");
+  assert.equal(body.includes("Paused by web:robin until 2026-10-20"), false, "the date reads as a short date");
 });
 
 test("a vigil never swept draws no Activity section", async () => {

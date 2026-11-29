@@ -155,7 +155,7 @@ export function stepKey(step: FindingStep, index: number): string {
   return `${String(index)}-${step.kind}-${step.at}`;
 }
 
-/** "Closed by web:altan on 12 Oct: known issue" while a close is in force; null otherwise. */
+/** "Closed by web:robin on 12 Oct: known issue" while a close is in force; null otherwise. */
 export function closedText(row: Pick<FindingRow, "closed">, offset: number): string | null {
   const { closed } = row;
   if (closed === undefined) return null;

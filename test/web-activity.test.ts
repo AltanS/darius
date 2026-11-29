@@ -43,15 +43,15 @@ function only(lines: LedgerLine[], options = {}): ActivityEntry {
 }
 
 test("actorOf and startedByOf parse who", () => {
-  assert.equal(actorOf("web:altan"), "web");
+  assert.equal(actorOf("web:robin"), "web");
   assert.equal(actorOf("timer"), "timer");
   assert.equal(actorOf(RUN), "run");
-  assert.equal(actorOf("altan@host-a"), "cli");
+  assert.equal(actorOf("robin@host-a"), "cli");
   assert.equal(actorOf("import"), "system");
   assert.equal(actorOf("sweep"), "system");
-  assert.equal(startedByOf("web:altan"), "web");
+  assert.equal(startedByOf("web:robin"), "web");
   assert.equal(startedByOf("timer"), "timer");
-  assert.equal(startedByOf("altan@host-a"), "cli");
+  assert.equal(startedByOf("robin@host-a"), "cli");
   assert.equal(startedByOf("import"), "cli");
   assert.equal(startedByOf(RUN), "cli");
 });
@@ -59,30 +59,30 @@ test("actorOf and startedByOf parse who", () => {
 test("every kind of the union has an entry, with its who, actor and links", () => {
   const cases: Array<[ActivityKind, LedgerLine[]]> = [
     ["run-started", [line("run.started", "timer", { item: RITUAL, run: RUN })]],
-    ["follow-up-started", [line("run.started", "web:altan", { item: RITUAL, run: CHILD, follow_up_of: RUN, approved: [2], items: ["x"], grants: ["git push"], note: "go on" })]],
+    ["follow-up-started", [line("run.started", "web:robin", { item: RITUAL, run: CHILD, follow_up_of: RUN, approved: [2], items: ["x"], grants: ["git push"], note: "go on" })]],
     ["run-held", [line("run.started", "timer", { item: RITUAL, run: RUN }), line("run.held", "timer", { item: RITUAL, run: RUN, questions: ["May I push?"] })]],
-    ["run-answered", [line("run.answered", "web:altan", { item: RITUAL, run: RUN, n: 1, text: "yes" })]],
-    ["run-resumed", [line("run.resumed", "web:altan", { item: RITUAL, run: RUN, fresh: true })]],
+    ["run-answered", [line("run.answered", "web:robin", { item: RITUAL, run: RUN, n: 1, text: "yes" })]],
+    ["run-resumed", [line("run.resumed", "web:robin", { item: RITUAL, run: RUN, fresh: true })]],
     ["run-completed", [line("run.completed", "timer", { item: RITUAL, run: RUN, outcome: "complete" })]],
     ["run-failed", [line("run.completed", "timer", { item: RITUAL, run: RUN, outcome: "failed" })]],
-    ["ack-answered", [line("run.acknowledged", "web:altan", { item: RITUAL, run: RUN, answers: [{ n: 1, text: "yes" }] })]],
-    ["ack-dismissed", [line("run.acknowledged", "web:altan", { item: RITUAL, run: RUN })]],
-    ["ack-note", [line("run.acknowledged", "altan", { item: RITUAL, run: RUN, note: "known outage" })]],
-    ["ack-follow-up", [line("run.acknowledged", "web:altan", { item: RITUAL, run: RUN, note: "follow-up", follow_up: CHILD })]],
+    ["ack-answered", [line("run.acknowledged", "web:robin", { item: RITUAL, run: RUN, answers: [{ n: 1, text: "yes" }] })]],
+    ["ack-dismissed", [line("run.acknowledged", "web:robin", { item: RITUAL, run: RUN })]],
+    ["ack-note", [line("run.acknowledged", "robin", { item: RITUAL, run: RUN, note: "known outage" })]],
+    ["ack-follow-up", [line("run.acknowledged", "web:robin", { item: RITUAL, run: RUN, note: "follow-up", follow_up: CHILD })]],
     ["vigil-swept", [line("vigil.swept", "sweep", { item: VIGIL, outcome: "failed", checks: [] })]],
-    ["vigil-paused", [line("vigil.paused", "web:altan", { item: VIGIL, reason: "deploy", until: "2026-10-20" })]],
-    ["vigil-resumed", [line("vigil.resumed", "web:altan", { item: VIGIL })]],
-    ["vigil-closed", [line("vigil.closed", "web:altan", { item: VIGIL, verdict: "held", by: "sweep" })]],
-    ["finding-closed", [line("finding.closed", "web:altan", { item: RITUAL, key: "post-12", note: "wontfix" })]],
-    ["finding-reopened", [line("finding.reopened", "web:altan", { item: RITUAL, key: "post-12" })]],
-    ["finding-reset", [line("finding.reset", "altan", { item: RITUAL, note: "start over" })]],
-    ["candle-lit", [line("candle.lit", "altan", { key: "cert", title: "Certificate expires", severity: "high", source: "script" })]],
-    ["candle-answered", [line("candle.answered", "web:altan", { key: "cert", note: "renewed", severity: "high" })]],
-    ["candle-accepted", [line("candle.accepted", "web:altan", { key: "cert", severity: "high" })]],
-    ["candle-blown-out", [line("candle.blown-out", "altan", { key: "cert" })]],
-    ["candle-relit", [line("candle.relit", "altan", { key: "cert" })]],
-    ["ritual-lifecycle", [line("ritual.lifecycle", "altan", { item: RITUAL, state: "paused" })]],
-    ["ritual-rescheduled", [line("ritual.rescheduled", "altan", { item: RITUAL, due: "2026-10-20" })]],
+    ["vigil-paused", [line("vigil.paused", "web:robin", { item: VIGIL, reason: "deploy", until: "2026-10-20" })]],
+    ["vigil-resumed", [line("vigil.resumed", "web:robin", { item: VIGIL })]],
+    ["vigil-closed", [line("vigil.closed", "web:robin", { item: VIGIL, verdict: "held", by: "sweep" })]],
+    ["finding-closed", [line("finding.closed", "web:robin", { item: RITUAL, key: "post-12", note: "wontfix" })]],
+    ["finding-reopened", [line("finding.reopened", "web:robin", { item: RITUAL, key: "post-12" })]],
+    ["finding-reset", [line("finding.reset", "robin", { item: RITUAL, note: "start over" })]],
+    ["candle-lit", [line("candle.lit", "robin", { key: "cert", title: "Certificate expires", severity: "high", source: "script" })]],
+    ["candle-answered", [line("candle.answered", "web:robin", { key: "cert", note: "renewed", severity: "high" })]],
+    ["candle-accepted", [line("candle.accepted", "web:robin", { key: "cert", severity: "high" })]],
+    ["candle-blown-out", [line("candle.blown-out", "robin", { key: "cert" })]],
+    ["candle-relit", [line("candle.relit", "robin", { key: "cert" })]],
+    ["ritual-lifecycle", [line("ritual.lifecycle", "robin", { item: RITUAL, state: "paused" })]],
+    ["ritual-rescheduled", [line("ritual.rescheduled", "robin", { item: RITUAL, due: "2026-10-20" })]],
   ];
   const seen = new Set<ActivityKind>();
   for (const [kind, lines] of cases) {
@@ -109,16 +109,16 @@ test("a run line is about the run; the ritual and the run are links; the title c
 });
 
 test("a follow-up reads 'Follow-up of <parent> started by <who>: approved Q2, item x; note: ...'", () => {
-  const entry = only([line("run.started", "web:altan", { item: RITUAL, run: CHILD, follow_up_of: RUN, approved: [2], items: ["x"], note: "push it" })]);
-  assert.equal(entry.text, `Follow-up of ${RUN} started by web:altan: approved Q2, item x; note: push it`);
+  const entry = only([line("run.started", "web:robin", { item: RITUAL, run: CHILD, follow_up_of: RUN, approved: [2], items: ["x"], note: "push it" })]);
+  assert.equal(entry.text, `Follow-up of ${RUN} started by web:robin: approved Q2, item x; note: push it`);
   assert.equal(entry.actor, "web");
-  const granted = only([line("run.started", "web:altan", { item: RITUAL, run: CHILD, follow_up_of: RUN, approved: [1], grants: ["git push origin main"] })]);
+  const granted = only([line("run.started", "web:robin", { item: RITUAL, run: CHILD, follow_up_of: RUN, approved: [1], grants: ["git push origin main"] })]);
   assert.ok(granted.text.endsWith("approved Q1, granted 1 line"), granted.text);
   assert.deepEqual(granted.detail, ["Granted: git push origin main"]);
 });
 
 test("the ack kind: answers, then follow-up, then dismissal, then a note alone", () => {
-  const ack = (extra: { [key: string]: JsonValue }) => line("run.acknowledged", "web:altan", { item: RITUAL, run: RUN, ...extra });
+  const ack = (extra: { [key: string]: JsonValue }) => line("run.acknowledged", "web:robin", { item: RITUAL, run: RUN, ...extra });
   assert.equal(ackKindOf(ack({ answers: [{ n: 1, text: "yes" }], follow_up: CHILD, note: "x" })), "answered", "answers win over a follow-up");
   assert.equal(ackKindOf(ack({ follow_up: CHILD, note: "follow-up" })), "follow-up");
   assert.equal(ackKindOf(ack({ earlier_than: CHILD, note: "x" })), "dismissed", "earlier_than wins over a note");
@@ -128,14 +128,14 @@ test("the ack kind: answers, then follow-up, then dismissal, then a note alone",
 });
 
 test("an answered ack lists each Q<n>: <answer> and shows a note built from answers once", () => {
-  const entry = only([line("run.acknowledged", "web:altan", { item: RITUAL, run: RUN, carry: true, answers: [{ n: 1, text: "yes" }, { n: 3, text: "no" }], note: "Q1: yes / Q3: no", note_from_answers: true })]);
+  const entry = only([line("run.acknowledged", "web:robin", { item: RITUAL, run: RUN, carry: true, answers: [{ n: 1, text: "yes" }, { n: 3, text: "no" }], note: "Q1: yes / Q3: no", note_from_answers: true })]);
   assert.equal(entry.kind, "ack-answered");
   assert.deepEqual(entry.detail, ["Q1: yes", "Q3: no"]);
-  assert.equal(entry.text, "Answered by web:altan", "the note built from the answers is not repeated");
-  const noted = only([line("run.acknowledged", "web:altan", { item: RITUAL, run: RUN, answers: [{ n: 1, text: "yes" }], note: "also this" })]);
-  assert.equal(noted.text, "Answered by web:altan; note: also this");
-  const earlier = only([line("run.acknowledged", "web:altan", { item: RITUAL, run: RUN, earlier_than: CHILD })]);
-  assert.equal(earlier.text, `Dismissed by web:altan as older than run ${CHILD}`);
+  assert.equal(entry.text, "Answered by web:robin", "the note built from the answers is not repeated");
+  const noted = only([line("run.acknowledged", "web:robin", { item: RITUAL, run: RUN, answers: [{ n: 1, text: "yes" }], note: "also this" })]);
+  assert.equal(noted.text, "Answered by web:robin; note: also this");
+  const earlier = only([line("run.acknowledged", "web:robin", { item: RITUAL, run: RUN, earlier_than: CHILD })]);
+  assert.equal(earlier.text, `Dismissed by web:robin as older than run ${CHILD}`);
 });
 
 test("run.completed: complete is run-completed, any other outcome is run-failed", () => {
@@ -172,10 +172,10 @@ test("types that are not activity are left out, and a dry-run sweep too", () => 
     line("alert.sent", "timer", { item: RITUAL }),
     line("push.sent", "timer", {}),
     line("harness.check", "timer", {}),
-    line("tree.put", "altan", { path: "a.md" }),
-    line("ritual.defined", "altan", { item: RITUAL }),
+    line("tree.put", "robin", { path: "a.md" }),
+    line("ritual.defined", "robin", { item: RITUAL }),
     line("vigil.swept", "sweep", { item: VIGIL, outcome: "held", dry_run: true }),
-    line("something.new", "altan", { item: RITUAL }),
+    line("something.new", "robin", { item: RITUAL }),
   ];
   assert.deepEqual(activityOf(PROJECT, lines), []);
 });
@@ -183,9 +183,9 @@ test("types that are not activity are left out, and a dry-run sweep too", () => 
 test("the activity text masks secrets in notes, answers, reasons, grants and commands", () => {
   const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
   const lines = [
-    line("run.started", "web:altan", { item: RITUAL, run: CHILD, follow_up_of: RUN, note: `use ${token}`, grants: [`curl -H "Authorization: Bearer abc123def456ghi789"`] }),
-    line("run.acknowledged", "web:altan", { item: RITUAL, run: RUN, answers: [{ n: 1, text: `password=hunter2hunter2` }] }),
-    line("vigil.paused", "web:altan", { item: VIGIL, reason: `api_key=${token}` }),
+    line("run.started", "web:robin", { item: RITUAL, run: CHILD, follow_up_of: RUN, note: `use ${token}`, grants: [`curl -H "Authorization: Bearer abc123def456ghi789"`] }),
+    line("run.acknowledged", "web:robin", { item: RITUAL, run: RUN, answers: [{ n: 1, text: `password=hunter2hunter2` }] }),
+    line("vigil.paused", "web:robin", { item: VIGIL, reason: `api_key=${token}` }),
     line("evidence", "sweep", { item: VIGIL, check: `${VIGIL}#1`, exit: 1, outcome: "fail", command: `deploy --token=${token}` }),
     line("vigil.swept", "sweep", { item: VIGIL, outcome: "failed" }),
   ];
@@ -198,16 +198,16 @@ test("the activity text masks secrets in notes, answers, reasons, grants and com
 
 test("a note that looks like a 64-character hex sha is plain text on a run.started line", () => {
   const sha = "a".repeat(64);
-  const entry = only([line("run.started", "web:altan", { item: RITUAL, run: CHILD, follow_up_of: RUN, note: sha })]);
+  const entry = only([line("run.started", "web:robin", { item: RITUAL, run: CHILD, follow_up_of: RUN, note: sha })]);
   assert.equal(entry.kind, "follow-up-started");
   assert.ok(entry.text.endsWith(`note: ${sha}`), "the note shows as written; it is plain text, not a blob reference");
 });
 
 test("a resume in a new session shows the answers it read; an orphan evidence line shows nothing", () => {
-  const resumed = only([line("run.resumed", "web:altan", { item: RITUAL, run: RUN, fresh: true, answers_read: ["01ACK1", "01ACK2"] })]);
-  assert.equal(resumed.text, "Run resumed by web:altan in a new session");
+  const resumed = only([line("run.resumed", "web:robin", { item: RITUAL, run: RUN, fresh: true, answers_read: ["01ACK1", "01ACK2"] })]);
+  assert.equal(resumed.text, "Run resumed by web:robin in a new session");
   assert.deepEqual(resumed.detail, ["Read 2 answers"]);
-  assert.equal(only([line("run.resumed", "web:altan", { item: RITUAL, run: RUN })]).text, "Run resumed by web:altan in the same session");
+  assert.equal(only([line("run.resumed", "web:robin", { item: RITUAL, run: RUN })]).text, "Run resumed by web:robin in the same session");
   assert.deepEqual(activityOf(PROJECT, [line("evidence", "sweep", { item: VIGIL, check: `${VIGIL}#1`, exit: 0, outcome: "pass" })]), []);
 });
 
@@ -220,12 +220,12 @@ test("filters: ritual, vigil, run, finding, since, limit; the list is newest fir
   const lines = [
     line("run.started", "timer", { item: RITUAL, run: RUN }),
     line("run.completed", "timer", { item: RITUAL, run: RUN, outcome: "complete" }),
-    line("run.started", "web:altan", { item: RITUAL, run: CHILD, follow_up_of: RUN }),
-    line("run.acknowledged", "web:altan", { item: RITUAL, run: RUN, note: "follow-up", follow_up: CHILD }),
+    line("run.started", "web:robin", { item: RITUAL, run: CHILD, follow_up_of: RUN }),
+    line("run.acknowledged", "web:robin", { item: RITUAL, run: RUN, note: "follow-up", follow_up: CHILD }),
     line("run.started", "timer", { item: "ritual/other", run: "01JRUN0000000000000000000C" }),
-    line("finding.closed", "web:altan", { item: RITUAL, key: "post-12" }),
-    line("finding.closed", "web:altan", { item: "ritual/other", key: "post-99" }),
-    line("vigil.paused", "web:altan", { item: VIGIL, reason: "deploy" }),
+    line("finding.closed", "web:robin", { item: RITUAL, key: "post-12" }),
+    line("finding.closed", "web:robin", { item: "ritual/other", key: "post-99" }),
+    line("vigil.paused", "web:robin", { item: VIGIL, reason: "deploy" }),
   ];
   const all = activityOf(PROJECT, lines);
   assert.equal(all.length, 8);
@@ -244,16 +244,16 @@ test("filters: ritual, vigil, run, finding, since, limit; the list is newest fir
 test("lines of another project are ignored, and a run line with no item takes the item of its start", () => {
   const foreign: LedgerLine = { ...line("run.started", "timer", { item: RITUAL, run: RUN }), project: "other" };
   assert.deepEqual(activityOf(PROJECT, [foreign]), []);
-  const entries = activityOf(PROJECT, [line("run.started", "timer", { item: RITUAL, run: RUN }), line("run.answered", "web:altan", { run: RUN, n: 1, text: "yes" })]);
+  const entries = activityOf(PROJECT, [line("run.started", "timer", { item: RITUAL, run: RUN }), line("run.answered", "web:robin", { run: RUN, n: 1, text: "yes" })]);
   assert.deepEqual(entries[0]?.links, { ritual: "daily", run: RUN });
 });
 
 test("finding.reset names its ritual or all findings", () => {
-  const scoped = only([line("finding.reset", "altan", { item: RITUAL })]);
+  const scoped = only([line("finding.reset", "robin", { item: RITUAL })]);
   assert.deepEqual(scoped.item, { type: "ritual", id: "daily", title: "daily" });
-  const everywhere = only([line("finding.reset", "altan", {})]);
+  const everywhere = only([line("finding.reset", "robin", {})]);
   assert.equal(everywhere.item.type, "finding");
-  assert.equal(everywhere.text, "Findings of every ritual reset by altan");
+  assert.equal(everywhere.text, "Findings of every ritual reset by robin");
 });
 
 test("activity.ts is pure: no node:fs import", () => {
@@ -274,8 +274,8 @@ test("WebContext.activity merges over projects, newest first, and runRows carrie
   const blog = openProject("act-blog", { create: true });
   appendLine(shop, { who: "timer", type: "run.started", item: RITUAL, run: RUN });
   appendLine(shop, { who: "timer", type: "run.completed", item: RITUAL, run: RUN, outcome: "complete" });
-  appendLine(blog, { who: "web:altan", type: "run.started", item: RITUAL, run: CHILD, follow_up_of: RUN, note: "go" });
-  appendLine(shop, { who: "web:altan", type: "run.acknowledged", item: RITUAL, run: RUN, note: "follow-up", follow_up: CHILD });
+  appendLine(blog, { who: "web:robin", type: "run.started", item: RITUAL, run: CHILD, follow_up_of: RUN, note: "go" });
+  appendLine(shop, { who: "web:robin", type: "run.acknowledged", item: RITUAL, run: RUN, note: "follow-up", follow_up: CHILD });
 
   const ctx = webContext("test");
   const merged = ctx.activity(null);
@@ -300,13 +300,13 @@ test("WebContext.activity merges over projects, newest first, and runRows carrie
 test("candle lines make candle entries: the candle is the item, its key is the link, and the title comes from the report", () => {
   const entries = activityOf(PROJECT, [
     line("candle.lit", "ci", { key: "cert", title: "Certificate expires", severity: "high", source: "ci:nightly", target: "shop.example.com" }),
-    line("candle.answered", "web:altan", { key: "cert", note: "renewed on the 3rd", severity: "high" }),
+    line("candle.answered", "web:robin", { key: "cert", note: "renewed on the 3rd", severity: "high" }),
   ]);
   assert.deepEqual(entries.map((entry) => entry.kind), ["candle-answered", "candle-lit"], "newest first");
   const [answered, lit] = entries;
   assert.deepEqual(answered?.item, { type: "candle", id: "cert", title: "Certificate expires" }, "the title of the report, not the key");
   assert.deepEqual(answered?.links, { candle: "cert" });
-  assert.equal(answered?.text, "Candle answered by web:altan: renewed on the 3rd");
+  assert.equal(answered?.text, "Candle answered by web:robin: renewed on the 3rd");
   assert.equal(lit?.text, "Candle lit by ci: Certificate expires, high");
   assert.deepEqual(lit?.detail, ["Target: shop.example.com", "Source: ci:nightly"]);
   assert.equal(lit?.tone, "wait");
@@ -318,15 +318,15 @@ test("a report of a candle that is lit already is not news; a worse one, or one 
   assert.deepEqual(kinds([lit("high"), lit("high"), lit("low")]), ["candle-lit:Candle lit"], "seen again, or less bad: no entry");
   assert.deepEqual(kinds([lit("medium"), lit("high")]), ["candle-lit:Candle raised at high", "candle-lit:Candle lit"], "a higher severity is news");
   assert.deepEqual(
-    kinds([lit("high"), line("candle.accepted", "web:altan", { key: "cert", severity: "high" }), lit("high"), lit("critical")]),
+    kinds([lit("high"), line("candle.accepted", "web:robin", { key: "cert", severity: "high" }), lit("high"), lit("critical")]),
     ["candle-lit:Candle lit again at critical", "candle-accepted:Candle accepted", "candle-lit:Candle lit"],
     "a report at the closed severity stays closed; a worse one lights it again",
   );
-  assert.deepEqual(kinds([lit("high"), line("candle.blown-out", "altan", { key: "cert" }), lit("low")]), ["candle-lit:Candle lit", "candle-blown-out:Candle blown out", "candle-lit:Candle lit"], "after gone any report lights it");
+  assert.deepEqual(kinds([lit("high"), line("candle.blown-out", "robin", { key: "cert" }), lit("low")]), ["candle-lit:Candle lit", "candle-blown-out:Candle blown out", "candle-lit:Candle lit"], "after gone any report lights it");
 });
 
 test("candle notes are masked like every operator text, and a candle line with no key is left out", () => {
-  const entries = activityOf(PROJECT, [line("candle.accepted", "web:altan", { key: "cert", severity: "low", note: "token sk-or-v1-abcdefghijklmnopqrstuvwxyz0123456789 is fine" }), line("candle.answered", "web:altan", { note: "no key", severity: "low" })]);
+  const entries = activityOf(PROJECT, [line("candle.accepted", "web:robin", { key: "cert", severity: "low", note: "token sk-or-v1-abcdefghijklmnopqrstuvwxyz0123456789 is fine" }), line("candle.answered", "web:robin", { note: "no key", severity: "low" })]);
   assert.equal(entries.length, 1);
   assert.equal(entries[0]?.text.includes("sk-or-v1-abcdefghijklmnopqrstuvwxyz0123456789"), false);
 });
@@ -369,7 +369,7 @@ test("a candle that a run reports shows as a lit row, a repeat shows none, and a
   reportRun(project, [{ key: "cert", title: "Certificate expires", severity: "critical" }]);
   assert.equal(ctx.activity("act-run-candle")[1]?.text, "Candle raised at critical by daily");
 
-  appendLine(project, { who: "web:altan", type: "candle.accepted", key: "cert", severity: "critical" });
+  appendLine(project, { who: "web:robin", type: "candle.accepted", key: "cert", severity: "critical" });
   reportRun(project, [{ key: "cert", title: "Certificate expires", severity: "critical" }]);
   assert.equal(ctx.activity("act-run-candle").filter((row) => row.kind === "candle-lit").length, 3, "a report at the closed severity stays closed");
   const lines = readLedger(project);
@@ -380,7 +380,7 @@ test("a candle that a run reports shows as a lit row, a repeat shows none, and a
 test("a rise after an accept reads 'lit again', and the rows of a run follow the ritual and run filters", () => {
   const project = openProject("act-run-candle-2", { create: true });
   const run = reportRun(project, [{ key: "cert", severity: "medium" }]);
-  appendLine(project, { who: "web:altan", type: "candle.accepted", key: "cert", severity: "medium" });
+  appendLine(project, { who: "web:robin", type: "candle.accepted", key: "cert", severity: "medium" });
   reportRun(project, [{ key: "cert", severity: "high" }]);
   const ctx = webContext("test");
   const rows = ctx.activity("act-run-candle-2");
@@ -411,7 +411,7 @@ test("candle text from a run is plain text, masked, and a malformed or missing r
 test("a window with no completed run reads no result, and one with a completed run gets the candle rows", () => {
   const project = openProject("act-run-candle-4", { create: true });
   reportRun(project, [{ key: "cert", severity: "high" }]);
-  appendLine(project, { who: "web:altan", type: "run.acknowledged", item: RITUAL, run: "01JFLR00000000000000000001", note: "seen" });
+  appendLine(project, { who: "web:robin", type: "run.acknowledged", item: RITUAL, run: "01JFLR00000000000000000001", note: "seen" });
   const ctx = webContext("test");
   assert.deepEqual(ctx.activity("act-run-candle-4", { limit: 1 }).map((row) => row.kind), ["ack-note"]);
   assert.deepEqual(ctx.activity("act-run-candle-4", { limit: 3 }).map((row) => row.kind), ["ack-note", "run-completed", "candle-lit"]);

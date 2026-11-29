@@ -2,6 +2,16 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.147.1] - 2026-11-29
+
+### Changed
+
+- **The examples, tests and demo data use generic names only.** Sample people, hosts, projects and sites are placeholders such as `web:robin`, `host-a` and `acme-web`.
+
+### Fixed
+
+- **`darius login show` listed a retired ritual and warned about its missing profile.** A retired ritual never runs, so the text and the `--json` output now list only the rituals that can still run. A paused ritual stays.
+
 ## [0.147.0] - 2026-11-29
 
 ### Added
@@ -1051,7 +1061,7 @@ One head, one sentence, one empty state, one mark for a state on every page:
 
 ### Added
 
-- A closed finding can be reopened from the Findings page. The closed row says "Closed by web:altan on 12 Oct: note" and offers "Reopen" with an optional note. `POST /api/finding/reopen` has the guards of the close, and only a closed finding qualifies.
+- A closed finding can be reopened from the Findings page. The closed row says "Closed by web:robin on 12 Oct: note" and offers "Reopen" with an optional note. `POST /api/finding/reopen` has the guards of the close, and only a closed finding qualifies.
 - The history of a finding lists the closes, the reopens and the resets between the reports, dated, with who and the note. A close ended by a report of a higher severity reads "reopened by the run of <date>" with a link to the run.
 - `darius finding reopen --note TEXT` writes the note on the `finding.reopened` line.
 
@@ -1095,7 +1105,7 @@ One head, one sentence, one empty state, one mark for a state on every page:
 
 ### Added
 
-- The run page shows both directions of every link. A follow-up says "Follow-up of <parent>, started by web:altan at 09:12", then what was approved ("Approved: Q2, item seo-3."), the granted lines (folded) and the note. A run that read an answer says which run was answered. A parent says "Then: follow-up <run>, done 09:40, 2 changed" and "Your answer was read by the run of Thu 05:00", with links.
+- The run page shows both directions of every link. A follow-up says "Follow-up of <parent>, started by web:robin at 09:12", then what was approved ("Approved: Q2, item seo-3."), the granted lines (folded) and the note. A run that read an answer says which run was answered. A parent says "Then: follow-up <run>, done 09:40, 2 changed" and "Your answer was read by the run of Thu 05:00", with links.
 - `RunDetail.origin` (follow-up, after-answer, resume, schedule or manual, with the approval and the answers read) and `RunDetail.readBy`.
 
 ### Changed

@@ -16,7 +16,7 @@ const poll = await import("../web/app/lib/check-poll.ts");
 const ASKED = "2026-10-15T10:00:00.000Z";
 
 function start(extra: Partial<PendingStart>): PendingStart {
-  return { id: "a", at: ASKED, who: "web:altan", kind: "vigil-check", project: "demo", vigil: "guard", host: "host-b", state: "starting", ...extra };
+  return { id: "a", at: ASKED, who: "web:robin", kind: "vigil-check", project: "demo", vigil: "guard", host: "host-b", state: "starting", ...extra };
 }
 
 test("startingCheck names the newest starting check of one vigil; other kinds, states and vigils do not count", () => {

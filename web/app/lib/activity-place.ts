@@ -78,7 +78,7 @@ export function leadOf(entry: ActivityEntry) {
   return { word: entry.item.type, title: entry.item.title } as const;
 }
 
-/** The sentence of an entry after its lead: "Answered by web:altan" reads "answered by web:altan". A word like "Q1" keeps its capital. */
+/** The sentence of an entry after its lead: "Answered by web:robin" reads "answered by web:robin". A word like "Q1" keeps its capital. */
 export function afterLead(text: string): string {
   const second = text.charAt(1);
   return second !== "" && second === second.toLowerCase() && !/\d/u.test(second) ? text.charAt(0).toLowerCase() + text.slice(1) : text;
@@ -93,7 +93,7 @@ export function filterSentence(filter: ActivityFilter, project: string): string 
   return `${what}${BY_WORDS[filter.by]} in the last ${filter.days} days in ${where}, newest first.`;
 }
 
-/** "Paused by web:altan until 2026-10-20: waiting" reads "... until 20 Oct: waiting". The vigil page uses it; a text without such a date is as it was. */
+/** "Paused by web:robin until 2026-10-20: waiting" reads "... until 20 Oct: waiting". The vigil page uses it; a text without such a date is as it was. */
 export function untilShort(text: string): string {
   return text.replace(/ until (\d{4}-\d{2}-\d{2})(?=$|[:;,.\s])/u, (_all, date: string) => ` until ${shortDate(date)}`);
 }

@@ -213,10 +213,10 @@ function demoFindings(now: number): FindingRow[] {
       14 * DAY,
       5 * 60 * MINUTE,
       {
-        closed: { at: ago(now, 2 * DAY), who: "web:altan", note: "known, the CDN plan changes next month", severity: "medium" },
+        closed: { at: ago(now, 2 * DAY), who: "web:robin", note: "known, the CDN plan changes next month", severity: "medium" },
         history: [
           { run: "01DEMOFIRSTcdnhitrate", at: ago(now, 14 * DAY), state: "open", severity: "medium", kind: "report" },
-          { run: "", at: ago(now, 2 * DAY), state: "open", severity: "medium", kind: "closed", who: "web:altan", note: "known, the CDN plan changes next month" },
+          { run: "", at: ago(now, 2 * DAY), state: "open", severity: "medium", kind: "closed", who: "web:robin", note: "known, the CDN plan changes next month" },
           { run: "01DEMOLASTcdnhitrate", at: ago(now, 5 * 60 * MINUTE), state: "open", severity: "medium", kind: "report" },
         ],
       },

@@ -64,22 +64,22 @@ async function seed(): Promise<{ alphaRun: string; betaRun: string }> {
   const betaRun = ulid();
   appendLine(alpha, { who: "timer", type: "run.started", item: "ritual/heartbeat", run: alphaRun, at: ago(2 * 3_600_000) });
   appendLine(alpha, { who: "timer", type: "run.completed", item: "ritual/heartbeat", run: alphaRun, outcome: "complete", at: ago(3_600_000) });
-  appendLine(alpha, { who: "web:altan", type: "run.acknowledged", item: "ritual/heartbeat", run: alphaRun, note: "looked fine", at: ago(1_800_000) });
-  appendLine(alpha, { who: "web:altan", type: "vigil.paused", item: "vigil/guard", until: "2026-10-20", reason: "waiting for the release", at: ago(900_000) });
-  appendLine(alpha, { who: "web:altan", type: "run.acknowledged", item: "ritual/aged", run: ulid(), note: "twenty days old", at: ago(20 * DAY_MS) });
-  appendLine(alpha, { who: "web:altan", type: "run.acknowledged", item: "ritual/aged", run: ulid(), note: "sixty days old", at: ago(60 * DAY_MS) });
+  appendLine(alpha, { who: "web:robin", type: "run.acknowledged", item: "ritual/heartbeat", run: alphaRun, note: "looked fine", at: ago(1_800_000) });
+  appendLine(alpha, { who: "web:robin", type: "vigil.paused", item: "vigil/guard", until: "2026-10-20", reason: "waiting for the release", at: ago(900_000) });
+  appendLine(alpha, { who: "web:robin", type: "run.acknowledged", item: "ritual/aged", run: ulid(), note: "twenty days old", at: ago(20 * DAY_MS) });
+  appendLine(alpha, { who: "web:robin", type: "run.acknowledged", item: "ritual/aged", run: ulid(), note: "sixty days old", at: ago(60 * DAY_MS) });
   appendLine(beta, { who: "cli", type: "run.started", item: "ritual/nightly", run: betaRun, at: ago(600_000) });
   appendLine(beta, { who: "cli", type: "run.completed", item: "ritual/nightly", run: betaRun, outcome: "failed", at: ago(300_000) });
   // Old notes of the bulk ritual: BULK lines, each a minute older than the last, from 2 days ago.
   appendLines(
     beta,
-    Array.from({ length: BULK }, (_, index) => ({ who: "web:altan", type: "run.acknowledged", item: "ritual/bulk", run: ulid(), note: `bulk note ${index}`, at: ago(2 * DAY_MS + index * 60_000) })),
+    Array.from({ length: BULK }, (_, index) => ({ who: "web:robin", type: "run.acknowledged", item: "ritual/bulk", run: ulid(), note: `bulk note ${index}`, at: ago(2 * DAY_MS + index * 60_000) })),
   );
   // A start the web asked for that shows no run yet.
-  recordPending({ at: new Date().toISOString(), who: "web:altan", kind: "run-now", project: ALPHA, ritual: "heartbeat", host: "host-b", log: join(SANDBOX, "none.log"), offset: 0 });
+  recordPending({ at: new Date().toISOString(), who: "web:robin", kind: "run-now", project: ALPHA, ritual: "heartbeat", host: "host-b", log: join(SANDBOX, "none.log"), offset: 0 });
   // The self-test workspace has one event; the plain page leaves it out.
   await ritual(SELFTEST, "probe", "Probe");
-  appendLine(openProject(SELFTEST), { who: "web:altan", type: "run.acknowledged", item: "ritual/probe", run: ulid(), note: "selftest event", at: ago(60_000) });
+  appendLine(openProject(SELFTEST), { who: "web:robin", type: "run.acknowledged", item: "ritual/probe", run: ulid(), note: "selftest event", at: ago(60_000) });
   return { alphaRun, betaRun };
 }
 
@@ -117,8 +117,8 @@ test("the phone tab bar keeps its six tabs, and Activity lights none of them", a
 
 test("an entry starts with the kind word and the title, and the sentence follows in lower case", async () => {
   const body = text(await page(`/w/${ALPHA}/activity`));
-  assert.match(body, /\d\d:\d\d ritual Heartbeat: noted by web:altan: looked fine/u);
-  assert.match(body, /\d\d:\d\d vigil Guard: paused by web:altan until 2026-10-20: waiting for the release/u);
+  assert.match(body, /\d\d:\d\d ritual Heartbeat: noted by web:robin: looked fine/u);
+  assert.match(body, /\d\d:\d\d vigil Guard: paused by web:robin until 2026-10-20: waiting for the release/u);
   assert.match(body, /ritual Heartbeat: run completed/u);
   assert.equal(body.includes("(m2-alpha)"), false, "a workspace page does not repeat the workspace");
   assert.equal(body.includes("twenty days old"), false, "outside the 7 days");
@@ -144,9 +144,9 @@ test("a workspace page holds only its own events, and an unknown workspace is a 
 
 test("a pending start shows once, on top, as starting", async () => {
   const body = text(await page("/activity"));
-  assert.equal(count(body, /asked by web:altan on host-b: starting/gu), 1);
+  assert.equal(count(body, /asked by web:robin on host-b: starting/gu), 1);
   assert.ok(body.indexOf("Starting") < body.indexOf("Today"), "the Starting block comes before the first day");
-  assert.match(body, /Starting \d\d:\d\d ritual Heartbeat \(m2-alpha\): run now of heartbeat asked by web:altan on host-b: starting/u);
+  assert.match(body, /Starting \d\d:\d\d ritual Heartbeat \(m2-alpha\): run now of heartbeat asked by web:robin on host-b: starting/u);
   const kept = text(await page(`/w/${ALPHA}/activity?kind=run-completed`));
   assert.equal(kept.includes("Starting"), false, "a filter that leaves the start out drops the block too");
 });

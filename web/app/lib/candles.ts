@@ -202,7 +202,7 @@ function noteTail(note: string | undefined): string {
   return note === undefined || note === "" ? "" : `: ${note}`;
 }
 
-/** "Answered by web:altan on 27 Sep: patched on the next release." One line per decision in force; empty when the candle is lit. */
+/** "Answered by web:robin on 27 Sep: patched on the next release." One line per decision in force; empty when the candle is lit. */
 export function decisionLines(row: CandleRow, offset: number): string[] {
   const day = (iso: string): string => shortDate(hostDate(iso, offset));
   const lines: string[] = [];

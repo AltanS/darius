@@ -44,7 +44,7 @@ function swept(slug: string, who: string, outcome: string, at: string): void {
 
 function ask(slug: string, at: string, log = join(SANDBOX, `${slug}.log`)): string {
   writeFileSync(log, "");
-  return recordPending({ at, who: "web:altan", kind: "vigil-check", project: PROJECT, vigil: slug, host: "host-b", log, offset: 0 });
+  return recordPending({ at, who: "web:robin", kind: "vigil-check", project: PROJECT, vigil: slug, host: "host-b", log, offset: 0 });
 }
 
 const vigil = (slug: string) => webContext("owner on phone").vigil(PROJECT, slug);
@@ -54,20 +54,20 @@ test("activity lists sweeps, pauses, resumes and the close, newest first, with w
   swept("trail", "timer", "failed", ago(5 * MINUTE * 60));
   // 30 days ahead of now: a pause whose until has passed is already over.
   const until = new Date(Date.now() + 30 * 24 * 60 * MINUTE).toISOString().slice(0, 10);
-  pauseVigil(project(), { slug: "trail", reason: "waiting for the release", until, who: "web:altan" });
-  resumeVigil(project(), { slug: "trail", who: "web:altan" });
-  swept("trail", "web:altan", "held", new Date().toISOString());
-  closeVigil(project(), { slug: "trail", verdict: "held", reason: "the release shipped", who: "web:altan" });
+  pauseVigil(project(), { slug: "trail", reason: "waiting for the release", until, who: "web:robin" });
+  resumeVigil(project(), { slug: "trail", who: "web:robin" });
+  swept("trail", "web:robin", "held", new Date().toISOString());
+  closeVigil(project(), { slug: "trail", verdict: "held", reason: "the release shipped", who: "web:robin" });
   const entries = vigil("trail")?.activity ?? [];
   assert.deepEqual(
     entries.map((entry) => entry.kind),
     ["vigil-closed", "vigil-swept", "vigil-resumed", "vigil-paused", "vigil-swept"],
   );
   const texts = entries.map((entry) => entry.text);
-  assert.match(texts[0] ?? "", /^Closed held by web:altan.*the release shipped/u);
-  assert.equal(texts[1], "Checked by web:altan: held");
-  assert.equal(texts[2], "Resumed by web:altan");
-  assert.equal(texts[3], `Paused by web:altan until ${until}: waiting for the release`);
+  assert.match(texts[0] ?? "", /^Closed held by web:robin.*the release shipped/u);
+  assert.equal(texts[1], "Checked by web:robin: held");
+  assert.equal(texts[2], "Resumed by web:robin");
+  assert.equal(texts[3], `Paused by web:robin until ${until}: waiting for the release`);
   assert.equal(texts[4], "Checked by timer: failed");
   assert.deepEqual(
     entries.map((entry) => entry.actor),
@@ -82,7 +82,7 @@ test("activity lists sweeps, pauses, resumes and the close, newest first, with w
 test("activity holds only this vigil's lines and masks a secret typed into a reason", () => {
   addOne("quiet");
   addOne("noisy");
-  pauseVigil(project(), { slug: "noisy", reason: "api_key=abc123 was leaked", who: "web:altan" });
+  pauseVigil(project(), { slug: "noisy", reason: "api_key=abc123 was leaked", who: "web:robin" });
   const quiet = vigil("quiet")?.activity ?? [];
   assert.deepEqual(quiet, [], "no line of another vigil, and none of a vigil never swept");
   const noisy = vigil("noisy")?.activity ?? [];
@@ -105,14 +105,14 @@ test("a check that shows no sweep yet is pending as starting, with its host and 
   addOne("running");
   const id = ask("running", ago(MINUTE));
   const pending = vigil("running")?.pending;
-  assert.deepEqual([pending?.id, pending?.state, pending?.host, pending?.vigil, pending?.who], [id, "starting", "host-b", "running", "web:altan"]);
+  assert.deepEqual([pending?.id, pending?.state, pending?.host, pending?.vigil, pending?.who], [id, "starting", "host-b", "running", "web:robin"]);
 });
 
 test("a vigil.swept line after the ask turns pending into null (the check started and finished)", () => {
   addOne("finished");
   ask("finished", ago(5 * MINUTE));
   assert.equal(vigil("finished")?.pending?.state, "starting");
-  swept("finished", "web:altan", "failed", ago(MINUTE));
+  swept("finished", "web:robin", "failed", ago(MINUTE));
   assert.equal(vigil("finished")?.pending, null, "the sweep row is in `sweeps` and `activity`");
   assert.equal(vigil("finished")?.sweeps.length, 1);
 });
@@ -133,7 +133,7 @@ test("a refused check is pending as refused with the CLI's sentence; a later swe
 test("a check that a skipped sweep refused stays pending as refused with the sentence; a real sweep after it clears it", () => {
   addOne("skipped");
   ask("skipped", ago(5 * MINUTE));
-  appendLine(project(), { who: "web:altan", type: "vigil.swept", item: itemRef("vigil", "skipped"), outcome: "skipped", reason: "manual-only vigil", checks: [], at: ago(4 * MINUTE) });
+  appendLine(project(), { who: "web:robin", type: "vigil.swept", item: itemRef("vigil", "skipped"), outcome: "skipped", reason: "manual-only vigil", checks: [], at: ago(4 * MINUTE) });
   const pending = vigil("skipped")?.pending;
   assert.equal(pending?.state, "refused");
   assert.match(pending?.sentence ?? "", /manual-only/u);
@@ -158,7 +158,7 @@ test("pending is the newest check of this vigil, and a check of another vigil do
 });
 
 test("vigilCheckOf: started and other kinds give null; a refusal older than the last sweep gives null", () => {
-  const base = { id: "a", at: "2026-10-15T10:00:00.000Z", who: "web:altan", project: PROJECT, host: "h" } as const;
+  const base = { id: "a", at: "2026-10-15T10:00:00.000Z", who: "web:robin", project: PROJECT, host: "h" } as const;
   const started = { ...base, kind: "vigil-check", vigil: "v", state: "started" } as const;
   const starting = { ...base, kind: "vigil-check", vigil: "v", state: "starting" } as const;
   const refused = { ...base, kind: "vigil-check", vigil: "v", state: "refused" } as const;

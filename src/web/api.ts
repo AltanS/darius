@@ -1219,7 +1219,7 @@ export type ActivityTone = "ok" | "wait" | "bad" | "run" | "idle";
 export interface ActivityEntry {
   /** The ISO time of the ledger line. */
   at: string;
-  /** The `who` of the ledger line, as written (`web:altan`, `timer`). */
+  /** The `who` of the ledger line, as written (`web:robin`, `timer`). */
   who: string;
   actor: ActivityActor;
   kind: ActivityKind;
@@ -1227,7 +1227,7 @@ export interface ActivityEntry {
   item: { type: "ritual" | "vigil" | "finding" | "candle" | "run"; id: string; title: string };
   /** The run the event belongs to, when it has one. */
   run?: string;
-  /** One line, with the name of who acted ("by web:altan"). Operator text in it is masked. */
+  /** One line, with the name of who acted ("by web:robin"). Operator text in it is masked. */
   text: string;
   /** More lines: the answers of an ack, the checks of a sweep, the lines a follow-up was granted. */
   detail?: string[];

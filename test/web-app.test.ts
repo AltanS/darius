@@ -361,7 +361,7 @@ const VIGIL: VigilDetail = {
   body: [{ kind: "paragraph", lines: [[{ kind: "text", text: `Check the page ${EVIL}` }]] }],
   activity: [
     { at: "2026-09-28T04:31:00.000Z", who: "timer", actor: "timer", kind: "vigil-swept", item: { type: "vigil", id: "soak", title: "Guard soak" }, text: "Checked by timer: failed", links: { vigil: "soak" }, tone: "bad" },
-    { at: "2026-09-27T10:00:00.000Z", who: "web:altan", actor: "web", kind: "vigil-paused", item: { type: "vigil", id: "soak", title: "Guard soak" }, text: `Paused by web:altan until 2026-10-20: ${EVIL}`, links: { vigil: "soak" }, tone: "wait" },
+    { at: "2026-09-27T10:00:00.000Z", who: "web:robin", actor: "web", kind: "vigil-paused", item: { type: "vigil", id: "soak", title: "Guard soak" }, text: `Paused by web:robin until 2026-10-20: ${EVIL}`, links: { vigil: "soak" }, tone: "wait" },
   ],
   pending: null,
 };
@@ -1524,8 +1524,8 @@ test("a run without commands or proposals draws no Follow-up section before the 
 
 test("a follow-up links its parent, and the parent lists its follow-ups", async () => {
   const off: FollowUpReadiness = { ready: false, host: "host-a", reason: "x" };
-  const child = await readPage(`/w/demo/runs/${ASKS}`, followUpContext(off, { followUpOf: PARENT, origin: { kind: "follow-up", run: PARENT, who: "web:altan" } }));
-  assert.match(child, new RegExp(`Follow-up of <a[^>]*href="/w/demo/runs/${PARENT}"[^>]*>${PARENT.slice(-8)}</a>, started by web:altan`, "u"));
+  const child = await readPage(`/w/demo/runs/${ASKS}`, followUpContext(off, { followUpOf: PARENT, origin: { kind: "follow-up", run: PARENT, who: "web:robin" } }));
+  assert.match(child, new RegExp(`Follow-up of <a[^>]*href="/w/demo/runs/${PARENT}"[^>]*>${PARENT.slice(-8)}</a>, started by web:robin`, "u"));
   const parent = await readPage(`/w/demo/runs/${ASKS}`, followUpContext(off, { followUps: [CHILD] }));
   assert.match(textOf(parent), new RegExp(`Follow-ups${CHILD.slice(-8)}`, "u"));
   assert.ok(parent.includes(`href="/w/demo/runs/${CHILD}"`));
@@ -1835,7 +1835,7 @@ test("the vigil page: the failure block, the output as text in a pre, the last s
   assert.ok(plain.includes("failed, broken") && plain.includes("held"), "the sweeps list their outcome and kind");
   assert.ok(plain.includes("Check the page"), "the checklist is there");
   assert.ok(plain.includes("Activity") && plain.includes("Checked by timer: failed"), "the vigil page has its Activity section");
-  assert.ok(plain.includes("Paused by web:altan until 20 Oct:"), "a pause reads with a short date");
+  assert.ok(plain.includes("Paused by web:robin until 20 Oct:"), "a pause reads with a short date");
 });
 
 test("the vigil page of a vigil that is not flagged has no failure block; an older sweep says the Command comes from the body; unknown vigils answer 404 (0.85.0)", async () => {
@@ -2694,15 +2694,15 @@ const CHILD_RUN = "01KDDDDDDDDDDDDDDDDDDDDDDD";
 const READER_RUN = "01KEEEEEEEEEEEEEEEEEEEEEEE";
 
 function trailEntry(kind: ActivityEntry["kind"], at: string, text: string, run: string, extra: Partial<ActivityEntry> = {}): ActivityEntry {
-  return { at, who: "web:altan", actor: "web", kind, item: { type: "run", id: run, title: "Daily report" }, run, text, links: { ritual: "daily-report", run }, tone: "ok", ...extra };
+  return { at, who: "web:robin", actor: "web", kind, item: { type: "run", id: run, title: "Daily report" }, run, text, links: { ritual: "daily-report", run }, tone: "ok", ...extra };
 }
 
 function linkContext(): WebContext {
-  const childRow: RunRow = { ...runRow(CHILD_RUN, "closed", "complete"), who: "web:altan", startedBy: "web", followUpOf: DONE, startedAt: "2026-09-28T09:12:00.000Z", endedAt: "2026-09-28T09:40:00.000Z" };
+  const childRow: RunRow = { ...runRow(CHILD_RUN, "closed", "complete"), who: "web:robin", startedBy: "web", followUpOf: DONE, startedAt: "2026-09-28T09:12:00.000Z", endedAt: "2026-09-28T09:40:00.000Z" };
   const childDetail: RunDetail = {
     ...runDetail(childRow),
     followUpOf: DONE,
-    origin: { kind: "follow-up", run: DONE, who: "web:altan", approved: { questions: [2], items: ["seo-3"], grants: ["git push --tags"], note: `careful ${EVIL}` } },
+    origin: { kind: "follow-up", run: DONE, who: "web:robin", approved: { questions: [2], items: ["seo-3"], grants: ["git push --tags"], note: `careful ${EVIL}` } },
   };
   const parentDetail: RunDetail = {
     ...runDetail(RUNS[2]!),
@@ -2710,11 +2710,11 @@ function linkContext(): WebContext {
     children: [{ row: { ...childRow, result: { status: "ok", questions: 0, open: { critical: 0, high: 0, medium: 0, low: 0, info: 0 }, fixed: 2 } }, approved: [2], items: ["seo-3"], result: null }],
     readBy: [{ run: READER_RUN, at: "2026-09-28T07:00:00.000Z" }],
   };
-  const afterAnswer: RunDetail = { ...runDetail({ ...runRow(READER_RUN, "closed", "complete"), who: "web:altan" }), origin: { kind: "after-answer", who: "web:altan", answersRead: [{ run: DONE, at: "2026-09-28T08:50:00.000Z", who: "web:altan" }] } };
+  const afterAnswer: RunDetail = { ...runDetail({ ...runRow(READER_RUN, "closed", "complete"), who: "web:robin" }), origin: { kind: "after-answer", who: "web:robin", answersRead: [{ run: DONE, at: "2026-09-28T08:50:00.000Z", who: "web:robin" }] } };
   const parentTrail = [
-    trailEntry("ack-follow-up", "2026-09-28T09:12:00.000Z", `Follow-up ${CHILD_RUN} chosen by web:altan`, DONE, { tone: "run" }),
-    trailEntry("ack-dismissed", "2026-09-28T09:00:00.000Z", `Dismissed by web:altan as older than run ${CHILD_RUN}`, DONE, { tone: "idle" }),
-    trailEntry("ack-answered", "2026-09-28T08:50:00.000Z", "Answered by web:altan", DONE, { detail: ["Q1: yes", `Q2: no ${EVIL}`] }),
+    trailEntry("ack-follow-up", "2026-09-28T09:12:00.000Z", `Follow-up ${CHILD_RUN} chosen by web:robin`, DONE, { tone: "run" }),
+    trailEntry("ack-dismissed", "2026-09-28T09:00:00.000Z", `Dismissed by web:robin as older than run ${CHILD_RUN}`, DONE, { tone: "idle" }),
+    trailEntry("ack-answered", "2026-09-28T08:50:00.000Z", "Answered by web:robin", DONE, { detail: ["Q1: yes", `Q2: no ${EVIL}`] }),
     ...DONE_TRAIL,
   ];
   return {
@@ -2727,7 +2727,7 @@ function linkContext(): WebContext {
 test("a follow-up's page says where it came from, what was approved and granted, and the note", async () => {
   const page = await readPage(`/w/demo/runs/${CHILD_RUN}`, linkContext());
   const text = textOf(page);
-  assert.ok(text.includes(`Follow-up of ${DONE.slice(-8)}, started by web:altan at`), text);
+  assert.ok(text.includes(`Follow-up of ${DONE.slice(-8)}, started by web:robin at`), text);
   assert.ok(page.includes(`href="/w/demo/runs/${DONE}"`), "the parent is a link");
   assert.ok(text.includes("Approved: Q2, item seo-3."));
   assert.ok(text.includes("Granted line") && text.includes("git push --tags"));
@@ -2750,8 +2750,8 @@ test("a parent's page says what came of it, and its trail shows the acks with th
   assert.ok(text.includes(`Then: follow-up ${CHILD_RUN.slice(-8)}, done`) && text.includes("2 changed"), text);
   assert.ok(text.includes("Your answer was read by the run of"));
   assert.ok(page.includes(`href="/w/demo/runs/${READER_RUN}"`), "the reader is a link");
-  assert.ok(text.includes("Answered by web:altan") && text.includes("Q1: yes") && text.includes("Q2: no &lt;script&gt;"), "the answers show in full");
-  assert.ok(text.includes(`Dismissed by web:altan (earlier than ${CHILD_RUN.slice(-8)})`));
+  assert.ok(text.includes("Answered by web:robin") && text.includes("Q1: yes") && text.includes("Q2: no &lt;script&gt;"), "the answers show in full");
+  assert.ok(text.includes(`Dismissed by web:robin (earlier than ${CHILD_RUN.slice(-8)})`));
   assert.ok(text.includes(`Follow-up ${CHILD_RUN.slice(-8)} started instead of answering`));
   assert.ok(text.indexOf("Run started by timer") < text.indexOf("Run completed") && text.indexOf("Run completed") < text.indexOf("Answered by"), "oldest first");
   assert.equal(page.includes(EVIL), false);
@@ -2767,7 +2767,7 @@ const L_ANSWERED = "01KLLLLLLLLLLLLLLLLLLLLLA4";
 const L_OPEN = "01KLLLLLLLLLLLLLLLLLLLLLO5";
 const L_HAND = "01KLLLLLLLLLLLLLLLLLLLLLH6";
 const ASK_SUMMARY: RunResultSummary = { status: "attention", questions: 2, open: { critical: 0, high: 0, medium: 0, low: 0, info: 0 }, fixed: 0 };
-const SEEN: Acknowledgement = { at: "2026-09-28T09:00:00.000Z", who: "web:altan", note: null };
+const SEEN: Acknowledgement = { at: "2026-09-28T09:00:00.000Z", who: "web:robin", note: null };
 
 function listRow(run: string, hour: number, extra: Partial<RunRow> = {}): RunRow {
   return { ...runRow(run, "closed", "complete"), startedAt: `2026-09-28T0${hour}:00:00.000Z`, endedAt: `2026-09-28T0${hour}:04:00.000Z`, ...extra };
@@ -2776,11 +2776,11 @@ function listRow(run: string, hour: number, extra: Partial<RunRow> = {}): RunRow
 function runsContext(): WebContext {
   const rows: RunRow[] = [
     listRow(L_PARENT, 1, { result: ASK_SUMMARY, acknowledged: SEEN, ackKind: "follow-up" }),
-    listRow(L_FOLLOW, 2, { who: "web:altan", startedBy: "web", followUpOf: L_PARENT }),
+    listRow(L_FOLLOW, 2, { who: "web:robin", startedBy: "web", followUpOf: L_PARENT }),
     listRow(L_DISMISSED, 3, { result: ASK_SUMMARY, acknowledged: SEEN, ackKind: "dismissed" }),
     listRow(L_ANSWERED, 4, { result: ASK_SUMMARY, acknowledged: SEEN, ackKind: "answered" }),
     listRow(L_OPEN, 5, { result: ASK_SUMMARY }),
-    listRow(L_HAND, 6, { who: "altan@host", startedBy: "cli" }),
+    listRow(L_HAND, 6, { who: "robin@host", startedBy: "cli" }),
   ];
   const project = STATUS.projects[0]!;
   return { ...context, status: () => ({ ...STATUS, projects: [{ ...project, runs: rows }] }) };
@@ -2872,7 +2872,7 @@ test("a row says what became of its questions, and a follow-up names its parent 
   assert.ok(row(L_FOLLOW).includes(`href="/w/demo/runs/${L_PARENT}"`), "the parent is a link");
   assert.equal(textOf(row(L_HAND)).includes("follow-up of"), false, "only a follow-up has the line");
   assert.ok(textOf(row(L_FOLLOW)).includes("from the web"), "a start from the web says so");
-  assert.ok(textOf(row(L_HAND)).includes("by altan@host"), "a start from the command line names who");
+  assert.ok(textOf(row(L_HAND)).includes("by robin@host"), "a start from the command line names who");
   assert.equal(textOf(row(L_PARENT)).includes("by timer"), false, "the timer is the default and has no mark");
 });
 

@@ -273,11 +273,11 @@ test("items: a key that is not an approvable item of the parent is 400 with a se
 });
 
 test("forwarded: when readiness ran on the ritual's host, the CLI gets --on <host> last", async () => {
-  const stub = deps({ ...READY, host: "minibuch", via: "host-a" }, { output: `darius run follow-up: started run ${CHILD} on minibuch\n` });
+  const stub = deps({ ...READY, host: "host-c", via: "host-a" }, { output: `darius run follow-up: started run ${CHILD} on host-c\n` });
   const note = `it's "done"; $(rm -rf ~) \`id\` \\`;
   const answer = await actionApi(post({ ...VALID, items: ["post-12/title"], note }), { who: "owner" }, stub);
-  assert.deepEqual(replyWithoutId(answer), { status: 202, body: { ok: true, run: CHILD, host: "minibuch" } });
-  assert.deepEqual(stub.started[0]?.argv, ["run", "follow-up", `--project=${PROJECT}`, "--approve=1", "--item=post-12/title", `--note=${note}`, "--who=web:owner", "--on=minibuch", "--", RUN]);
+  assert.deepEqual(replyWithoutId(answer), { status: 202, body: { ok: true, run: CHILD, host: "host-c" } });
+  assert.deepEqual(stub.started[0]?.argv, ["run", "follow-up", `--project=${PROJECT}`, "--approve=1", "--item=post-12/title", `--note=${note}`, "--who=web:owner", "--on=host-c", "--", RUN]);
   assert.deepEqual(followUpArgv({ project: "p", run: "r", approve: [], items: [], note: "n" }, { who: "w" }, undefined), ["run", "follow-up", "--project=p", "--note=n", "--who=web:w", "--", "r"], "no --on for this host");
 });
 
@@ -286,7 +286,7 @@ test("outcome: a refusal or a skip is 409 with the CLI's sentence; an ssh failur
     [{ output: "! follow-up 01X of run 'R' is still open; finish it first\n", code: 1 }, 409, /^host-a did not start it: follow-up 01X of run 'R' is still open; finish it first\.$/u],
     [{ output: "heartbeat: skipped\ndarius run follow-up: lease-held: host-b holds the lease\n", code: 1 }, 409, /^host-a did not start it: lease-held: host-b holds the lease\.$/u],
     [{ output: "darius: run follow-up: item 'k' of run 'R' is fixed; only a needs-decision item can be approved\n", code: 2 }, 409, /^host-a did not start it: run follow-up: item 'k' of run 'R' is fixed/u],
-    [{ output: "ssh: connect to host minibuch port 22: No route to host\n", code: 255 }, 503, /^host-a did not start it: ssh: connect to host minibuch port 22: No route to host\.$/u],
+    [{ output: "ssh: connect to host host-c port 22: No route to host\n", code: 255 }, 503, /^host-a did not start it: ssh: connect to host host-c port 22: No route to host\.$/u],
     [{ output: "", code: 0 }, 409, /^host-a did not start it: darius ended with exit code 0 and no message\.$/u],
   ];
   for (const [script, status, reason] of cases) {

@@ -56,7 +56,7 @@ function answerRuns(answers: NonNullable<RunOrigin["answersRead"]>): Array<{ run
 }
 
 /**
- * The header of a run: "Follow-up of <parent>, started by web:altan at 09:12.",
+ * The header of a run: "Follow-up of <parent>, started by web:robin at 09:12.",
  * what it was approved to do, the lines it was granted and the note. A run
  * that read an answer says which: "Started after your answer of 08:50 on run
  * <run>." (read when it started) or "Resumed with your answer of 08:50 on run
