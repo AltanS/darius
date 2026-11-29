@@ -407,3 +407,28 @@ test("/runs: a short mark sits beside the title, a long one on a muted line unde
   assert.match(html, /<span class="lt-marks"><span class="lt-mark">by operator<\/span><\/span><\/div><\/td>/u, "a short mark beside the title");
   assert.match(html, /<div class="lt-sub"><span class="lt-sub-text"><span class="lt-mark">follow-up of <a class="lt-above" href="\/w\/demo-shop\/runs\/[0-9A-Z]+"[^>]*>[0-9A-Z]{8}<\/a><\/span><span class="lt-mark">, from the web<\/span><\/span><\/div><\/td>/u, "a long mark under it, in the same cell");
 });
+
+test("demo: a ritual due today is due on the status's own today, in every time zone and at every hour (the UTC date and the local date differ for part of each day)", () => {
+  const before = process.env.TZ;
+  const hour = 60 * 60_000;
+  try {
+    for (const zone of ["UTC", "Europe/Berlin", "Pacific/Kiritimati", "Pacific/Pago_Pago", "America/New_York"]) {
+      process.env.TZ = zone;
+      for (let step = 0; step < 24; step += 1) {
+        const now = Date.parse("2026-11-25T00:00:00.000Z") + step * hour + 17 * 60_000;
+        const status = demoStatus(now);
+        const rituals = status.projects.flatMap((project) => project.rituals);
+        const due = (slug: string): string | null => rituals.find((ritual) => ritual.slug === slug)?.nextDue ?? null;
+        const local = new Date(now);
+        const today = [local.getFullYear(), String(local.getMonth() + 1).padStart(2, "0"), String(local.getDate()).padStart(2, "0")].join("-");
+        assert.equal(status.today, today, `${zone} +${String(step)}h: today is the local date`);
+        assert.equal(due("link-check"), today, `${zone} +${String(step)}h: due today`);
+        assert.ok((due("backup-check") ?? "") > today, `${zone} +${String(step)}h: due tomorrow is after today`);
+        assert.ok((due("uptime-review") ?? "9") < today, `${zone} +${String(step)}h: nine days late is before today`);
+      }
+    }
+  } finally {
+    if (before === undefined) delete process.env.TZ;
+    else process.env.TZ = before;
+  }
+});

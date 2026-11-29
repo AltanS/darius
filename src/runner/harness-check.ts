@@ -55,7 +55,7 @@ import { launchHeadless, type LaunchResult } from "../surface/headless.ts";
 import { withRunSandbox, type RunSandbox, type SandboxRequest } from "./box-launch.ts";
 import { classifyFailure } from "./failure.ts";
 import { buildEnv, gateCommand, preflightGate, writeRunFiles } from "./launch.ts";
-import { boxLogin, boxSecretInput, decideLogin, harnessEnv, HARNESS_PROVIDER, loginKey, recordLoginFailure, type RunLogin } from "./login.ts";
+import { boxLogin, boxSecretInput, decideLogin, harnessEnv, settleLogin, HARNESS_PROVIDER, loginKey, recordLoginFailure, type RunLogin } from "./login.ts";
 
 export const CHECK_TIMEOUT_MS = 180_000;
 const VERSION_TIMEOUT_MS = 15_000;
@@ -192,7 +192,9 @@ export async function runHarnessCheck(input: {
   const { harness, bin, version, global } = input;
   let login = input.login;
   if (login === undefined) {
-    const decided = await decideLogin({ project: global.name, now: new Date(), isDryRun: false, who: input.who });
+    const now = new Date();
+    const decided = await decideLogin({ project: global.name, now });
+    settleLogin(decided, { now, who: input.who });
     // A blocked key or a plan login at its limit makes no model call; nothing was checked, so no line.
     if (!decided.ok) return { harness: harness.id, version, outcome: "inconclusive", subagents: "inconclusive", detail: `${decided.reason}: ${decided.detail}` };
     login = decided.login;

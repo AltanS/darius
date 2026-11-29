@@ -12,6 +12,7 @@
 
 import type { JsonValue } from "../../src/core/model.ts";
 import type { BackupRow, BackupsStatus, KeyNeed, KeyRow, KeysStatus, FindingCounts, FindingRow, CandleCounts, CandleDelivery, CandleDetail, CandleRow, CandleStep, FleetHost, FleetLast, FleetView, FleetWorkspaces, HostBackup, HostLive, HostStatus, PeerHost, MilestoneDetail, MilestoneFile, MilestoneRow, PendingKind, PendingPollEntry, PendingStart, ProjectStatus, RitualDetail, RitualRow, RunDetail, RunRow, SpecRow, SystemStatus, VigilRow, WebContext } from "../../src/web/api.ts";
+import { BUDGET_WARN_SHARE } from "../../src/core/keys.ts";
 import { pendingMessage } from "../../src/web/action-api.ts";
 import { parseMarkdown } from "../../src/web/markdown.ts";
 import { milestoneSummary } from "../../src/web/milestone-summary.ts";
@@ -24,8 +25,20 @@ function ago(now: number, ms: number): string {
   return new Date(now - ms).toISOString();
 }
 
+/**
+ * A calendar day as the server's own clock counts it (`YYYY-MM-DD`), the way `localToday` does for a real
+ * status (src/core/sweep.ts). The demo's due days and its `today` must use the one clock: with the UTC date
+ * for one and the local date for the other, a ritual due "tomorrow" read as late or due today in the hours
+ * when the two dates differ.
+ */
+function localDay(at: Date): string {
+  return [at.getFullYear(), String(at.getMonth() + 1).padStart(2, "0"), String(at.getDate()).padStart(2, "0")].join("-");
+}
+
 function day(now: number, offset: number, shift: number): string {
-  return new Date(now + shift * DAY + offset * MINUTE).toISOString().slice(0, 10);
+  const at = new Date(now + offset * MINUTE);
+  at.setDate(at.getDate() + shift);
+  return localDay(at);
 }
 
 /** The fingerprint of the demo key: 12 made-up hex characters. */
@@ -451,7 +464,7 @@ export function demoStatus(now: number = Date.now()): HostStatus {
     host: "demo",
     version: "demo",
     generatedAt: new Date(now).toISOString(),
-    today: new Date(now - new Date(now).getTimezoneOffset() * MINUTE).toISOString().slice(0, 10),
+    today: localDay(new Date(now)),
     utcOffset: -new Date(now).getTimezoneOffset(),
     profiles: [],
     projects: [project(now), atlas(now), fieldNotes(now), ...fleetProjects(now)],
@@ -491,6 +504,7 @@ function demoKeys(now: number): KeysStatus {
     workspaces: ["atlas-docs", "demo-shop", "field-notes", "infra-notes", "ledger-tools", "mail-relay"],
     keys: demoKeyRows(now),
     unreadable: null,
+    budgetWarn: BUDGET_WARN_SHARE,
   };
 }
 

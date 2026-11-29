@@ -59,6 +59,13 @@ const MASTER_BYTES = 32;
 const IV_BYTES = 12;
 const MIN_SECRET_LENGTH = 16;
 const MAX_LABEL_LENGTH = 80;
+/**
+ * The share of a budget from which a key needs a look (0.146.2: the one value). The runner sends
+ * one alert per key and period from here (src/runner/login.ts), `GET /api/keys.json` adds a
+ * `budget-near` need, and the Keys page marks the row, with the value it gets in `KeysStatus`.
+ */
+export const BUDGET_WARN_SHARE = 0.8;
+
 /** A check of the same key on this host younger than this is reused, so a key costs one request a day. */
 export const CHECK_CACHE_MS = 24 * 60 * 60 * 1000;
 

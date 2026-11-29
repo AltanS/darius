@@ -15,7 +15,7 @@
  * profile chooses how a harness runs, never how far a ritual may go.
  */
 
-import type { Policy, ProfileFields } from "../core/model.ts";
+import type { Policy, ProfileFields, RunLoginKind } from "../core/model.ts";
 import type { HarnessAdapter, ResolvedProfile } from "./contract.ts";
 import { HARNESS_IDS, harnessById } from "./registry.ts";
 
@@ -43,13 +43,40 @@ export interface Resolution {
   harness: HarnessAdapter;
 }
 
-/** Which profile name applies, and who named it. undefined: the built-in default. */
-function chosenName(sources: ProfileSources): { name: string; explicit: boolean } | undefined {
-  const { policy, repo } = sources;
-  if (policy.profile !== undefined && policy.profile !== "") return { name: policy.profile, explicit: true };
+/**
+ * Which profile name applies, and who named it. undefined: the built-in default. The one rule
+ * of naming: `marker check --resolved` (markerLogin) and a run (resolveProfile) both use it.
+ */
+function chosenProfileName(named: string | undefined, repo: RepoProfiles | null, inStore: (name: string) => boolean): { name: string; explicit: boolean } | undefined {
+  if (named !== undefined && named !== "") return { name: named, explicit: true };
   if (repo?.defaultRitual !== undefined) return { name: repo.defaultRitual, explicit: true };
-  const hasDefault = repo?.profiles[DEFAULT_PROFILE] !== undefined || sources.global(DEFAULT_PROFILE) !== undefined;
+  const hasDefault = repo?.profiles[DEFAULT_PROFILE] !== undefined || inStore(DEFAULT_PROFILE);
   return hasDefault ? { name: DEFAULT_PROFILE, explicit: false } : undefined;
+}
+
+function chosenName(sources: ProfileSources): { name: string; explicit: boolean } | undefined {
+  return chosenProfileName(sources.policy.profile, sources.repo, (name) => sources.global(name) !== undefined);
+}
+
+/** What the marker says about the login of one ritual (`darius marker check --resolved`). */
+export interface MarkerLogin {
+  /** The profile that applies, when one does. */
+  profile?: string;
+  /** The profile's `login`; null when it sets none. */
+  login: RunLoginKind | null;
+  /** The profile's `max_usd`; null when it sets none. */
+  maxUsd: number | null;
+}
+
+/**
+ * The `login` and `max_usd` of a ritual's profile, from the marker only: no store, no key store.
+ * Only the marker sets these two keys (docs/marker.md), so a store-wide profile adds nothing.
+ */
+export function markerLogin(ritualProfile: string | undefined, repo: RepoProfiles): MarkerLogin {
+  const chosen = chosenProfileName(ritualProfile, repo, () => false);
+  if (chosen === undefined) return { login: null, maxUsd: null };
+  const fields = repo.profiles[chosen.name];
+  return { profile: chosen.name, login: fields?.login ?? null, maxUsd: fields?.max_usd ?? null };
 }
 
 /** `upper` over `lower`, field by field; an absent field in `upper` keeps `lower`'s. */

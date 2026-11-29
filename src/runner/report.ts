@@ -89,6 +89,10 @@ export interface RitualEntry {
   login?: "key" | "plan";
   /** The key's fingerprint, for a key run. */
   key?: string;
+  /** The scope of the key (`global` or `workspace:<name>`); in a dry run only, for a key run (0.146.2). */
+  scope?: string;
+  /** The spend limit of the run in USD (`--max-budget-usd`); in a dry run only, when the run gets one (0.146.2). */
+  limitUsd?: number;
   /** Why a failed run failed, when darius could tell (src/runner/failure.ts): key-rejected, no-credit, plan-limit, rate-limit. `detail` says it in one sentence. */
   failure?: string;
 }
@@ -258,10 +262,18 @@ function plural(n: number, noun: string): string {
   return `${String(n)} ${noun}${n === 1 ? "" : "s"}`;
 }
 
-/** `claude, profile opus-skip, headless`: what a run starts with. */
+/** `key 57d78e969fea (global), limit 5 USD`, `plan login` or `plan login, limit 2 USD`: how a dry run says it logs in. Empty when the entry has no login. */
+function describeLogin(entry: RitualEntry): string {
+  if (entry.login === undefined) return "";
+  const limit = entry.limitUsd === undefined ? "" : `, limit ${String(entry.limitUsd)} USD`;
+  if (entry.login === "plan") return `, plan login${limit}`;
+  return `, key ${entry.key ?? "?"} (${entry.scope ?? "?"})${limit}`;
+}
+
+/** `claude, profile opus-skip, headless, key 57d78e969fea (global), limit 5 USD`: what a run starts with. */
 function describeLaunch(entry: RitualEntry): string {
   const profile = entry.profile === undefined ? "built-in profile" : `profile ${entry.profile}`;
-  return `${entry.harness ?? "claude"}, ${profile}, ${entry.surface ?? "headless"}`;
+  return `${entry.harness ?? "claude"}, ${profile}, ${entry.surface ?? "headless"}${describeLogin(entry)}`;
 }
 
 function describeEntry(entry: RitualEntry, project: string): string {

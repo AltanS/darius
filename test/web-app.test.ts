@@ -149,6 +149,7 @@ const KEYS: KeysStatus = {
     { host: "host-b", self: false, provider: "openai", providerLabel: "OpenAI", workspace: "demo", label: "", fingerprint: "0f9e8d7c6b5a", state: "accepted", words: "accepted", checkedAt: "2026-09-28T07:00:00.000Z", blockedUntil: null, budget: null },
   ],
   unreadable: null,
+  budgetWarn: 0.8,
 };
 
 function finding(key: string, extra: Partial<FindingRow>): FindingRow {

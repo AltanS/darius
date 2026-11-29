@@ -193,7 +193,9 @@ line the shell split refuses. A class such as `[^|;&]` or `[;&|(]` is fine. Each
 reported once, at the policy that holds it, or at the ritual for its own `hold` and `hold_extra`.
 `--resolved <slug>` prints `mode:`, then `on_hold: deny` when the policy sets it, then
 one `may:`, one `hold:` and one `follow_up_may:` line per entry, each list sorted. An inline policy and a factored
-one print the same lines. `darius link --list` adds `v3 (N rituals)` to a linked v3 checkout.
+one print the same lines. Since 0.146.2 it ends with `login:` and `max_usd:`, the `login` and `max_usd` of the
+ritual's profile, or `not set (...)` with what a run does then. In `--json` they are `login` and `max_usd` (null
+when not set), and `profile` names the profile that applies. The key store is never read. `darius link --list` adds `v3 (N rituals)` to a linked v3 checkout.
 
 Every host must run 0.56.0 or later before a marker uses `may_extra` or `hold_extra`, and 0.57.0
 or later before it uses `args` or a `"""` string, 0.66.0 or later before it uses `on_hold`, and

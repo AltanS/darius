@@ -2392,7 +2392,7 @@ test("a dry run names the pending check and spends nothing; an unreadable versio
     assert.deepEqual(entry?.warnings, [NO_KEY_WARNING, "would check claude 2.1.904 first"]);
     assert.equal(checksOf("2.1.904").length, 0);
     const text = await runCli(runDueCommand, ["--unattended", "--project", "hc-dry", "--dry-run"]);
-    assert.match(text.stdout, /heartbeat: due, would start with claude, built-in profile, headless \(dry run\); warning: no key is set, this run uses the Claude plan login; .*; warning: would check claude 2\.1\.904 first/u);
+    assert.match(text.stdout, /heartbeat: due, would start with claude, built-in profile, headless, plan login \(dry run\); warning: no key is set, this run uses the Claude plan login; .*; warning: would check claude 2\.1\.904 first/u);
   });
   await withFake({ version: "garbage" }, async () => {
     seedRitual("hc-garbage");
@@ -2892,7 +2892,7 @@ test("run follow-up --dry-run prints the grants and the tab it would open, and w
   const result = await withFakeHerdr({}, () => runCli(runCommand, ["follow-up", parent, "--project", project, "--approve", "1", "--dry-run"]));
   assert.equal(result.code, 0, result.stdout + result.stderr);
   assert.match(result.stdout, new RegExp(`follow-up of run ${parent}, 1 granted line\\(s\\):\n {2}git push origin main`, "u"));
-  assert.match(result.stdout, new RegExp(`heartbeat: follow-up of ${parent}, would start with claude, built-in profile, herdr, a herdr tab in workspace darius-runs, cwd ${join(SANDBOX, `${project}-checkout`)} \\(dry run\\)`, "u"));
+  assert.match(result.stdout, new RegExp(`heartbeat: follow-up of ${parent}, would start with claude, built-in profile, herdr, plan login, a herdr tab in workspace darius-runs, cwd ${join(SANDBOX, `${project}-checkout`)} \\(dry run\\)`, "u"));
   assert.equal(readLedger(openProject(project)).length, before);
   assert.equal(existsSync(runsDir), false, "no run dir");
   assert.deepEqual(herdrCalls().filter((line) => !line.startsWith("status")), [], "no tab");

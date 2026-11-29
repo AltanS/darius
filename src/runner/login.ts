@@ -24,6 +24,12 @@
  * the key after both the newest budget block of this period and the newest budget
  * change (`operatorAllowsOverBudget`).
  *
+ * ONE DECISION, NO WRITES (0.146.2). `decideLogin` only reads: the key store and the
+ * `_global` ledger. What it wants written comes back as data: `alerts` (the caller
+ * queues them) and, on a budget skip, `block` (`settleLogin` writes it). A dry run
+ * (`darius run now --dry-run`) calls the same `decideLogin` and never calls
+ * `settleLogin`, so it shows the login a real run would get and writes no line.
+ *
  * SPEND LIMIT. Every key run gets one (`limitUsd`, passed as `--max-budget-usd`):
  * the profile's `max_usd`, else DEFAULT_KEY_LIMIT_USD, and never more than the
  * budget left in this period (at least MIN_LIMIT_USD) when the key has a budget.
@@ -44,6 +50,7 @@
 import type { Alert } from "../core/alerts.ts";
 import { provider, type FetchImpl, type ProviderId } from "../core/key-providers.ts";
 import {
+  BUDGET_WARN_SHARE,
   activeBlock,
   blockPlanLogin,
   budgetState,
@@ -75,9 +82,6 @@ export const HARNESS_PROVIDER: ProviderId = "anthropic";
 /** The warning a run without `login` gets when no key resolves (until 1.0). */
 export const NO_KEY_WARNING = 'no key is set, this run uses the Claude plan login; from 1.0 a run needs a key or login = "plan"';
 
-/** The share of a budget from which the operator gets one alert per period. */
-export const BUDGET_WARN_SHARE = 0.8;
-
 /** The spend limit of a key run whose profile sets no `max_usd`, in USD. */
 export const DEFAULT_KEY_LIMIT_USD = 5;
 /** The smallest spend limit a key run gets from its budget left. */
@@ -91,18 +95,23 @@ export type RunLogin =
 /** The skip reasons this decision gives. */
 export type LoginSkip = "no-key" | "key-blocked" | "key-unreadable" | "budget-used-up" | "plan-limit";
 
+/** The one ledger line a skip asks for: a `key.blocked` with reason budget, until the reset. */
+export interface BudgetBlock {
+  print: string;
+  detail: string;
+  until: Date;
+  monthlyUsd: number;
+}
+
 export type LoginDecision =
   | { ok: true; login: RunLogin; alerts: Alert[] }
-  | { ok: false; reason: LoginSkip; detail: string; alerts: Alert[] };
+  | { ok: false; reason: LoginSkip; detail: string; alerts: Alert[]; block?: BudgetBlock };
 
 export interface LoginInput {
   /** The profile's `login`; undefined when it names none. */
   login?: RunLoginKind | undefined;
   project: string;
   now: Date;
-  /** A dry run decides the same way and writes no line. */
-  isDryRun: boolean;
-  who: string;
   /** The profile's `max_usd`: the spend limit of one run, in USD. */
   maxUsd?: number | undefined;
   /** The month's spend of a key; tests inject it. */
@@ -161,10 +170,8 @@ function budgetDecision(input: LoginInput, base: Omit<Extract<RunLogin, { kind: 
     // The operator unblocked this period's block after the newest budget change: runs go on until the reset, at the run's own limit.
     if (operatorAllowsOverBudget(lines, record.fingerprint, state.periodStart)) return { ok: true, login: { ...base, limitUsd: runLimit }, alerts: [] };
     const detail = `the ${label} key for ${record.scope} spent ${spent} this month; it resets on ${reset}. ${fix}`;
-    if (!input.isDryRun) {
-      recordKeyBlock({ print: record.fingerprint, reason: "budget", detail: `spent ${spent} this month`, now: input.now, who: input.who, until: state.resetAt, monthlyUsd: state.budget.monthly_usd });
-    }
-    return { ok: false, reason: "budget-used-up", detail, alerts: [] };
+    const block: BudgetBlock = { print: record.fingerprint, detail: `spent ${spent} this month`, until: state.resetAt, monthlyUsd: state.budget.monthly_usd };
+    return { ok: false, reason: "budget-used-up", detail, alerts: [], block };
   }
   if (state.share < BUDGET_WARN_SHARE) return { ok: true, login, alerts: [] };
   const key = `key-budget:${record.fingerprint}:${day(state.periodStart)}`;
@@ -183,7 +190,7 @@ function budgetDecision(input: LoginInput, base: Omit<Extract<RunLogin, { kind: 
 
 /**
  * The login of one run, or why it must not start. Reads the key store and the `_global`
- * ledger; writes only a budget block (never in a dry run).
+ * ledger and writes nothing: a budget skip carries its `block`, the caller settles it.
  */
 export async function decideLogin(input: LoginInput): Promise<LoginDecision> {
   if (input.login === "plan") return planDecision(input, undefined);
@@ -192,6 +199,16 @@ export async function decideLogin(input: LoginInput): Promise<LoginDecision> {
   if (resolved.reason !== "no-key") return refusedKey(input, { reason: resolved.reason, detail: resolved.detail }, resolved.record);
   if (input.login === "key") return { ok: false, reason: "no-key", detail: resolved.detail, alerts: [] };
   return planDecision(input, NO_KEY_WARNING);
+}
+
+/**
+ * Writes what a decision asked for: the budget block of a skip (`recordKeyBlock` writes none
+ * while a budget block is active). A run that starts and a dry run never call this.
+ */
+export function settleLogin(decision: LoginDecision, at: { now: Date; who: string }): void {
+  if (decision.ok || decision.block === undefined) return;
+  const { block } = decision;
+  recordKeyBlock({ print: block.print, reason: "budget", detail: block.detail, now: at.now, who: at.who, until: block.until, monthlyUsd: block.monthlyUsd });
 }
 
 /** The variables the launch removes from the harness child's environment for this login. */

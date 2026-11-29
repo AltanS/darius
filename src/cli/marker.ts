@@ -44,7 +44,9 @@ import { join, resolve } from "node:path";
 
 import { findMarker, holdOverlap, MARKER_FILE, shellOperatorIn, readMarker, resolvedLines, resolvedPolicy, type Marker, type MarkerIcon, type ResolvedView } from "../core/marker.ts";
 import { planFactor, type FactorGroup } from "../core/marker-factor.ts";
+import { markerLogin, type RepoProfiles } from "../harness/profile.ts";
 import { markerDirty } from "../core/reconcile.ts";
+import { DEFAULT_KEY_LIMIT_USD } from "../runner/login.ts";
 import { unifiedDiff } from "../core/text-diff.ts";
 import { errorMessage } from "../runtime.ts";
 import { readWorkspaceIcon } from "../web/workspace-icon.ts";
@@ -216,6 +218,20 @@ interface ResolvedReport extends ResolvedView {
   slug: string;
   /** The `[policies.*]` name, when the ritual names one. */
   policy?: string;
+  /** The profile that applies to the ritual, when one does (0.146.2). */
+  profile?: string;
+  /** The profile's `login`; null when it sets none (0.146.2). */
+  login: "key" | "plan" | null;
+  /** The profile's `max_usd`; null when it sets none (0.146.2). */
+  max_usd: number | null;
+}
+
+const LOGIN_WORDS = "not set (the key when one resolves, else the plan)";
+
+/** The `login:` and `max_usd:` lines of `--resolved`: what the marker says, never what the key store holds. */
+function loginLines(view: Pick<ResolvedReport, "login" | "max_usd">): string[] {
+  const limit = view.max_usd === null ? `not set (a key run gets ${String(DEFAULT_KEY_LIMIT_USD)} USD)` : String(view.max_usd);
+  return [`login: ${view.login ?? LOGIN_WORDS}`, `max_usd: ${limit}`];
 }
 
 /** `--resolved <slug>`: the effective policy of one ritual, sorted, or the parse error. */
@@ -237,12 +253,17 @@ function printResolved(dir: string | undefined, slug: string, isJson: boolean): 
     throw new NotFoundError(`no [rituals.${slug}] in ${marker.file}; known: ${known.length === 0 ? "none" : known.join(", ")}`);
   }
   const view = resolvedPolicy(ritual);
+  const repo: RepoProfiles = { profiles: marker.profiles, file: marker.file };
+  if (marker.defaultRitual !== undefined) repo.defaultRitual = marker.defaultRitual;
+  const named = markerLogin(ritual.profile, repo);
+  const login = { login: named.login, max_usd: named.maxUsd };
   if (isJson) {
-    const json: ResolvedReport = { ok: true, file: marker.file, slug, ...view };
+    const json: ResolvedReport = { ok: true, file: marker.file, slug, ...view, ...login };
     if (ritual.policyName !== undefined) json.policy = ritual.policyName;
+    if (named.profile !== undefined) json.profile = named.profile;
     console.log(JSON.stringify(json));
   } else {
-    for (const line of resolvedLines(view)) console.log(line);
+    for (const line of [...resolvedLines(view), ...loginLines(login)]) console.log(line);
   }
   return 0;
 }

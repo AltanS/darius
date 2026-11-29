@@ -356,6 +356,15 @@ the key at the start or the end of each text it keeps, so a key cut in half leav
 The gate check per harness version (`darius harness check`) logs in the same way. run-due gives it
 the login of the ritual that asked for it.
 
+To see the login before a run starts, use `darius run now <slug> --dry-run`. Its line ends with
+the login and the spend limit, for example `headless, key 57d78e969fea (global), limit 5 USD`, or
+`headless, plan login, limit 2 USD`. A run that would skip names the skip reason instead, such as
+`no-key` or `budget-used-up`. A dry run reads the key store and the ledger and writes nothing, not
+even the budget block. `--json` adds `login`, `key`, `scope` and `limitUsd` to the entry.
+`darius marker check --resolved <slug>` prints `login:` and `max_usd:` as the marker sets them
+(`not set` when it does not). It reads the marker only, never the key store, so it cannot say
+which key a run would take.
+
 ## Cost
 
 After each harness exit, darius writes one `run.cost` line to the project's ledger, for every

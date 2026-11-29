@@ -959,3 +959,121 @@ test("a runner start sweeps the secret file an older build left in a dead run's 
   assert.equal(existsSync(join(boxes, "fresh", "harness-env.json")), true, "a file a live older launch may still need stays");
   sweepOldSecretFiles(join(SANDBOX, "no-such-dir"), now);
 });
+
+// --- the login before a run starts: run now --dry-run (0.146.2) --------------------------
+
+/** What the ledgers of `project` and `_global` hold: a dry run must leave both as they are. */
+function ledgerSizes(project: string): number[] {
+  return [project, GLOBAL_PROJECT].map((name) => readLedger(openProject(name)).length);
+}
+
+/** `darius run now heartbeat --dry-run` with the launch count and the ledgers checked: it starts nothing and writes nothing. */
+async function dryRun(project: string, extra: string[] = []): Promise<CliRun> {
+  const launches = launchCount();
+  const sizes = ledgerSizes(project);
+  const result = await runCli(runCommand, ["now", "heartbeat", "--project", project, "--dry-run", ...extra]);
+  assert.equal(launchCount(), launches, "a dry run starts no harness");
+  assert.deepEqual(ledgerSizes(project), sizes, "a dry run writes no ledger line, in the workspace or in _global");
+  return result;
+}
+
+function dryEntry(result: CliRun): RitualEntry {
+  const report: BatchReport = JSON.parse(result.stdout);
+  const [entry] = report.projects.flatMap((one) => one.rituals);
+  assert.ok(entry !== undefined, result.stdout);
+  return entry;
+}
+
+test("dry run, a key run: the line names the key, its scope and the limit; --json adds login, key, scope and limitUsd; nothing is written", async () => {
+  freshLogins();
+  const secret = await globalKey();
+  const print = fingerprint(secret);
+  seedRitual("dl-key");
+  fake("complete", OK_RESULT);
+  const text = await dryRun("dl-key");
+  assert.match(text.stdout, new RegExp(`^ {2}· heartbeat: due, would start with claude, built-in profile, headless, key ${print} \\(global\\), limit 5 USD \\(dry run\\)$`, "mu"));
+  const entry = dryEntry(await dryRun("dl-key", ["--json"]));
+  assert.equal(entry.action, "would-start");
+  assert.equal(entry.login, "key");
+  assert.equal(entry.key, print);
+  assert.equal(entry.scope, "global");
+  assert.equal(entry.limitUsd, 5);
+  assert.equal(JSON.stringify(entry).includes(secret), false, "the key itself is never shown");
+  linkedCheckout("dl-key-ws", 'v = 2\n[profiles.big]\nmax_usd = 12\n[defaults]\nritual = "big"\n');
+  seedRitual("dl-key-ws");
+  await setKey({ provider: "anthropic", scope: workspaceScope("dl-key-ws"), secret: fakeKey() });
+  const own = (await dryRun("dl-key-ws")).stdout;
+  assert.match(own, /key [0-9a-f]{12} \(workspace:dl-key-ws\), limit 12 USD \(dry run\)$/mu, "a workspace key says so, and max_usd raises the limit");
+});
+
+test("dry run, a plan run: no key means the plan login with its warning; login = plan says it without one; max_usd shows as the limit", async () => {
+  freshLogins();
+  seedRitual("dl-plan");
+  fake("complete", OK_RESULT);
+  const bare = await dryRun("dl-plan");
+  assert.match(bare.stdout, /^ {2}· heartbeat: due, would start with claude, built-in profile, headless, plan login \(dry run\); warning: no key is set, this run uses the Claude plan login/mu);
+  assert.equal(bare.stdout.includes("limit"), false, "a plan run has no limit without max_usd");
+  const bareJson = dryEntry(await dryRun("dl-plan", ["--json"]));
+  assert.equal(bareJson.login, "plan");
+  assert.equal(bareJson.key, undefined);
+  assert.equal(bareJson.scope, undefined);
+  assert.equal(bareJson.limitUsd, undefined);
+
+  await globalKey();
+  linkedCheckout("dl-plan-max", 'v = 2\n[profiles.planned]\nlogin = "plan"\nmax_usd = 2\n[defaults]\nritual = "planned"\n');
+  seedRitual("dl-plan-max");
+  const limited = await dryRun("dl-plan-max");
+  assert.match(limited.stdout, /^ {2}· heartbeat: due, would start with claude, profile planned, headless, plan login, limit 2 USD \(dry run\)$/mu, "login = plan wins over a stored key and has no warning");
+  assert.equal(dryEntry(await dryRun("dl-plan-max", ["--json"])).limitUsd, 2);
+});
+
+test('dry run, login = "key" with no key: the skip no-key is named, and the exit is the failing one', async () => {
+  freshLogins();
+  linkedCheckout("dl-nokey", 'v = 2\n[profiles.keyed]\nlogin = "key"\n[defaults]\nritual = "keyed"\n');
+  seedRitual("dl-nokey");
+  fake("complete", OK_RESULT);
+  const text = await dryRun("dl-nokey");
+  assert.match(text.stdout, /^ {2}· heartbeat: skipped, no-key, no Anthropic key for dl-nokey .*darius key set anthropic/mu);
+  const entry = dryEntry(await dryRun("dl-nokey", ["--json"]));
+  assert.equal(entry.action, "skipped");
+  assert.equal(entry.reason, "no-key");
+  assert.equal(entry.login, undefined, "a skip names no login");
+});
+
+test("dry run, a blocked key and a key at 100 percent of its budget: the skips are named and the dry run writes neither the block line nor an alert", async () => {
+  freshLogins();
+  const secret = await globalKey();
+  const print = fingerprint(secret);
+  seedRitual("dl-blocked");
+  fake("complete", OK_RESULT);
+  appendLine(openProject(GLOBAL_PROJECT), { who: "test", type: "key.blocked", fingerprint: print, reason: "rejected", detail: "HTTP 401" });
+  const blocked = dryEntry(await dryRun("dl-blocked", ["--json"]));
+  assert.equal(blocked.reason, "key-blocked");
+  appendLine(openProject(GLOBAL_PROJECT), { who: "test", type: "key.unblocked", fingerprint: print, by: "operator" });
+
+  setBudget("anthropic", GLOBAL_SCOPE, 1);
+  appendLine(openProject("dl-spend", { create: true }), { who: "test", type: "run.cost", run: "R0", key: print, cost_usd: 1.25, cost_source: "harness", login: "key", provider: "anthropic" });
+  const before = globalLinesOf("key.blocked").length;
+  const used = await dryRun("dl-blocked");
+  assert.match(used.stdout, /^ {2}· heartbeat: skipped, budget-used-up, the Anthropic key for global spent \$1\.25 of its \$1\.00 budget this month/mu);
+  assert.equal(globalLinesOf("key.blocked").length, before, "no budget block line from a dry run");
+  const real = only(await batch("dl-blocked"));
+  assert.equal(real.reason, "budget-used-up", "the same decision for a real run");
+  assert.equal(globalLinesOf("key.blocked").length, before + 1, "a real run writes the block line");
+});
+
+test("dry run, from 80 percent: the limit is the budget left, and no alert goes out or is recorded", async () => {
+  freshLogins();
+  const secret = await globalKey();
+  const print = fingerprint(secret);
+  setBudget("anthropic", GLOBAL_SCOPE, 10);
+  appendLine(openProject("dl-warn-spend", { create: true }), { who: "test", type: "run.cost", run: "R0", key: print, cost_usd: 8.5, cost_source: "harness", login: "key", provider: "anthropic" });
+  seedRitual("dl-warn");
+  fake("complete", OK_RESULT);
+  const sent = globalLinesOf("alert.sent").length;
+  const text = await dryRun("dl-warn");
+  assert.match(text.stdout, new RegExp(`headless, key ${print} \\(global\\), limit 1\\.5 USD \\(dry run\\)$`, "mu"), "10 - 8.5 left, below the 5 USD default");
+  assert.equal(globalLinesOf("alert.sent").length, sent, "a dry run records no alert.sent line (the ledger size check holds too)");
+  const report: BatchReport = JSON.parse((await dryRun("dl-warn", ["--json"])).stdout);
+  assert.equal(report.alerts?.length, 1, "the report lists the alert a real run would send, once");
+});

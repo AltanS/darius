@@ -10,9 +10,6 @@ import type { KeyRow, KeysStatus } from "../../../src/web/api.ts";
 import { counted } from "./sentence.ts";
 import type { StateKey } from "./state-marks.ts";
 
-/** A key above this share of its budget needs a look before it is used up. */
-export const BUDGET_WARN = 0.8;
-
 /** The state mark of a key state. The words are the CLI's (`row.words`), so the page and `darius key list` agree. */
 export function keyMark(row: Pick<KeyRow, "state">): StateKey {
   switch (row.state) {
@@ -136,7 +133,7 @@ export function keyAttention(status: KeysStatus): KeyAttentionItem[] {
     if (row.state === "rejected") items.push({ id, row, state: "failed", lead: "Rejected", text: `${named} was rejected by the provider. Runs that need it stop. Set a new key.`, fix: "replace" });
     if (row.state === "no-credit") items.push({ id, row, state: "failed", lead: "No credit", text: `${named} has no credit left. Add credit with the provider, then check it again.`, fix: "check" });
     if (row.state === "budget") items.push({ id, row, state: "attention", lead: "Budget used up", text: `${named} has used up its monthly budget${untilWords(row)}. Raise the budget or unblock it.`, fix: "budget" });
-    if (row.state !== "budget" && share !== null && share >= BUDGET_WARN) {
+    if (row.state !== "budget" && share !== null && share >= status.budgetWarn) {
       items.push({ id, row, state: "attention", lead: "Budget nearly used", text: `${named} has used ${String(Math.floor(share * 100))} percent of its monthly budget. Raise the budget before it runs out.`, fix: "budget" });
     }
   }

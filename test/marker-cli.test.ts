@@ -5,7 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -127,6 +127,9 @@ test("marker check: no file is a usage error; a missing verb or extra argument t
   await assert.rejects(runCli(markerCommand, ["check", "a", "b"]), UsageError);
 });
 
+/** The two lines `--resolved` ends with when the marker names no login and no limit (0.146.2). */
+const NOT_SET = "login: not set (the key when one resolves, else the plan)\nmax_usd: not set (a key run gets 5 USD)";
+
 function policyCheckout(name: string): string {
   const dir = checkout(null);
   copyFileSync(join(import.meta.dirname, "fixtures", `marker-policy-${name}.toml`), join(dir, ".darius.toml"));
@@ -157,6 +160,8 @@ test("marker check --resolved: mode, then may, then hold, each sorted, one per l
       "hold: \\bgit\\s+push\\b",
       "hold: \\bpnpm\\s+publish\\b",
       "hold: \\brm\\s+-rf\\b",
+      "login: not set (the key when one resolves, else the plan)",
+      "max_usd: not set (a key run gets 5 USD)",
     ].join("\n"),
   );
 });
@@ -193,9 +198,73 @@ test("marker check --resolved --json: the sorted view, with the policy name when
 test("marker check --resolved prints on_hold: deny, in text and JSON (0.66.0)", async () => {
   const dir = checkout(`v = 3\nproject = "acme-web"\ntz = "UTC"\n[policies.p]\nmode = "report"\nhold = ['x']\non_hold = "deny"\n[rituals.daily]\ntitle = "Daily"\nskill = "daily"\npolicy = "p"\n`);
   const text = await runCli(markerCommand, ["check", dir, "--resolved", "daily"]);
-  assert.equal(text.stdout, "mode: report\non_hold: deny\nhold: x");
+  assert.equal(text.stdout, `mode: report\non_hold: deny\nhold: x\n${NOT_SET}`);
   const json = JSON.parse((await runCli(markerCommand, ["check", dir, "--resolved", "daily", "--json"])).stdout);
   assert.equal(json.on_hold, "deny");
+});
+
+const LOGIN_MARKER = `v = 3
+project = "acme-web"
+tz = "UTC"
+[profiles.keyed]
+login = "key"
+max_usd = "0.50"
+[profiles.planned]
+login = "plan"
+max_usd = 2
+[profiles.plain]
+model = "haiku"
+[defaults]
+ritual = "keyed"
+[policies.p]
+mode = "report"
+hold = ['x']
+[rituals.by-default]
+title = "By default"
+skill = "a"
+policy = "p"
+[rituals.on-plan]
+title = "On plan"
+skill = "b"
+policy = "p"
+profile = "planned"
+[rituals.no-login]
+title = "No login"
+skill = "c"
+policy = "p"
+profile = "plain"
+`;
+
+test("marker check --resolved: login and max_usd of the ritual's profile, in text and JSON; a profile with neither says not set (0.146.2)", async () => {
+  const dir = checkout(LOGIN_MARKER);
+  const keyed = await runCli(markerCommand, ["check", dir, "--resolved", "by-default"]);
+  assert.equal(keyed.stdout, "mode: report\nhold: x\nlogin: key\nmax_usd: 0.5", "the [defaults] ritual profile applies when the ritual names none");
+  const planned = await runCli(markerCommand, ["check", dir, "--resolved", "on-plan"]);
+  assert.equal(planned.stdout, "mode: report\nhold: x\nlogin: plan\nmax_usd: 2");
+  const plain = await runCli(markerCommand, ["check", dir, "--resolved", "no-login"]);
+  assert.equal(plain.stdout, `mode: report\nhold: x\n${NOT_SET}`);
+  const json = JSON.parse((await runCli(markerCommand, ["check", dir, "--resolved", "by-default", "--json"])).stdout);
+  assert.deepEqual([json.login, json.max_usd, json.profile], ["key", 0.5, "keyed"]);
+  assert.equal(json.mode, "report", "the existing fields stay");
+  const none = JSON.parse((await runCli(markerCommand, ["check", dir, "--resolved", "no-login", "--json"])).stdout);
+  assert.deepEqual([none.login, none.max_usd, none.profile], [null, null, "plain"]);
+  const bare = JSON.parse((await runCli(markerCommand, ["check", policyCheckout("factored"), "--resolved", "fact-check", "--json"])).stdout);
+  assert.deepEqual([bare.login, bare.max_usd, bare.profile], [null, null, undefined], "no profile at all: null, and no profile field");
+});
+
+test("marker check --resolved reads the marker only: a key store that every key read refuses does not matter", async () => {
+  const dir = checkout(LOGIN_MARKER);
+  const keys = join(process.env.DARIUS_CONFIG_DIR ?? "", "keys");
+  mkdirSync(process.env.DARIUS_CONFIG_DIR ?? "", { recursive: true });
+  // darius refuses a symlinked keys folder: any read of the key store would throw here.
+  symlinkSync(SANDBOX, keys);
+  try {
+    const run = await runCli(markerCommand, ["check", dir, "--resolved", "by-default"]);
+    assert.equal(run.code, 0, run.stderr);
+    assert.match(run.stdout, /^login: key$/mu);
+  } finally {
+    rmSync(keys, { force: true });
+  }
 });
 
 test("marker check --resolved: an unknown slug is not found (exit 1) and names the known slugs; a bad file exits 1", async () => {
@@ -367,7 +436,7 @@ test("marker check shows the kinds, in text and in --json", async () => {
 test("marker check --resolved lists follow_up_may, in text and JSON (0.69.0)", async () => {
   const dir = checkout(`v = 3\nproject = "acme-web"\ntz = "UTC"\n[policies.p]\nmode = "report"\nhold = ['x']\nfollow_up_may = ["Bash(b *)"]\n[rituals.daily]\ntitle = "Daily"\nskill = "daily"\npolicy = "p"\nfollow_up_may_extra = ["Bash(a *)"]\n`);
   const text = await runCli(markerCommand, ["check", dir, "--resolved", "daily"]);
-  assert.equal(text.stdout, "mode: report\nhold: x\nfollow_up_may: Bash(a *)\nfollow_up_may: Bash(b *)");
+  assert.equal(text.stdout, `mode: report\nhold: x\nfollow_up_may: Bash(a *)\nfollow_up_may: Bash(b *)\n${NOT_SET}`);
   const json = JSON.parse((await runCli(markerCommand, ["check", dir, "--resolved", "daily", "--json"])).stdout);
   assert.deepEqual(json.follow_up_may, ["Bash(a *)", "Bash(b *)"]);
 });

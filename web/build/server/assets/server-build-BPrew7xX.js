@@ -10836,6 +10836,8 @@ function andList(words) {
 function counted(count, one, many) {
 	return `${String(count)} ${count === 1 ? one : many}`;
 }
+//#endregion
+//#region app/lib/keys.ts
 /** The state mark of a key state. The words are the CLI's (`row.words`), so the page and `darius key list` agree. */
 function keyMark(row) {
 	switch (row.state) {
@@ -10963,7 +10965,7 @@ function keyAttention$1(status) {
 			text: `${named} has used up its monthly budget${untilWords(row)}. Raise the budget or unblock it.`,
 			fix: "budget"
 		});
-		if (row.state !== "budget" && share !== null && share >= .8) items.push({
+		if (row.state !== "budget" && share !== null && share >= status.budgetWarn) items.push({
 			id,
 			row,
 			state: "attention",
@@ -29173,10 +29175,10 @@ function UsedFor({ row }) {
 		})
 	});
 }
-function KeyRowView({ row, canWrite }) {
+function KeyRowView({ row, canWrite, warnAt }) {
 	const mark = keyMark(row);
 	const share = budgetShare(row);
-	const warn = share !== null && share >= .8;
+	const warn = share !== null && share >= warnAt;
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tbody", {
 		id: `key-${row.fingerprint}`,
 		className: "kt-key",
@@ -29228,7 +29230,7 @@ function KeyRowView({ row, canWrite }) {
 		}) : null]
 	});
 }
-function KeysTable({ rows, canWrite }) {
+function KeysTable({ rows, canWrite, warnAt }) {
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
 		className: "kt-section",
 		"aria-labelledby": "kt-table-head",
@@ -29247,7 +29249,8 @@ function KeysTable({ rows, canWrite }) {
 				className: "kt",
 				children: rows.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(KeyRowView, {
 					row,
-					canWrite
+					canWrite,
+					warnAt
 				}, row.fingerprint + row.provider + String(row.workspace)))
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
@@ -29644,7 +29647,8 @@ function Keys({ status, canWrite }) {
 				text: "No key is stored on this machine yet. Add one below to start runs with a provider account."
 			}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(KeysTable, {
 				rows: own,
-				canWrite
+				canWrite,
+				warnAt: status.budgetWarn
 			}),
 			canWrite ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AddForm, {
 				status,
@@ -32746,21 +32750,21 @@ var server_manifest_default = {
 			"hasClientMiddleware": false,
 			"hasDefaultExport": true,
 			"hasErrorBoundary": true,
-			"module": "/assets/root-COKw3qaN.js",
+			"module": "/assets/root-C7oDgK8c.js",
 			"imports": [
 				"/assets/chunk-OB3PAWPO-zbfVsNFB.js",
 				"/assets/jsx-runtime-Ct7oOVMJ.js",
 				"/assets/route-error-C8Rtv9pW.js",
 				"/assets/ui-DXsT_U-d.js",
-				"/assets/machines-BhC9rBm_.js",
+				"/assets/machines-Cm3vx9wy.js",
 				"/assets/peers-DZ_kL8Dr.js",
-				"/assets/places-D2o2ivz-.js",
+				"/assets/places-DgoeXeUm.js",
 				"/assets/workspace-icon-DBiYg_Et.js",
 				"/assets/settings-B8BOLj2z.js",
 				"/assets/use-after-DNSBzATW.js",
 				"/assets/sw-DPdDTDLv.js",
 				"/assets/sentence-bnopdR7v.js",
-				"/assets/keys-B3A6kFRJ.js",
+				"/assets/keys-DQII51HR.js",
 				"/assets/look-BcdGlXqj.js",
 				"/assets/lists-DjpKHMSk.js",
 				"/assets/reasons-DMhIWtO6.js",
@@ -32815,14 +32819,14 @@ var server_manifest_default = {
 			"hasClientMiddleware": false,
 			"hasDefaultExport": true,
 			"hasErrorBoundary": true,
-			"module": "/assets/overview-n5tfWImX.js",
+			"module": "/assets/overview-D8B2_bHf.js",
 			"imports": [
 				"/assets/chunk-OB3PAWPO-zbfVsNFB.js",
 				"/assets/jsx-runtime-Ct7oOVMJ.js",
 				"/assets/route-error-C8Rtv9pW.js",
 				"/assets/ui-DXsT_U-d.js",
 				"/assets/look-BcdGlXqj.js",
-				"/assets/machines-BhC9rBm_.js",
+				"/assets/machines-Cm3vx9wy.js",
 				"/assets/workspace-icon-DBiYg_Et.js",
 				"/assets/state-words-ChJq_ty1.js",
 				"/assets/view-CbuUI-J1.js",
@@ -32840,7 +32844,7 @@ var server_manifest_default = {
 				"/assets/sentence-bnopdR7v.js",
 				"/assets/lists-DjpKHMSk.js",
 				"/assets/reasons-DMhIWtO6.js",
-				"/assets/keys-B3A6kFRJ.js",
+				"/assets/keys-DQII51HR.js",
 				"/assets/agenda-DS9c9SzL.js",
 				"/assets/check-poll-FtWtCAYC.js",
 				"/assets/receipt-CRbOPTTD.js",
@@ -32882,14 +32886,14 @@ var server_manifest_default = {
 			"hasClientMiddleware": false,
 			"hasDefaultExport": true,
 			"hasErrorBoundary": true,
-			"module": "/assets/overview-n5tfWImX.js",
+			"module": "/assets/overview-D8B2_bHf.js",
 			"imports": [
 				"/assets/chunk-OB3PAWPO-zbfVsNFB.js",
 				"/assets/jsx-runtime-Ct7oOVMJ.js",
 				"/assets/route-error-C8Rtv9pW.js",
 				"/assets/ui-DXsT_U-d.js",
 				"/assets/look-BcdGlXqj.js",
-				"/assets/machines-BhC9rBm_.js",
+				"/assets/machines-Cm3vx9wy.js",
 				"/assets/workspace-icon-DBiYg_Et.js",
 				"/assets/state-words-ChJq_ty1.js",
 				"/assets/view-CbuUI-J1.js",
@@ -32907,7 +32911,7 @@ var server_manifest_default = {
 				"/assets/sentence-bnopdR7v.js",
 				"/assets/lists-DjpKHMSk.js",
 				"/assets/reasons-DMhIWtO6.js",
-				"/assets/keys-B3A6kFRJ.js",
+				"/assets/keys-DQII51HR.js",
 				"/assets/agenda-DS9c9SzL.js",
 				"/assets/check-poll-FtWtCAYC.js",
 				"/assets/receipt-CRbOPTTD.js",
@@ -33937,12 +33941,12 @@ var server_manifest_default = {
 			"hasClientMiddleware": false,
 			"hasDefaultExport": true,
 			"hasErrorBoundary": true,
-			"module": "/assets/settings-keys-Bcg70Vuf.js",
+			"module": "/assets/settings-keys-BWLZLZDk.js",
 			"imports": [
 				"/assets/chunk-OB3PAWPO-zbfVsNFB.js",
 				"/assets/jsx-runtime-Ct7oOVMJ.js",
 				"/assets/route-error-C8Rtv9pW.js",
-				"/assets/keys-B3A6kFRJ.js",
+				"/assets/keys-DQII51HR.js",
 				"/assets/block-head-CDFPRjZ5.js",
 				"/assets/page-head-BV_pO_D6.js",
 				"/assets/busy-button-BetlgxQA.js",
@@ -33978,17 +33982,17 @@ var server_manifest_default = {
 			"hasClientMiddleware": false,
 			"hasDefaultExport": true,
 			"hasErrorBoundary": true,
-			"module": "/assets/settings-about-CiO3O9nA.js",
+			"module": "/assets/settings-about-BXW00tVQ.js",
 			"imports": [
 				"/assets/chunk-OB3PAWPO-zbfVsNFB.js",
 				"/assets/jsx-runtime-Ct7oOVMJ.js",
 				"/assets/route-error-C8Rtv9pW.js",
-				"/assets/places-D2o2ivz-.js",
+				"/assets/places-DgoeXeUm.js",
 				"/assets/entity-link-DBHCSQ9f.js",
 				"/assets/settings-ui-Dr9Hvt8V.js",
 				"/assets/ui-DXsT_U-d.js",
 				"/assets/look-BcdGlXqj.js",
-				"/assets/machines-BhC9rBm_.js",
+				"/assets/machines-Cm3vx9wy.js",
 				"/assets/term-TpREqnLv.js",
 				"/assets/milestones-y7-UrAvR.js",
 				"/assets/kind-CYpn0pUm.js",
@@ -33998,7 +34002,7 @@ var server_manifest_default = {
 				"/assets/sentence-bnopdR7v.js",
 				"/assets/lists-DjpKHMSk.js",
 				"/assets/reasons-DMhIWtO6.js",
-				"/assets/keys-B3A6kFRJ.js",
+				"/assets/keys-DQII51HR.js",
 				"/assets/state-words-ChJq_ty1.js",
 				"/assets/view-CbuUI-J1.js",
 				"/assets/check-poll-FtWtCAYC.js",
@@ -34069,7 +34073,7 @@ var server_manifest_default = {
 			"hasClientMiddleware": false,
 			"hasDefaultExport": true,
 			"hasErrorBoundary": true,
-			"module": "/assets/machines-DtCYPT0l.js",
+			"module": "/assets/machines-BwZI6OVb.js",
 			"imports": [
 				"/assets/chunk-OB3PAWPO-zbfVsNFB.js",
 				"/assets/jsx-runtime-Ct7oOVMJ.js",
@@ -34077,7 +34081,7 @@ var server_manifest_default = {
 				"/assets/ui-DXsT_U-d.js",
 				"/assets/look-BcdGlXqj.js",
 				"/assets/lists-DjpKHMSk.js",
-				"/assets/machines-BhC9rBm_.js",
+				"/assets/machines-Cm3vx9wy.js",
 				"/assets/peers-DZ_kL8Dr.js",
 				"/assets/block-head-CDFPRjZ5.js",
 				"/assets/def-line-BszXazhx.js",
@@ -34087,7 +34091,7 @@ var server_manifest_default = {
 				"/assets/machine-lists-Cu65-0OH.js",
 				"/assets/sentence-bnopdR7v.js",
 				"/assets/reasons-DMhIWtO6.js",
-				"/assets/keys-B3A6kFRJ.js",
+				"/assets/keys-DQII51HR.js",
 				"/assets/workspace-icon-DBiYg_Et.js",
 				"/assets/term-TpREqnLv.js",
 				"/assets/state-words-ChJq_ty1.js",
@@ -34114,16 +34118,16 @@ var server_manifest_default = {
 			"hasClientMiddleware": false,
 			"hasDefaultExport": true,
 			"hasErrorBoundary": true,
-			"module": "/assets/machine-B0lNK-EU.js",
+			"module": "/assets/machine-CS0IdTmO.js",
 			"imports": [
 				"/assets/chunk-OB3PAWPO-zbfVsNFB.js",
 				"/assets/jsx-runtime-Ct7oOVMJ.js",
 				"/assets/route-error-C8Rtv9pW.js",
 				"/assets/ui-DXsT_U-d.js",
-				"/assets/keys-B3A6kFRJ.js",
+				"/assets/keys-DQII51HR.js",
 				"/assets/look-BcdGlXqj.js",
 				"/assets/lists-DjpKHMSk.js",
-				"/assets/machines-BhC9rBm_.js",
+				"/assets/machines-Cm3vx9wy.js",
 				"/assets/peers-DZ_kL8Dr.js",
 				"/assets/state-words-ChJq_ty1.js",
 				"/assets/block-head-CDFPRjZ5.js",
@@ -34500,8 +34504,8 @@ var server_manifest_default = {
 			"hydrateFallbackModule": void 0
 		}
 	},
-	"url": "/assets/manifest-3ab32e91.js",
-	"version": "3ab32e91",
+	"url": "/assets/manifest-cd23c610.js",
+	"version": "cd23c610",
 	"sri": void 0
 };
 //#endregion

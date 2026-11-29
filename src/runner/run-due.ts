@@ -125,7 +125,7 @@ import { boxReadiness, type BoxReadiness } from "./box-check.ts";
 import { harnessReadiness, type Readiness } from "./harness-check.ts";
 import { acknowledgeRun, recordHold } from "./hold.ts";
 import { classifyFailure, type FailureClass } from "./failure.ts";
-import { boxLogin, boxSecretInput, decideLogin, harnessEnv, HARNESS_PROVIDER, loginDrops, loginKey, recordLoginFailure, runLimitUsd, type RunLogin } from "./login.ts";
+import { boxLogin, boxSecretInput, decideLogin, harnessEnv, HARNESS_PROVIDER, loginDrops, loginKey, recordLoginFailure, runLimitUsd, settleLogin, type RunLogin } from "./login.ts";
 import { withRunSandbox, type RunSandbox, type SandboxRequest } from "./box-launch.ts";
 import { buildEnv, followUpRitual, gateCommand, preflightGate, writeRunFiles, type PromptInput } from "./launch.ts";
 import { readSessionNote, resumeMessage, writeSessionNote } from "./resume.ts";
@@ -1147,6 +1147,18 @@ function launchFacts(
   return facts;
 }
 
+/** The login a dry run shows: `login`, and for a key run its `key` and `scope`, and the spend `limitUsd` when there is one. */
+function loginFacts(login: RunLogin, maxUsd: number | undefined): Pick<RitualEntry, "login" | "key" | "scope" | "limitUsd"> {
+  const facts: Pick<RitualEntry, "login" | "key" | "scope" | "limitUsd"> = { login: login.kind };
+  if (login.kind === "key") {
+    facts.key = login.record.fingerprint;
+    facts.scope = login.record.scope;
+  }
+  const limit = runLimitUsd(login, maxUsd);
+  if (limit !== undefined) facts.limitUsd = limit;
+  return facts;
+}
+
 /** A ritual as one run sees it, and what the report says about the change. */
 interface ProvenRitual {
   doc: Document<Ritual>;
@@ -1353,7 +1365,9 @@ async function handleRitual(ctx: ProjectContext, slug: string): Promise<RitualEn
       return skipped(slug, "not-followable", `profile ${name} has permissions gated, and its allowlist would refuse the granted lines; name a profile with permissions = "skip" in [defaults] follow_up of .darius.toml`);
     }
     // 0.146.0: the login is decided before anything that can cost a model call, the gate check included.
-    const decided = await decideLogin({ login: resolution.profile.login, maxUsd: resolution.profile.maxUsd, project: ctx.project.name, now: ctx.now, isDryRun: ctx.options.isDryRun, who: ctx.options.who });
+    const decided = await decideLogin({ login: resolution.profile.login, maxUsd: resolution.profile.maxUsd, project: ctx.project.name, now: ctx.now });
+    // 0.146.2: the decision only reads. A dry run shows it and never settles it, so it writes no line.
+    if (!ctx.options.isDryRun) settleLogin(decided, { now: ctx.now, who: ctx.options.who });
     queueAlerts(ctx, decided.alerts);
     if (!decided.ok) return skipped(slug, decided.reason, decided.detail);
     const { login } = decided;
@@ -1369,7 +1383,7 @@ async function handleRitual(ctx: ProjectContext, slug: string): Promise<RitualEn
     if (ctx.options.isDryRun) {
       const pending = [boxed.pending, ready.pending].filter((note) => note !== undefined);
       const warnings = [...markerWarnings, ...pending];
-      const entry: RitualEntry = { ...launchFacts(resolution, surface, warnings), slug, action: "would-start" };
+      const entry: RitualEntry = { ...launchFacts(resolution, surface, warnings), ...loginFacts(login, resolution.profile.maxUsd), slug, action: "would-start" };
       if (followUp !== undefined) {
         entry.followUpOf = followUp.parent;
         entry.detail = followUpDetail(surface.surface, where.dir);

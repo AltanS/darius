@@ -19,7 +19,7 @@ import { useId, useRef, useState } from "react";
 import { useRevalidator } from "react-router";
 
 import type { KeyRow, KeysStatus } from "../../../src/web/api.ts";
-import { budgetShare, budgetWords, BUDGET_WARN, keyAttention, keyMark, keysSentence, keyWords, otherKeys, ownKeys, usedFor, type KeyAttentionItem } from "../lib/keys.ts";
+import { budgetShare, budgetWords, keyAttention, keyMark, keysSentence, keyWords, otherKeys, ownKeys, usedFor, type KeyAttentionItem } from "../lib/keys.ts";
 import { href } from "../lib/paths.ts";
 import { postJson, type PostBody } from "../lib/post.ts";
 import { STATE_MARKS } from "../lib/state-marks.ts";
@@ -206,10 +206,10 @@ function UsedFor({ row }: { row: Pick<KeyRow, "workspace"> }): React.ReactNode {
   return <EntityLink kind="workspace" name={row.workspace} to={href({ to: "overview", ws: row.workspace })} />;
 }
 
-function KeyRowView({ row, canWrite }: { row: KeyRow; canWrite: boolean }): React.ReactNode {
+function KeyRowView({ row, canWrite, warnAt }: { row: KeyRow; canWrite: boolean; warnAt: number }): React.ReactNode {
   const mark = keyMark(row);
   const share = budgetShare(row);
-  const warn = share !== null && share >= BUDGET_WARN;
+  const warn = share !== null && share >= warnAt;
   return (
     <tbody id={`key-${row.fingerprint}`} className="kt-key">
       <ListRow>
@@ -242,7 +242,7 @@ function KeyRowView({ row, canWrite }: { row: KeyRow; canWrite: boolean }): Reac
   );
 }
 
-function KeysTable({ rows, canWrite }: { rows: readonly KeyRow[]; canWrite: boolean }): React.ReactNode {
+function KeysTable({ rows, canWrite, warnAt }: { rows: readonly KeyRow[]; canWrite: boolean; warnAt: number }): React.ReactNode {
   return (
     <section className="kt-section" aria-labelledby="kt-table-head">
       <div id="kt-table-head">
@@ -250,7 +250,7 @@ function KeysTable({ rows, canWrite }: { rows: readonly KeyRow[]; canWrite: bool
       </div>
       <ListTable caption="Keys on this machine" columns={COLUMNS} className="kt">
         {rows.map((row) => (
-          <KeyRowView key={row.fingerprint + row.provider + String(row.workspace)} row={row} canWrite={canWrite} />
+          <KeyRowView key={row.fingerprint + row.provider + String(row.workspace)} row={row} canWrite={canWrite} warnAt={warnAt} />
         ))}
       </ListTable>
       <p className="kt-help">{FINGERPRINT_HELP} A budget belongs to the key. It counts every run that used this key since its reset day, on any machine.</p>
@@ -543,7 +543,7 @@ export function Keys({ status, canWrite }: KeysProps): React.ReactNode {
       <p className="kt-explain">{EXPLAIN}</p>
       {canWrite ? null : <p className="page-warn tone-late" role="status">{NO_WRITE}</p>}
       <NeedsAttention items={keyAttention(status)} canWrite={canWrite} onReplace={replace} />
-      {own.length === 0 ? <EmptyState noun="key" text="No key is stored on this machine yet. Add one below to start runs with a provider account." /> : <KeysTable rows={own} canWrite={canWrite} />}
+      {own.length === 0 ? <EmptyState noun="key" text="No key is stored on this machine yet. Add one below to start runs with a provider account." /> : <KeysTable rows={own} canWrite={canWrite} warnAt={status.budgetWarn} />}
       {canWrite ? <AddForm status={status} prefill={prefill} keyInput={keyInput} /> : null}
       <OtherMachines rows={otherKeys(status)} />
     </div>

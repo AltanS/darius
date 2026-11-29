@@ -671,6 +671,8 @@ export interface KeysStatus {
   keys: KeyRow[];
   /** Why the key store of this machine cannot be read; null when it can. The text holds no secret. */
   unreadable: string | null;
+  /** The share of a budget from which a key needs a look (`BUDGET_WARN_SHARE`, src/core/keys.ts); the page marks a row from here. */
+  budgetWarn: number;
 }
 
 // --- system status (0.44.0) ----------------------------------------------------------------

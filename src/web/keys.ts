@@ -8,7 +8,7 @@
 
 import type { KeyNeed, KeyRow, KeysStatus, KeyStateCode } from "./api.ts";
 import { PROVIDERS, provider } from "../core/key-providers.ts";
-import { activeBlock, blockWords, checkWords, lastCheckOf, listKeys, nextReset, readKeyView, readMonthSpend, type KeyBlock, type KeyFact, type KeyRecord, type KeyView, type LastCheck } from "../core/keys.ts";
+import { activeBlock, BUDGET_WARN_SHARE, blockWords, checkWords, lastCheckOf, listKeys, nextReset, readKeyView, readMonthSpend, type KeyBlock, type KeyFact, type KeyRecord, type KeyView, type LastCheck } from "../core/keys.ts";
 import { hostId } from "../core/ledger.ts";
 import { listProjects } from "../core/store.ts";
 import { errorMessage } from "../runtime.ts";
@@ -90,6 +90,7 @@ export function collectKeys(now: Date = new Date()): KeysStatus {
     host,
     providers: PROVIDERS.map((entry) => ({ id: entry.id, label: entry.label })),
     workspaces: listProjects(),
+    budgetWarn: BUDGET_WARN_SHARE,
     keys: [...own, ...others.toSorted((left, right) => left.host.localeCompare(right.host) || left.providerLabel.localeCompare(right.providerLabel))],
     unreadable,
   };
@@ -112,9 +113,6 @@ export function keyNeeds(now: Date = new Date()): KeyNeed[] {
 }
 
 // --- the read address: GET /api/keys.json -------------------------------------------------
-
-/** From this share of its budget, a key is one more entry of `needs` (the Keys page warns at the same point). */
-const NEAR_BUDGET = 0.8;
 
 /** One key in the body of `GET /api/keys.json`. Every field is named here: a new field of `KeyRow` reaches the API only when it is added on purpose. */
 export interface KeyJson {
@@ -184,7 +182,7 @@ function jsonRow(row: KeyRow): KeyJson {
   };
 }
 
-/** The needs of the page: each blocked key of this machine, a key at 80 percent of its budget, and an unreadable key file. */
+/** The needs of the page: each blocked key of this machine, a key from BUDGET_WARN_SHARE of its budget (80 percent), and an unreadable key file. */
 function needsOf(status: KeysStatus): KeyNeedJson[] {
   const needs: KeyNeedJson[] = [];
   if (status.unreadable !== null) needs.push({ provider: "", scope: "", fingerprint: "", reason: "unreadable", until: null });
@@ -193,7 +191,7 @@ function needsOf(status: KeysStatus): KeyNeedJson[] {
     const need = { provider: row.provider, scope: scopeOf(row.workspace), fingerprint: row.fingerprint };
     if (reason !== null) needs.push({ ...need, reason, until: row.blockedUntil });
     const spent = row.budget?.spendUsd ?? null;
-    if (reason !== "budget" && row.budget !== null && spent !== null && row.budget.monthlyUsd > 0 && spent / row.budget.monthlyUsd >= NEAR_BUDGET) {
+    if (reason !== "budget" && row.budget !== null && spent !== null && row.budget.monthlyUsd > 0 && spent / row.budget.monthlyUsd >= BUDGET_WARN_SHARE) {
       needs.push({ ...need, reason: "budget-near", until: null });
     }
   }

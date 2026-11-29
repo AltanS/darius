@@ -37,7 +37,7 @@ function row(change: Partial<KeyRow> = {}): KeyRow {
 }
 
 function keys(rows: KeyRow[], change: Partial<KeysStatus> = {}): KeysStatus {
-  return { host: "host-a", providers: [{ id: "anthropic", label: "Anthropic" }], workspaces: ["shop"], keys: rows, unreadable: null, ...change };
+  return { host: "host-a", providers: [{ id: "anthropic", label: "Anthropic" }], workspaces: ["shop"], keys: rows, unreadable: null, budgetWarn: 0.8, ...change };
 }
 
 const REJECTED = row({ provider: "openai", providerLabel: "OpenAI", workspace: "shop", fingerprint: "0f9e8d7c6b5a", state: "rejected", words: "rejected by the provider" });
@@ -98,6 +98,14 @@ test("needs attention: a rejected key, no credit, a used up budget and a budget 
   const unreadable = lib.keyAttention(keys([], { unreadable: "keys.json is readable by others: chmod 600 it" }));
   assert.deepEqual(unreadable.map((item) => [item.lead, item.fix]), [["Cannot be read", "none"]]);
   assert.deepEqual(lib.keyAttention(keys([row({ self: false, host: "host-b", state: "rejected", words: "rejected by the provider" })])), [], "another machine's key is that machine's to fix");
+});
+
+test("the page warns from the budgetWarn of its data, the share the server sends, not a value of its own", () => {
+  const near = row({ budget: { monthlyUsd: 10, resetDay: 1, spendUsd: 6, nextReset: NEXT } });
+  assert.deepEqual(lib.keyAttention(keys([near])), [], "60 percent is below 80");
+  const early = lib.keyAttention(keys([near], { budgetWarn: 0.5 }));
+  assert.equal(early.length, 1);
+  assert.equal(early[0]?.lead, "Budget nearly used");
 });
 
 // --- the Keys line of a machine --------------------------------------------------------------------
@@ -205,7 +213,7 @@ function fakeKey(): string {
 }
 
 test("collectKeys and keyNeeds read the sandbox store: state, budget and block, this machine and another", async () => {
-  const { GLOBAL_SCOPE, setKey, setBudget, workspaceScope } = await import("../src/core/keys.ts");
+  const { BUDGET_WARN_SHARE, GLOBAL_SCOPE, setKey, setBudget, workspaceScope } = await import("../src/core/keys.ts");
   const { appendLine, hostId } = await import("../src/core/ledger.ts");
   const { GLOBAL_PROJECT, openProject } = await import("../src/core/store.ts");
   const { collectKeys, keyNeeds } = await import("../src/web/keys.ts");
@@ -246,6 +254,7 @@ test("collectKeys and keyNeeds read the sandbox store: state, budget and block, 
     ["here", "openai", "rejected", "rejected by the provider"],
     ["host-b", "google", "not-checked", "not checked yet"],
   ]);
+  assert.equal(after.budgetWarn, BUDGET_WARN_SHARE, "the page gets the one constant of src/core/keys.ts through the loader data");
   assert.equal(after.keys[1]?.checkedAt, "2026-11-28T09:30:00.000Z");
   assert.deepEqual(keyNeeds(now), [{ provider: "openai", providerLabel: "OpenAI", workspace: "shop", reason: "rejected", until: null }]);
   for (const text of [JSON.stringify(after), JSON.stringify(keyNeeds(now))]) {
@@ -300,6 +309,22 @@ test("GET /api/keys.json holds the Keys page model field by field and no key mat
   assert.equal(text.includes(sandbox), false, "no path of the config or the state folder");
   assert.equal(/keys\.json|master\.key|"ct"|"iv"/u.test(text), false, "no file name, no ciphertext field");
   assert.equal(JSON.stringify(keysJson()).includes(secret), false);
+});
+
+test("GET /api/keys.json adds a budget-near need from BUDGET_WARN_SHARE of the budget: 79 percent none, exactly the share one", async () => {
+  const { BUDGET_WARN_SHARE, GLOBAL_SCOPE, listKeys, setBudget } = await import("../src/core/keys.ts");
+  const { appendLine } = await import("../src/core/ledger.ts");
+  const { openProject } = await import("../src/core/store.ts");
+  const { keysJson } = await import("../src/web/keys.ts");
+  const record = listKeys().find((one) => one.provider === "anthropic" && one.scope === "global");
+  assert.ok(record !== undefined, "the key of the test before");
+  setBudget("anthropic", GLOBAL_SCOPE, 100, 1);
+  const spend = openProject("shop", { create: true });
+  const nearOf = (): number => keysJson().needs.filter((need) => need.reason === "budget-near" && need.fingerprint === record.fingerprint).length;
+  appendLine(spend, { who: "t", type: "run.cost", run: "R-near-1", key: record.fingerprint, cost_usd: BUDGET_WARN_SHARE * 100 - 1, cost_source: "harness", login: "key", provider: "anthropic" });
+  assert.equal(nearOf(), 0, "one dollar below the share");
+  appendLine(spend, { who: "t", type: "run.cost", run: "R-near-2", key: record.fingerprint, cost_usd: 1, cost_source: "harness", login: "key", provider: "anthropic" });
+  assert.equal(nearOf(), 1, "at the share");
 });
 
 // --- the pages, from the demo ----------------------------------------------------------------------------

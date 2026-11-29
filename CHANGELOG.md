@@ -2,6 +2,23 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.146.2] - 2026-11-29
+
+### Added
+
+- **`darius run now <slug> --dry-run` names the login and the spend limit.** The line ends with `headless, key 57d78e969fea (global), limit 5 USD`, `headless, plan login` or `headless, plan login, limit 2 USD`. A run that would skip for a key reason (`no-key`, `key-blocked`, `key-unreadable`, `budget-used-up`, `plan-limit`) still names the skip. `--json` adds `login`, `key`, `scope` and `limitUsd` to the entry of a run that would start.
+- **`darius marker check --resolved <slug>` prints `login:` and `max_usd:`.** They are the `login` and `max_usd` of the ritual's profile, or `not set (...)` with what a run does then. `--json` adds `login`, `max_usd` (null when not set) and `profile`. The verb reads the marker only, never the key store.
+
+### Changed
+
+- **The login decision only reads.** `decideLogin` no longer writes the budget block. It returns the block, and `settleLogin` writes it. A dry run never settles, so it writes no ledger line. A real run and the gate check settle as before.
+- **One constant for the 80 percent budget warning.** `BUDGET_WARN_SHARE` in `src/core/keys.ts` now serves the runner alert, the `budget-near` entry of `GET /api/keys.json` and the Keys page. The page gets it as `budgetWarn` in the Keys data. The value stays 0.8.
+
+### Fixed
+
+- **The demo showed the wrong ritual days in the first hours after local midnight.** The demo status gave its due days as UTC dates and its `today` as the local date, so in the hours when the two dates differ a ritual due today looked late, and one due tomorrow looked due today. Both now use the local date, as a real status does.
+- **Three tests failed in the first hour after local midnight in CET.** The two demo tests in `test/web-hosts.test.ts` failed because of the demo bug above. The legacy test `add --stdin writes the piped body under the CLI's own frontmatter` compared the UTC date with the local `opened:` date; the legacy CLI is right to write the local date, so only the test changed.
+
 ## [0.146.1] - 2026-11-29
 
 ### Fixed

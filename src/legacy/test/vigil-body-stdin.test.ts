@@ -19,6 +19,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initTracker } from "../lib/tracker-writer.ts";
 
+/**
+ * Today as the CLI writes it into `opened:`: the local calendar date, not the UTC one. The two
+ * differ for the first hours after local midnight in a zone east of UTC (and the last hours before it
+ * in the west), so the test must not use `toISOString()`.
+ */
+function localToday(): string {
+  const d = new Date();
+  return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
+}
+
 /** A body that passes every rule: heading, one executable Command. */
 const GOOD_BODY = [
   "# Named by the author",
@@ -112,7 +122,7 @@ describe("vigil bodies over stdin", () => {
         "until: first real batch",
         "from:",
         "agent:",
-        `opened: ${new Date().toISOString().slice(0, 10)}`,
+        `opened: ${localToday()}`,
         "resolved:",
         "verdict:",
         "---",

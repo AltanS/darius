@@ -294,7 +294,9 @@ state. See [`docs/keys.md`](keys.md).
 **Login** (CLI and marker, `login = "key"` or `"plan"` in a profile). How a run's harness logs in:
 with an **API key** that darius stores, or with the **plan login**, the harness's own login (the
 Claude plan). The plan login of a host is **blocked** while the plan is at its usage limit; `darius
-key unblock plan` ends that early.
+key unblock plan` ends that early. `darius run now <slug> --dry-run` names the login of a run before
+it starts: "key a1b2c3d4e5f6 (global), limit 5 USD" or "plan login". `darius marker check --resolved <slug>`
+prints `login:` and `max_usd:` from the marker, with "not set" when the profile sets none.
 - Do not say: auth mode, account (for this).
 
 **Cost** (CLI, the `run.cost` line, `darius run show`). What one run spent: the sum of its
