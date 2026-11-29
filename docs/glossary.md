@@ -299,6 +299,33 @@ it starts: "key a1b2c3d4e5f6 (global), limit 5 USD" or "plan login". `darius mar
 prints `login:` and `max_usd:` from the marker, with "not set" when the profile sets none.
 - Do not say: auth mode, account (for this).
 
+**Login source** (0.147.0, CLI and marker). One way a run can log in: `plan` (the plan login) or
+`key` (an API key darius stores). A harness offers some of them; Claude Code offers both.
+
+**Login order** (0.147.0, CLI, marker and the Keys page). A list of one or two different login
+sources, first choice first: `login = ["plan", "key"]` in a profile, or an operator **login
+default** set with `darius login set plan,key [--workspace <project>]`. A run takes the first source
+that can start now. The order comes from the profile, else the workspace default, else the global
+default, else the built-in path (the key when one resolves, else the plan). The dry run names the
+origin: "plan login (workspace default)". `darius login show` prints the defaults and the order of
+each ritual.
+
+**Login section** (0.147.0, Settings, Keys). The card "Login" on the Keys page. It shows the **plan login**
+of this machine ("Present (max)", "Not present" or "Not known") and, while it is at its limit, when
+the limit ends. It shows the machines that report a blocked plan login ("None blocked" or "1
+blocked"). It has one row for all workspaces and one row for each workspace, each with a select
+and a Save button. The choices are "Plan login", "Key", "Plan login, then key" and "Key, then plan
+login", and the choice that unsets the default: "Not set (the key when one is set, else the plan
+login)" for all workspaces, "Use the global default" for a workspace. Under each row it says what
+the row uses now: "Uses its own default: key.", "Uses the global default: plan login, then key." or
+"Uses the built-in path: the key when one is set, else the plan login." It never shows an account
+email or an organization.
+- Do not say: account, subscription login (say plan login).
+
+**Passed over** (0.147.0, the dry run, `darius run show`). A source of the order that could not start
+now, so the run took the next one: "plan login passed over: plan-limit until 2026-12-02 02:00". The
+run's lines name it in `login_passed`.
+
 **Cost** (CLI, the `run.cost` line, `darius run show`). What one run spent: the sum of its
 `run.cost` lines. Its source is `harness` (a key run, billed), `notional` (a plan run, an
 API-equivalent figure, not a bill) or `none`.
@@ -437,9 +464,10 @@ run-due report. The web app words them in health reasons and in the word of a ru
 | "darius cannot read the key file on this machine. Set the key again in Settings, Keys." | key-unreadable | darius cannot read the key file. |
 | "The key spent its monthly budget. Raise the budget in Settings, Keys, or wait for the reset day." | budget-used-up | The key spent its monthly budget. |
 | "The Claude plan is at its usage limit on this machine. The ritual starts again after the limit resets." | plan-limit | The Claude plan login of this host is at its usage limit, until its reset. |
+| "The login order names no login that this harness offers. Set another order in Settings, Keys, or with darius login set." | no-login | No source of the login order is offered by the harness (0.147.0). |
 
 In a list of reasons of a workspace the web app uses the short phrases "no key set", "key blocked",
-"key unreadable", "key budget used up" and "plan limit reached".
+"key unreadable", "key budget used up", "plan limit reached" and "no login offered".
 
 **Run failure reasons** (`failure` on `run.completed`, 0.146.0). The page of a failed run shows the
 sentence.

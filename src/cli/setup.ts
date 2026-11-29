@@ -79,6 +79,7 @@ import { listCommands } from "./registry.ts";
 import { findPluginSkill, hookNote, managedFiles, refreshSkillFiles, removeRetiredAgent, retiredAgentPath, skillSource } from "./skill.ts";
 import { boxDefaultLine } from "../runner/box-check.ts";
 import { listKeys } from "../core/keys.ts";
+import { orderWords, readLoginDefaults } from "../core/login-default.ts";
 import { keyCommand, promptHidden } from "./key.ts";
 
 // --- reporting ----------------------------------------------------------------
@@ -652,6 +653,19 @@ const KEY_EXPLAIN = [
   "darius stores it encrypted on this machine and never syncs it.",
 ];
 
+/** One line before the key prompt (0.147.0): the operator's global login default, and the command that changes it. Never fails. */
+export function loginDefaultLine(): string {
+  let order: string | null = null;
+  try {
+    const global = readLoginDefaults().global;
+    order = global === null ? null : orderWords(global.order);
+  } catch {
+    // The ledger cannot be read now: say what an unset default does.
+  }
+  const now = order === null ? "not set, so a run takes the key when one resolves, else the plan" : order;
+  return `The login default for all workspaces is ${now}. Change it with darius login set plan (or key, or plan,key).`;
+}
+
 /** Runs a verb and returns what it printed and its exit code, so setup can say the result in its own line. */
 async function captured(run: () => Promise<number>): Promise<{ code: number; lines: string[] }> {
   const original = console.log;
@@ -694,6 +708,7 @@ function keySetDetail(lines: readonly string[]): string {
  */
 export async function promptForKey(): Promise<Step> {
   for (const line of KEY_EXPLAIN) console.log(line);
+  console.log(loginDefaultLine());
   const what = "key";
   try {
     const secret = await promptHidden("Paste the Anthropic key and press Enter, or press Enter alone to skip (it does not show): ");

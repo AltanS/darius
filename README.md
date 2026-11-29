@@ -307,12 +307,15 @@ darius key unblock anthropic             # end a block by hand; `unblock plan` e
 darius key remove anthropic
 ```
 
-A profile in the marker picks the login with `login = "key"` or `"plan"`, and caps one run with
-`max_usd`. With no `login`, a run uses the key when one resolves, and the Claude plan login with a
-warning when none does. From 1.0 a run needs a key or `login = "plan"`. After each run darius writes
+A profile in the marker picks the login with `login = "key"`, `"plan"` or an order such as
+`["plan", "key"]` (the first that can start now), and caps one run with `max_usd`. With no `login`,
+a run takes the operator's default for its workspace or for all (`darius login set plan,key
+[--workspace <project>]`, `darius login show`). With neither, it uses the key when one resolves, and
+the Claude plan login with a warning when none does. From 1.0 a run needs a key or `login = "plan"`. After each run darius writes
 its cost (`run.cost`), and `darius run show` and the web app show it. A key that is rejected, has no
 credit or has used its budget, and a plan that hit its usage limit, stop the rituals that use them
-with a named skip reason (`no-key`, `key-blocked`, `key-unreadable`, `budget-used-up`, `plan-limit`).
+with a named skip reason (`no-key`, `key-blocked`, `key-unreadable`, `budget-used-up`, `plan-limit`,
+`no-login`).
 Settings, Keys in the web app does the same as `darius key`. The full page is
 [`docs/keys.md`](docs/keys.md).
 
@@ -1043,6 +1046,7 @@ the full reference.
 - `darius link [--force] | --list`: record which checkout on this host holds a project.
 - `darius unlink [--project <name>] [--json]`: the reverse of `link`. Take this host's checkout of a project away; the host then treats it as a copy.
 - `darius key set|list|check|remove|budget|unblock`: the API keys darius stores on this host, their checks, monthly budgets and blocks. See [API keys for runs](#api-keys-for-runs).
+- `darius login show|set|unset [--workspace <project>] [--json]`: the login order runs take when their profile sets none: the plan login, a key, or both in order. See [API keys for runs](#api-keys-for-runs).
 - `darius marker check [dir] [--resolved <slug>]`: parse a repo's `.darius.toml` as the runner does. A missing skill file is an error; other findings are warnings. `--resolved` prints the effective policy of one ritual.
 - `darius marker factor [dir] [--write]`: move the `may` and `hold` rules that inline rituals share into new `[policies.*]` tables. Prints a diff; `--write` writes the file and never runs git.
 - `darius import <path/.tracker> --project P`: copy a legacy tracker's rituals and evidence, read-only.

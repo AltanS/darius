@@ -21,7 +21,7 @@ delete process.env.DARIUS_RUN;
 delete process.env.DARIUS_RUN_POLICY;
 test.after(() => rmSync(sandbox, { recursive: true, force: true }));
 
-import type { HostStatus, KeyNeed, KeyRow, KeysStatus, ProjectStatus } from "../src/web/api.ts";
+import type { HostStatus, KeyNeed, KeyRow, KeysStatus, LoginStatus, ProjectStatus } from "../src/web/api.ts";
 
 const lib = await import("../web/app/lib/keys.ts");
 const { homeView, needCounts, needGroups, needHeadline } = await import("../web/app/lib/home.ts");
@@ -421,4 +421,140 @@ test("the Overview of all workspaces lists the blocked key, and its count is in 
   assert.ok(atlas.html.includes("1 key to fix"), "the workspace of the key counts it too");
   const shop = await page("/w/demo-shop");
   assert.ok(!shop.html.includes("Key blocked"));
+});
+
+// --- the Login section of the Keys tab (0.147.0) ---------------------------------------------------------
+
+const loginLib = await import("../web/app/lib/login.ts");
+
+const LOGIN_AT = "2026-11-28T08:00:00.000Z";
+
+function loginStatus(change: Partial<LoginStatus> = {}): LoginStatus {
+  return {
+    host: "demo",
+    defaults: {
+      global: { workspace: null, order: ["plan", "key"], at: LOGIN_AT, host: "demo" },
+      workspaces: [{ workspace: "mail-relay", order: ["key"], at: LOGIN_AT, host: "demo" }],
+    },
+    planLogin: { present: true, plan: "max", method: "claude.ai" },
+    planBlock: null,
+    otherBlocks: [{ host: "host-b", until: "2099-01-01T02:00:00.000Z", detail: "plan-limit" }],
+    workspaces: ["atlas-docs", "mail-relay"],
+    sources: ["plan", "key"],
+    ...change,
+  };
+}
+
+test("the Login words of a row: its own default, the global one, the built-in path", () => {
+  const status = loginStatus();
+  assert.equal(loginLib.defaultWords(status, "mail-relay"), "Uses its own default: key.");
+  assert.equal(loginLib.defaultWords(status, "atlas-docs"), "Uses the global default: plan login, then key.");
+  assert.equal(loginLib.defaultWords(status, null), "Set for all workspaces: plan login, then key.");
+  const bare = loginStatus({ defaults: { global: null, workspaces: [] } });
+  assert.equal(loginLib.defaultWords(bare, "atlas-docs"), "Uses the built-in path: the key when one is set, else the plan login.");
+  assert.equal(loginLib.defaultWords(bare, null), "Not set. Runs use the built-in path: the key when one is set, else the plan login.");
+});
+
+test("the Login consequence sentence is for the plan alone and for the plan then the key", () => {
+  assert.equal(loginLib.consequenceWords(["plan"]), "With the plan login alone, runs wait while the plan is at its limit.");
+  assert.equal(loginLib.consequenceWords(["plan", "key"]), "While the plan is at its limit, runs go to the key and cost money, within the budget of the key.");
+  assert.equal(loginLib.consequenceWords(["key"]), null);
+  assert.equal(loginLib.consequenceWords(["key", "plan"]), null);
+  assert.equal(loginLib.consequenceWords(null), null);
+});
+
+test("the Login workspaces: the keys list, the login list, then a workspace that has a default and is in neither", () => {
+  const status = loginStatus({ workspaces: ["atlas-docs"], defaults: { global: null, workspaces: [{ workspace: "gone", order: ["plan"], at: LOGIN_AT, host: "demo" }] } });
+  assert.deepEqual(loginLib.loginWorkspaces(["shop", "atlas-docs"], status), ["shop", "atlas-docs", "gone"]);
+});
+
+test("the Login choices come from LOGIN_ORDERS, and a source the harness does not offer drops its orders", () => {
+  assert.deepEqual(loginLib.offeredOrders({ sources: ["plan", "key"] }).map(loginLib.orderLabel), ["Plan login", "Key", "Plan login, then key", "Key, then plan login"]);
+  assert.deepEqual(loginLib.offeredOrders({ sources: ["plan"] }).map(loginLib.orderLabel), ["Plan login"]);
+  assert.deepEqual(loginLib.orderOfValue("key,plan"), ["key", "plan"]);
+  assert.equal(loginLib.orderOfValue(loginLib.UNSET_VALUE), null);
+});
+
+test("the Login section: intro, plan login, other machines, the global row and one row for each workspace", async () => {
+  const sample = { ...demo, keys: () => keys([row()], { workspaces: ["atlas-docs", "mail-relay"] }), login: () => loginStatus() };
+  const shown = await page("/settings/keys", sample);
+  assert.equal(shown.status, 200);
+  const { html } = shown;
+  for (const text of [
+    ">Login</h2>",
+    "A run logs in with the plan login (the Claude subscription) or with an API key. A ritual&#x27;s profile can say which, and where it does not, the default here applies.",
+    "Plan login on this machine",
+    "Present (max)",
+    "Not at its usage limit.",
+    "Plan login on other machines",
+    "1 blocked",
+    'href="/machines/host-b"',
+    "At its usage limit. The limit ends",
+    "All workspaces",
+    "Set for all workspaces: plan login, then key.",
+    "Uses its own default: key.",
+    "Uses the global default: plan login, then key.",
+    'href="/w/mail-relay"',
+    'href="/w/atlas-docs"',
+    "Not set (the key when one is set, else the plan login)",
+    "Use the global default",
+    "While the plan is at its limit, runs go to the key and cost money, within the budget of the key.",
+    "Save the login order for all workspaces",
+    "Save the login order for mail-relay",
+  ]) {
+    assert.ok(html.includes(text), text);
+  }
+  assert.equal(html.split("cost money, within the budget of the key.").length - 1, 1, "the sentence is under the global row only: atlas-docs follows it and mail-relay uses the key alone");
+  const selects = html.match(/<select[^>]*aria-labelledby[^>]*>[\s\S]*?<\/select>/gu) ?? [];
+  assert.equal(selects.length, 3, "all workspaces and the two workspaces");
+  for (const select of selects) {
+    for (const choice of [">Plan login<", ">Key<", ">Plan login, then key<", ">Key, then plan login<"]) assert.ok(select.includes(choice), choice);
+  }
+  assert.match(selects[0] ?? "", /<option value="plan,key" selected="">/u, "the global row shows its saved order");
+  assert.match(selects[1] ?? "", /<option value="" selected="">Use the global default/u, "atlas-docs shows no default of its own");
+  assert.match(selects[2] ?? "", /<option value="key" selected="">/u, "mail-relay shows its own order");
+  assert.equal((html.match(/>Save</gu) ?? []).length, 3, "a Save button for each row");
+  assert.equal(html.includes("<form"), false, "no <form>, as for the key section");
+});
+
+test("the Login section never shows an account email or an organization", async () => {
+  const { html } = await page("/settings/keys", { ...demo, login: () => loginStatus() });
+  const start = html.indexOf('id="login"');
+  const login = html.slice(start, html.indexOf("</section>", start));
+  assert.ok(login.length > 500, "the section is there");
+  assert.equal(/[\w.+-]+@[\w-]+\.[\w.-]+/u.test(login), false, "no email address");
+  assert.equal(/organi[sz]ation|\bemail\b|\baccount\b/iu.test(login), false, "no word for an organization or an email");
+});
+
+test("the Login section when this machine's plan login is blocked, and when it is not present or not known", async () => {
+  const blocked = await page("/settings/keys", { ...demo, login: () => loginStatus({ planBlock: { host: "demo", until: "2099-01-01T02:00:00.000Z", detail: "plan-limit" }, otherBlocks: [] }) });
+  assert.ok(blocked.html.includes("At its usage limit. The limit ends"), "this machine's block");
+  assert.ok(blocked.html.includes("No other machine reports a blocked plan login."));
+  assert.ok(blocked.html.includes("None blocked"));
+  const absent = await page("/settings/keys", { ...demo, login: () => loginStatus({ planLogin: { present: false, plan: null, method: null }, otherBlocks: [] }) });
+  assert.ok(absent.html.includes("Not present"));
+  assert.ok(!absent.html.includes("Not at its usage limit."));
+  const unknown = await page("/settings/keys", { ...demo, login: () => loginStatus({ planLogin: { present: null, plan: null, method: null }, otherBlocks: [] }) });
+  assert.ok(unknown.html.includes("Not known"));
+});
+
+test("the Login section with no default and one workspace: the built-in path, and a Save that waits for a change", async () => {
+  const { html } = await page("/settings/keys", { ...demo, keys: () => keys([row()], { workspaces: ["shop"] }), login: () => loginStatus({ defaults: { global: null, workspaces: [] }, workspaces: ["shop"], otherBlocks: [] }) });
+  assert.ok(html.includes("Not set. Runs use the built-in path: the key when one is set, else the plan login."));
+  assert.ok(html.includes("Uses the built-in path: the key when one is set, else the plan login."));
+  assert.equal((html.match(/<button[^>]*disabled=""[^>]*>[^<]*(?:<[^>]*>)*Save</gu) ?? []).length, 2, "Save is off while the select shows the saved choice");
+});
+
+test("the Login section for the loopback viewer: the words, no select and no Save", async () => {
+  const { html } = await page("/settings/keys", { ...demo, canWrite: false, login: () => loginStatus() });
+  const login = html.slice(html.indexOf('id="login"'));
+  assert.ok(login.includes("Set for all workspaces: plan login, then key."));
+  assert.ok(login.includes("Uses its own default: key."));
+  assert.equal(/<select[^>]*aria-labelledby/u.test(login), false);
+  assert.equal(login.includes("Save the login order"), false);
+});
+
+test("the demo shows the Login section with its sample data", async () => {
+  const { html } = await page("/settings/keys");
+  for (const text of [">Login</h2>", "Present (max)", "Set for all workspaces: plan login, then key.", "Uses its own default: key."]) assert.ok(html.includes(text), text);
 });

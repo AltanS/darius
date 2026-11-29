@@ -128,7 +128,7 @@ test("marker check: no file is a usage error; a missing verb or extra argument t
 });
 
 /** The two lines `--resolved` ends with when the marker names no login and no limit (0.146.2). */
-const NOT_SET = "login: not set (the key when one resolves, else the plan)\nmax_usd: not set (a key run gets 5 USD)";
+const NOT_SET = "login: not set (the operator's default, else the key when one resolves, else the plan)\nmax_usd: not set (a key run gets 5 USD)";
 
 function policyCheckout(name: string): string {
   const dir = checkout(null);
@@ -160,7 +160,7 @@ test("marker check --resolved: mode, then may, then hold, each sorted, one per l
       "hold: \\bgit\\s+push\\b",
       "hold: \\bpnpm\\s+publish\\b",
       "hold: \\brm\\s+-rf\\b",
-      "login: not set (the key when one resolves, else the plan)",
+      "login: not set (the operator's default, else the key when one resolves, else the plan)",
       "max_usd: not set (a key run gets 5 USD)",
     ].join("\n"),
   );

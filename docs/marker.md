@@ -194,7 +194,7 @@ reported once, at the policy that holds it, or at the ritual for its own `hold` 
 `--resolved <slug>` prints `mode:`, then `on_hold: deny` when the policy sets it, then
 one `may:`, one `hold:` and one `follow_up_may:` line per entry, each list sorted. An inline policy and a factored
 one print the same lines. Since 0.146.2 it ends with `login:` and `max_usd:`, the `login` and `max_usd` of the
-ritual's profile, or `not set (...)` with what a run does then. In `--json` they are `login` and `max_usd` (null
+ritual's profile, or `not set (...)` with what a run does then; a `login` list prints as `plan, key`. In `--json` they are `login` (a string or a list) and `max_usd` (null
 when not set), and `profile` names the profile that applies. The key store is never read. `darius link --list` adds `v3 (N rituals)` to a linked v3 checkout.
 
 Every host must run 0.56.0 or later before a marker uses `may_extra` or `hold_extra`, and 0.57.0
@@ -211,7 +211,7 @@ and what one run may spend. See `docs/keys.md`.
 
 | Key | Type | Default | Rule |
 |---|---|---|---|
-| `login` | `"key"` or `"plan"` | absent | `"key"`: the API key darius stores for the project, and no run without one (`no-key`). `"plan"`: the harness's own login, the Claude plan, never a key. Absent: the key when one resolves, else the plan, with a warning. Any other value is a marker error. |
+| `login` | `"key"`, `"plan"`, or a list of both in either order | absent | `"key"`: the API key darius stores for the project, and no run without one (`no-key`). `"plan"`: the harness's own login, the Claude plan, never a key. A list (0.147.0) such as `["plan", "key"]` is a login order: the run takes the first source that can start now and passes over the others. Absent: the operator's default for the workspace, else the global one (`darius login set`), else the key when one resolves, else the plan, with a warning. An empty list, a repeated source, an unknown source, a source the harness does not offer, or any other value is a marker error. |
 | `max_usd` | US dollars above 0 | absent | The most one headless run may spend. Claude Code stops the run there (`--max-budget-usd`), and the run fails as `spend-limit`. A whole number such as `2`, or a quoted decimal such as `"0.50"`. Anything else is a marker error. Absent: a key run gets 5 USD, a plan run no limit. It raises or lowers the 5 USD of a key run. When the key has a budget, the limit is never more than the budget left in this period. Runs that start at the same moment each get the whole budget left, so the overshoot is bounded by the number of parallel runs times the limit. See `docs/keys.md`, "The spend limit of one run". |
 
 ```toml
@@ -222,11 +222,15 @@ max_usd = "0.50"
 
 [profiles.on-plan]
 login = "plan"
+
+[profiles.plan-first]
+login = ["plan", "key"]   # the key only while the plan login is at its limit
 ```
 
 Only the marker sets them, not `darius profile add`, so the login of a ritual is in a reviewed
 commit. A profile's `args` may not hold `--max-budget-usd`. An older darius refuses the unknown
-keys. Update every host to 0.146.0 or later before you commit a marker with them.
+keys. Update every host to 0.146.0 or later before you commit a marker with them, and to 0.147.0 or
+later before a `login` holds a list.
 
 ## Box keys
 

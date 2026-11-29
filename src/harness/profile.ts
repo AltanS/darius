@@ -15,7 +15,7 @@
  * profile chooses how a harness runs, never how far a ritual may go.
  */
 
-import type { Policy, ProfileFields, RunLoginKind } from "../core/model.ts";
+import { loginOrderOf, type LoginSetting, type Policy, type ProfileFields } from "../core/model.ts";
 import type { HarnessAdapter, ResolvedProfile } from "./contract.ts";
 import { HARNESS_IDS, harnessById } from "./registry.ts";
 
@@ -62,8 +62,8 @@ function chosenName(sources: ProfileSources): { name: string; explicit: boolean 
 export interface MarkerLogin {
   /** The profile that applies, when one does. */
   profile?: string;
-  /** The profile's `login`; null when it sets none. */
-  login: RunLoginKind | null;
+  /** The profile's `login` as the marker sets it (a source or an order); null when it sets none. */
+  login: LoginSetting | null;
   /** The profile's `max_usd`; null when it sets none. */
   maxUsd: number | null;
 }
@@ -111,6 +111,10 @@ export function checkProfileFields(fields: ProfileFields, where: string): Harnes
   if (harness === undefined) throw new Error(`${where}: unknown harness "${id}" (known: ${HARNESS_IDS.join(", ")})`);
   if (fields.effort !== undefined && !harness.efforts.includes(fields.effort)) {
     throw new Error(`${where}: ${id} takes effort ${harness.efforts.join(", ")}, not "${fields.effort}"`);
+  }
+  const unoffered = fields.login === undefined ? undefined : loginOrderOf(fields.login).find((source) => !harness.logins.includes(source));
+  if (unoffered !== undefined) {
+    throw new Error(`${where}: the ${id} harness offers the logins ${harness.logins.join(", ")}, not "${unoffered}"`);
   }
   const reserved = reservedArg(fields.args ?? [], harness);
   if (reserved !== undefined) {

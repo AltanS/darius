@@ -26,7 +26,7 @@ export const QUIET_AFTER_MS = 14 * 24 * 3_600_000;
 export const STALE_COPY_MS = 45 * 60_000;
 
 /** The run outcomes and failing skip reasons that count as a failure: the same words the web app colours red. */
-export const FAILED_OUTCOMES: ReadonlySet<string> = new Set(["failed", "refused", "error", "box-broken", "gate-broken", "harness-unchecked", "profile-invalid", "subagents-unproven", "tool-missing", "no-key", "key-blocked", "key-unreadable", "budget-used-up", "plan-limit"]);
+export const FAILED_OUTCOMES: ReadonlySet<string> = new Set(["failed", "refused", "error", "box-broken", "gate-broken", "harness-unchecked", "profile-invalid", "subagents-unproven", "tool-missing", "no-key", "key-blocked", "key-unreadable", "budget-used-up", "plan-limit", "no-login"]);
 
 export function isFailedOutcome(outcome: string | null): boolean {
   return outcome !== null && FAILED_OUTCOMES.has(outcome);
@@ -53,7 +53,7 @@ export interface HealthFacts {
   /** This host holds only a copy: its last sync of it, for the stale copy rule. Undefined for a checkout. */
   copySyncedAt?: string | null;
   treeConflicts: number;
-  /** Why a ritual cannot start here: `box-broken`, `checkout-behind`, or a skip reason of keys (`no-key`, `key-blocked`, `key-unreadable`, `budget-used-up`, `plan-limit`). */
+  /** Why a ritual cannot start here: `box-broken`, `checkout-behind`, or a skip reason of keys (`no-key`, `key-blocked`, `key-unreadable`, `budget-used-up`, `plan-limit`, `no-login`). */
   cannotStart: readonly string[];
 }
 
@@ -90,6 +90,7 @@ const CANNOT_START_WORDS = new Map([
   ["key-unreadable", "key unreadable"],
   ["budget-used-up", "key budget used up"],
   ["plan-limit", "plan limit reached"],
+  ["no-login", "no login offered"],
 ]);
 
 function needsReasons(facts: HealthFacts, now: number): string[] {

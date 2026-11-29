@@ -45,6 +45,8 @@ import { join, resolve } from "node:path";
 import { findMarker, holdOverlap, MARKER_FILE, shellOperatorIn, readMarker, resolvedLines, resolvedPolicy, type Marker, type MarkerIcon, type ResolvedView } from "../core/marker.ts";
 import { planFactor, type FactorGroup } from "../core/marker-factor.ts";
 import { markerLogin, type RepoProfiles } from "../harness/profile.ts";
+import { harnessById } from "../harness/registry.ts";
+import { loginOrderOf, loginSettingWords, type LoginSetting } from "../core/model.ts";
 import { markerDirty } from "../core/reconcile.ts";
 import { DEFAULT_KEY_LIMIT_USD } from "../runner/login.ts";
 import { unifiedDiff } from "../core/text-diff.ts";
@@ -71,6 +73,22 @@ interface CheckReport {
 }
 
 /** The errors that need the file system: a ritual whose skill file is not in this checkout. */
+/**
+ * A profile whose `login` names a source its harness does not offer (0.147.0). A profile
+ * with a harness darius does not know is left to the run: its resolution says so.
+ */
+function loginErrorsFor(marker: Marker): string[] {
+  return Object.entries(marker.profiles).flatMap(([name, fields]) => {
+    if (fields.login === undefined) return [];
+    const id = fields.harness ?? "claude";
+    const harness = harnessById(id);
+    if (harness === undefined) return [];
+    const unoffered = loginOrderOf(fields.login).find((source) => !harness.logins.includes(source));
+    if (unoffered === undefined) return [];
+    return [`${marker.file}: profile "${name}": the ${id} harness offers the logins ${harness.logins.join(", ")}, not "${unoffered}"`];
+  });
+}
+
 function skillErrorsFor(marker: Marker): string[] {
   const errors: string[] = [];
   if (marker.version !== 3) return errors;
@@ -191,7 +209,7 @@ function check(dir: string | undefined): CheckReport {
   if (marker.emailTo !== undefined) report.email_recipients = marker.emailTo.length;
   report.rituals = marker.rituals.length;
   report.policies = Object.keys(marker.policies).length;
-  report.errors = skillErrorsFor(marker);
+  report.errors = [...skillErrorsFor(marker), ...loginErrorsFor(marker)];
   report.ok = report.errors.length === 0;
   report.warnings = warningsFor(marker);
   return report;
@@ -220,18 +238,18 @@ interface ResolvedReport extends ResolvedView {
   policy?: string;
   /** The profile that applies to the ritual, when one does (0.146.2). */
   profile?: string;
-  /** The profile's `login`; null when it sets none (0.146.2). */
-  login: "key" | "plan" | null;
+  /** The profile's `login` as the marker sets it: a source, an order (0.147.0), or null when it sets none (0.146.2). */
+  login: LoginSetting | null;
   /** The profile's `max_usd`; null when it sets none (0.146.2). */
   max_usd: number | null;
 }
 
-const LOGIN_WORDS = "not set (the key when one resolves, else the plan)";
+const LOGIN_WORDS = "not set (the operator's default, else the key when one resolves, else the plan)";
 
 /** The `login:` and `max_usd:` lines of `--resolved`: what the marker says, never what the key store holds. */
 function loginLines(view: Pick<ResolvedReport, "login" | "max_usd">): string[] {
   const limit = view.max_usd === null ? `not set (a key run gets ${String(DEFAULT_KEY_LIMIT_USD)} USD)` : String(view.max_usd);
-  return [`login: ${view.login ?? LOGIN_WORDS}`, `max_usd: ${limit}`];
+  return [`login: ${view.login === null ? LOGIN_WORDS : loginSettingWords(view.login)}`, `max_usd: ${limit}`];
 }
 
 /** `--resolved <slug>`: the effective policy of one ritual, sorted, or the parse error. */

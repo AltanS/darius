@@ -304,6 +304,8 @@ function parseResultObject(stdout: string): { readonly [key: string]: JsonValue 
 
 export const claudeHarness: HarnessAdapter = {
   id: "claude",
+  // The Claude plan login (Claude Code's own) and an Anthropic key (0.147.0).
+  logins: ["plan", "key"],
   efforts: CLAUDE_EFFORTS,
   reservedArgs: RESERVED_ARGS,
 

@@ -23,7 +23,8 @@ function loadContext(context) {
 		peers: () => context.peers(),
 		fleet: () => context.fleet(),
 		workspaces: () => context.workspaces(),
-		keys: () => context.keys()
+		keys: () => context.keys(),
+		login: () => context.login()
 	};
 }
 //#endregion
@@ -34,7 +35,7 @@ function loadContext(context) {
 * (src/web/api.ts). Everything is bundled into the build, so the file loads
 * under Node and Bun with no node_modules beside it.
 */
-var handle = createRequestHandler(() => import("./assets/server-build-BPrew7xX.js"), "production");
+var handle = createRequestHandler(() => import("./assets/server-build-CvpdKNbE.js"), "production");
 var handler = (request, context) => handle(request, loadContext(context));
 //#endregion
 export { handler as default };

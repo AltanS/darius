@@ -492,6 +492,8 @@ const context: WebContext = {
   fleet: () => FLEET,
   // From the status of the context it is called on, so a test that swaps the status swaps the fleet too.
   keys: () => KEYS,
+  // 0.147.0: the login state of Settings, Keys.
+  login: () => ({ host: "testhost", defaults: { global: null, workspaces: [] }, planLogin: { present: null, plan: null, method: null }, planBlock: null, otherBlocks: [], workspaces: [], sources: ["plan", "key"] }),
   workspaces() {
     const status = this.status();
     return buildWorkspaces({ self: "testhost", now: Date.parse(status.generatedAt), today: status.today, generatedAt: status.generatedAt, projects: status.projects, ledgers: [], litCandles: [], hosts: ["testhost", "host-b"], mirrorFailures: [] });

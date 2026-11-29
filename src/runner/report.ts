@@ -55,6 +55,7 @@ export type SkipReason =
   | "key-unreadable"
   | "budget-used-up"
   | "plan-limit"
+  | "no-login"
   | "error";
 
 /** How a started run ended, read back from the ledger after `claude` exited. */
@@ -93,6 +94,12 @@ export interface RitualEntry {
   scope?: string;
   /** The spend limit of the run in USD (`--max-budget-usd`); in a dry run only, when the run gets one (0.146.2). */
   limitUsd?: number;
+  /** The login order the run took (0.147.0); null for the built-in path, where nothing sets one. In a dry run only. */
+  loginOrder?: ("key" | "plan")[] | null;
+  /** Where the order comes from (0.147.0): `profile`, `workspace`, `global` or `built-in`. In a dry run only. */
+  loginFrom?: "profile" | "workspace" | "global" | "built-in";
+  /** The sources of the order the run passed over, and why (0.147.0); `until` is the local reset time of a plan login at its limit. In a dry run only. */
+  passedOver?: { source: "key" | "plan"; reason: string; until?: string }[];
   /** Why a failed run failed, when darius could tell (src/runner/failure.ts): key-rejected, no-credit, plan-limit, rate-limit. `detail` says it in one sentence. */
   failure?: string;
 }
@@ -179,6 +186,7 @@ export const FAILING_SKIPS: ReadonlySet<string> = new Set([
   "key-unreadable",
   "budget-used-up",
   "plan-limit",
+  "no-login",
 ]);
 
 /**
@@ -206,6 +214,7 @@ const OWN_DETAILS: ReadonlySet<string> = new Set([
   "checkout-behind",
   "checkout-stale",
   "no-key",
+  "no-login",
 ]);
 
 /**
@@ -262,15 +271,38 @@ function plural(n: number, noun: string): string {
   return `${String(n)} ${noun}${n === 1 ? "" : "s"}`;
 }
 
-/** `key 57d78e969fea (global), limit 5 USD`, `plan login` or `plan login, limit 2 USD`: how a dry run says it logs in. Empty when the entry has no login. */
+/** Where the order comes from, in words; empty for the built-in path and the profile, which the words already name. */
+function originWords(entry: RitualEntry): string {
+  if (entry.loginFrom === "workspace") return "workspace default";
+  if (entry.loginFrom === "global") return "global default";
+  return "";
+}
+
+/** `(plan login passed over: plan-limit until 2026-12-02 02:00)`, or empty when nothing was passed over. */
+function passedWords(entry: RitualEntry): string {
+  const passed = entry.passedOver ?? [];
+  if (passed.length === 0) return "";
+  const words = passed.map((one) => {
+    const until = one.until === undefined ? "" : ` until ${one.until}`;
+    return `${one.source === "plan" ? "plan login" : "key"} passed over: ${one.reason}${until}`;
+  });
+  return ` (${words.join("; ")})`;
+}
+
+/**
+ * `key 0123456789ab (global), limit 5 USD`, `plan login (workspace default)` or `plan login, limit 2 USD`,
+ * then the sources passed over: how a dry run says it logs in. Empty when the entry has no login.
+ */
 function describeLogin(entry: RitualEntry): string {
   if (entry.login === undefined) return "";
   const limit = entry.limitUsd === undefined ? "" : `, limit ${String(entry.limitUsd)} USD`;
-  if (entry.login === "plan") return `, plan login${limit}`;
-  return `, key ${entry.key ?? "?"} (${entry.scope ?? "?"})${limit}`;
+  const origin = originWords(entry);
+  if (entry.login === "plan") return `, plan login${origin === "" ? "" : ` (${origin})`}${limit}${passedWords(entry)}`;
+  const scope = origin === "" ? (entry.scope ?? "?") : `${entry.scope ?? "?"}, ${origin}`;
+  return `, key ${entry.key ?? "?"} (${scope})${limit}${passedWords(entry)}`;
 }
 
-/** `claude, profile opus-skip, headless, key 57d78e969fea (global), limit 5 USD`: what a run starts with. */
+/** `claude, profile opus-skip, headless, key 0123456789ab (global), limit 5 USD`: what a run starts with. */
 function describeLaunch(entry: RitualEntry): string {
   const profile = entry.profile === undefined ? "built-in profile" : `profile ${entry.profile}`;
   return `${entry.harness ?? "claude"}, ${profile}, ${entry.surface ?? "headless"}${describeLogin(entry)}`;

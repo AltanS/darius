@@ -11,7 +11,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -88,6 +88,34 @@ test("noTreeReason names the direct child folders that hold a .darius.toml, at m
   writeFileSync(join(marked, ".darius.toml"), 'v = 3\nproject = "umb"\ntz = "UTC"\n');
   writeFileSync(join(marked, "inner", ".darius.toml"), 'v = 3\nproject = "inner"\ntz = "UTC"\n');
   assert.match(noTreeReason(marked), /but has no tracker: .*; a darius project is below: inner\/ \(cd inner\); or cd into the repo that holds the tracker \(a clone below this directory\?\)/u);
+});
+
+test("a plain file, a link loop and an unreadable folder next to a sub-project folder: vigil list under both runtimes gives the plain hint, no stack trace (0.147.0)", () => {
+  const umbrella = join(SANDBOX, "umbrella-file");
+  mkdirSync(join(umbrella, "inner"), { recursive: true });
+  writeFileSync(join(umbrella, ".darius.toml"), 'v = 3\nproject = "umb-file"\ntz = "UTC"\n');
+  writeFileSync(join(umbrella, "CLAUDE.md"), "# notes\n");
+  writeFileSync(join(umbrella, "inner", ".darius.toml"), 'v = 3\nproject = "inner-file"\ntz = "UTC"\n');
+  symlinkSync(join(umbrella, "inner"), join(umbrella, "linked"));
+  // A link loop (ELOOP), and a folder this user cannot read (EACCES; root reads it anyway, so that case needs a normal user).
+  symlinkSync(join(umbrella, "loop-b"), join(umbrella, "loop-a"));
+  symlinkSync(join(umbrella, "loop-a"), join(umbrella, "loop-b"));
+  const isRoot = process.getuid?.() === 0;
+  mkdirSync(join(umbrella, "locked"));
+  writeFileSync(join(umbrella, "locked", ".darius.toml"), 'v = 3\nproject = "locked"\ntz = "UTC"\n');
+  if (!isRoot) chmodSync(join(umbrella, "locked"), 0o000);
+  try {
+    const expected = isRoot ? /darius projects are below: inner\/ \(cd inner\), linked\/ \(cd linked\), locked\/ \(cd locked\);/u : /darius projects are below: inner\/ \(cd inner\), linked\/ \(cd linked\);/u;
+    assert.match(noTreeReason(umbrella), expected, "a link to a folder counts; the file, the loop and the unreadable folder do not");
+    for (const runtime of ["bun", "node"]) {
+      const ran = spawnSync(BIN, ["vigil", "list"], { cwd: umbrella, encoding: "utf8", env: { ...process.env, DARIUS_RUNTIME: runtime } });
+      const said = `${ran.stdout}${ran.stderr}`;
+      assert.doesNotMatch(said, /ENOTDIR|EACCES|ELOOP|at .*\.ts:\d+/u, `${runtime}: no stack trace`);
+      assert.match(said, /below: inner\//u, `${runtime}: the hint names the sub-project`);
+    }
+  } finally {
+    chmodSync(join(umbrella, "locked"), 0o755);
+  }
 });
 
 test("migration removes only an own link: a real folder and a foreign link stay", () => {

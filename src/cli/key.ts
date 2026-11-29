@@ -86,6 +86,8 @@ const VERB_FLAGS = new Map<string, readonly string[]>([
   ["unblock", SCOPE_FLAGS],
 ]);
 const ALWAYS_FLAGS = new Set(["json", "help", "stdin", "project"]);
+/** The key verbs that change a key, a budget or a block: they refuse --project (0.147.0). */
+const WRITING_VERBS: ReadonlySet<string> = new Set(["set", "remove", "budget", "unblock"]);
 
 // --- the guard against a key on the command line -------------------------------------
 
@@ -137,6 +139,8 @@ function checkFlags(args: ParsedArgs, verb: string): void {
     if (!known.has(name) && !ALWAYS_FLAGS.has(name)) throw new UsageError(`unknown option --${name} for key ${verb}`);
   }
   if (args.flags.stdin === true && verb !== "set") throw new UsageError(`key ${verb} reads nothing from stdin`);
+  // 0.147.0: a key verb that writes chooses its scope by --workspace or --global; --project was ignored and changed the global key.
+  if (args.flags.project !== undefined && WRITING_VERBS.has(verb)) throw new UsageError(`key ${verb} does not take --project: name the scope with --workspace <project> or --global`);
 }
 
 function providerArg(args: ParsedArgs, verb: string): ProviderId {

@@ -157,10 +157,11 @@ export interface ProfileFields {
   /**
    * `login` (0.146.0, docs/keys.md): how a run of the harness logs in. `key`: the API key
    * darius stores for the run's project, and no run without one. `plan`: the harness's own
-   * login (the Claude plan), never a key. Absent: the key when one resolves, else the plan,
-   * with a warning.
+   * login (the Claude plan), never a key. Since 0.147.0 also an order, `["plan", "key"]`:
+   * the first source that can start now. Absent: the operator's default for the workspace,
+   * else the global one, else the key when one resolves, else the plan, with a warning.
    */
-  login?: RunLoginKind;
+  login?: LoginSetting;
   /** `max_usd` (0.146.0): the most one headless run may spend; Claude Code stops there (`--max-budget-usd`). */
   max_usd?: number;
 }
@@ -171,6 +172,49 @@ export type RunLoginKind = "key" | "plan";
 /** True for `key` and `plan`. */
 export function isRunLoginKind(value: string): value is RunLoginKind {
   return value === "key" || value === "plan";
+}
+
+/**
+ * A login order (0.147.0, docs/keys.md): one or two distinct login sources, first
+ * choice first. A run takes the first source that can start now.
+ */
+export type LoginOrder = readonly RunLoginKind[];
+
+/** A profile's `login` as the marker sets it: one source (`"plan"`), or an order (`["plan", "key"]`). */
+export type LoginSetting = RunLoginKind | LoginOrder;
+
+/** The order a setting names: a single source is the order of one. */
+export function loginOrderOf(setting: LoginSetting): LoginOrder {
+  return isLoginOrderList(setting) ? setting : [setting];
+}
+
+function isLoginOrderList(setting: LoginSetting): setting is LoginOrder {
+  return Array.isArray(setting);
+}
+
+/** A setting as people read it: `plan`, or `plan, key` for an order. */
+export function loginSettingWords(setting: LoginSetting): string {
+  return loginOrderOf(setting).join(", ");
+}
+
+/**
+ * Why a list of words is not a login order, or undefined when it is one: it is
+ * empty, names a source twice, or names an unknown source.
+ */
+export function loginOrderProblem(words: readonly string[]): string | undefined {
+  if (words.length === 0) return "the list is empty";
+  const unknown = words.find((word) => !isRunLoginKind(word));
+  if (unknown !== undefined) return `"${unknown}" is not a login source`;
+  const twice = words.find((word, index) => words.indexOf(word) !== index);
+  if (twice !== undefined) return `"${twice}" is in the list twice`;
+  return undefined;
+}
+
+/** The words as a login order; throws a plain Error with the problem when they are not one. */
+export function toLoginOrder(words: readonly string[]): LoginOrder {
+  const problem = loginOrderProblem(words);
+  if (problem !== undefined) throw new Error(problem);
+  return words.filter(isRunLoginKind);
 }
 
 export type Item = Ritual | Vigil | Profile;

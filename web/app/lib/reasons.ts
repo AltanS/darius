@@ -18,6 +18,7 @@ export const SKIP_REASONS: ReadonlyMap<string, ReasonWords> = new Map<string, Re
   ["key-unreadable", { label: "key unreadable", sentence: "darius cannot read the key file on this machine. Set the key again in Settings, Keys." }],
   ["budget-used-up", { label: "budget used up", sentence: "The key spent its monthly budget. Raise the budget in Settings, Keys, or wait for the reset day." }],
   ["plan-limit", { label: "plan limit", sentence: "The Claude plan is at its usage limit on this machine. The ritual starts again after the limit resets." }],
+  ["no-login", { label: "no login", sentence: "The login order names no login that this harness offers. Set another order in Settings, Keys, or with darius login set." }],
 ]);
 
 /** Why a failed run failed on its login or a limit, from `src/runner/failure.ts`. */

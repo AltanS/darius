@@ -280,9 +280,23 @@ function projectsBelow(cwd: string): string[] {
   for (const name of names) {
     if (found.length === UMBRELLA_MAX) break;
     if (name.startsWith(".") || name === "node_modules") continue;
-    if (statSync(join(resolve(cwd), name, MARKER_FILE), { throwIfNoEntry: false })?.isFile() === true) found.push(name);
+    if (holdsMarker(join(resolve(cwd), name))) found.push(name);
   }
   return found;
+}
+
+/**
+ * True when `dir` is a folder (a link to one counts) with a `.darius.toml` file in it. Any
+ * error on the entry is false: a plain file such as CLAUDE.md (Bun throws ENOTDIR for a stat
+ * below it), a folder this user cannot read (EACCES), a link loop (ELOOP).
+ */
+function holdsMarker(dir: string): boolean {
+  try {
+    if (statSync(dir, { throwIfNoEntry: false })?.isDirectory() !== true) return false;
+    return statSync(join(dir, MARKER_FILE), { throwIfNoEntry: false })?.isFile() === true;
+  } catch {
+    return false;
+  }
 }
 
 /** `a darius project is below: klaracase/ (cd klaracase); ` for the folders `cwd` holds, or an empty text. */

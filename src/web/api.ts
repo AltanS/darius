@@ -675,6 +675,57 @@ export interface KeysStatus {
   budgetWarn: number;
 }
 
+// --- the login order (0.147.0, docs/keys.md, "Which login a run uses") --------------------
+
+/** A login source: the Claude plan login, or an API key darius stores. */
+export type LoginSourceWord = "plan" | "key";
+
+/** One operator default: the order runs take when their profile sets no `login`. */
+export interface LoginDefaultRow {
+  /** The workspace the default is for; null for the default of all workspaces. */
+  workspace: string | null;
+  /** One or two distinct sources, first choice first. */
+  order: LoginSourceWord[];
+  /** When and where it was set. */
+  at: string;
+  host: string;
+}
+
+/** The plan login of the machine that answers, from `claude auth status`: `present` is null when darius cannot tell. Never an email or an organization. */
+export interface PlanLoginState {
+  present: boolean | null;
+  /** The plan type, such as `max` or `pro`; null when unknown. */
+  plan: string | null;
+  /** How Claude Code logs in, as it says it; null when unknown. */
+  method: string | null;
+}
+
+/** A plan login at its usage limit on one machine: plan runs there wait until `until` (ISO). */
+export interface PlanBlockRow {
+  host: string;
+  until: string;
+  detail: string;
+}
+
+/**
+ * The login state for Settings, Keys and `GET /api/login.json` (0.147.0): the operator
+ * defaults (they sync to every machine), the plan login of this machine, and the plan
+ * blocks of every machine. Change a default with `POST /api/login/set` or `unset`.
+ */
+export interface LoginStatus {
+  host: string;
+  defaults: { global: LoginDefaultRow | null; workspaces: LoginDefaultRow[] };
+  planLogin: PlanLoginState;
+  /** This machine's plan block; null when its plan login is not blocked. */
+  planBlock: PlanBlockRow | null;
+  /** The plan blocks of other machines, from the synced ledger. */
+  otherBlocks: PlanBlockRow[];
+  /** The workspaces a default can be for, by name. */
+  workspaces: string[];
+  /** The sources the harness offers, in the order a page lists them. */
+  sources: LoginSourceWord[];
+}
+
 // --- system status (0.44.0) ----------------------------------------------------------------
 
 /**
@@ -1560,6 +1611,8 @@ export interface WebContext {
   workspaces(): FleetWorkspaces;
   /** The API keys of every machine (docs/keys.md): their state, last check and budget. Never a secret. */
   keys(): KeysStatus;
+  /** The login defaults, this machine's plan login and the plan blocks (0.147.0, docs/keys.md). Never an email, an organization or a key. */
+  login(): LoginStatus;
   /**
    * Whether the viewer may write through the page (0.68.0): false for the
    * loopback viewer, whose POSTs the server refuses. The page hides the

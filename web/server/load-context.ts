@@ -32,5 +32,6 @@ export function loadContext(context: WebContext): AppLoadContext {
     fleet: () => context.fleet(),
     workspaces: () => context.workspaces(),
     keys: () => context.keys(),
+    login: () => context.login(),
   };
 }

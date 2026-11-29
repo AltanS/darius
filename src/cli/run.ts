@@ -75,7 +75,7 @@ import type { JsonValue, LedgerLine, Ritual } from "../core/model.ts";
 import { resolveProject } from "../core/paths.ts";
 import { signoffBanner, type SignoffInput } from "../core/signoff.ts";
 import { cutResult, FINDINGS_MAX, parseResult, readSummary, summarizeResult, type ResultSummary, type RunResult } from "../core/result.ts";
-import { runCost, type RunCost } from "../core/run-cost.ts";
+import { RUN_COST, runCost, type RunCost } from "../core/run-cost.ts";
 import { getBlobText, itemRef, openProject, putBlob, type Project } from "../core/store.ts";
 import { ulid } from "../core/ulid.ts";
 import { followUpOf } from "../runner/follow-up.ts";
@@ -113,6 +113,10 @@ function currentProject(args: ParsedArgs): Project {
 
 function printJson<T>(value: T): void {
   console.log(JSON.stringify(value));
+}
+
+function isJsonObject(value: JsonValue | undefined): value is { readonly [key: string]: JsonValue } {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isText(value: JsonValue | undefined): value is string {
@@ -642,6 +646,25 @@ export function costWords(cost: RunCost): string {
   return `cost: ${amount} (${login})`;
 }
 
+/**
+ * The one sentence `run show` adds when the run passed a login source over (0.147.0), from the
+ * `login_passed` field of its `run.started` line, else of its newest `run.cost` line. Null when none.
+ */
+export function passedOverWords(lines: readonly LedgerLine[]): string | null {
+  const carrying = [lines.find((line) => line.type === "run.started"), lines.findLast((line) => line.type === RUN_COST)].find((line) => Array.isArray(line?.login_passed));
+  const passed = carrying?.login_passed;
+  if (!Array.isArray(passed)) return null;
+  const words = passed.flatMap((entry) => {
+    if (!isJsonObject(entry)) return [];
+    const { source, reason } = entry;
+    if (!isText(source) || !isText(reason)) return [];
+    return [`${source === "plan" ? "the plan login" : "the key"} (${reason})`];
+  });
+  if (words.length === 0) return null;
+  const used = isText(carrying?.login) ? ` and used ${carrying.login === "plan" ? "the plan login" : "the key"}` : "";
+  return `login: the run passed over ${words.join(" and ")}${used}.`;
+}
+
 /** Store text reaches a terminal here: control characters go, as in the TUI, so a run cannot send escapes. */
 function show(text: string): void {
   console.log(clean(text));
@@ -676,6 +699,8 @@ function runShow(args: ParsedArgs): number {
   show(`${row.run}  ${row.item}  ${row.phase}${outcome}  started ${row.startedAt}${followUpTag(row, (run) => run)}`);
   if (isText(skillHash)) show(`skill hash ${skillHash.slice(0, 12)}`);
   show(costWords(row));
+  const passed = passedOverWords(lines);
+  if (passed !== null) show(passed);
   if (sandbox === "off") show("sandbox off for this ritual by the marker: the run did not start in the box");
   for (const line of box.box_blocked ?? []) show(`box blocked: ${line}`);
   if (box.box_check_unfinished === true) show("box check: the post-run check of the work dir did not finish");

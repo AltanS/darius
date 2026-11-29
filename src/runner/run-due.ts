@@ -125,7 +125,7 @@ import { boxReadiness, type BoxReadiness } from "./box-check.ts";
 import { harnessReadiness, type Readiness } from "./harness-check.ts";
 import { acknowledgeRun, recordHold } from "./hold.ts";
 import { classifyFailure, type FailureClass } from "./failure.ts";
-import { boxLogin, boxSecretInput, decideLogin, harnessEnv, HARNESS_PROVIDER, loginDrops, loginKey, recordLoginFailure, runLimitUsd, settleLogin, type RunLogin } from "./login.ts";
+import { boxLogin, boxSecretInput, decideLogin, harnessEnv, HARNESS_PROVIDER, loginDrops, loginKey, recordLoginFailure, runLimitUsd, settleLogin, type LoginDecision, type LoginFrom, type PassedOver, type RunLogin } from "./login.ts";
 import { withRunSandbox, type RunSandbox, type SandboxRequest } from "./box-launch.ts";
 import { buildEnv, followUpRitual, gateCommand, preflightGate, writeRunFiles, type PromptInput } from "./launch.ts";
 import { readSessionNote, resumeMessage, writeSessionNote } from "./resume.ts";
@@ -514,10 +514,24 @@ function clipNote(note: string): string {
   return chars.length <= LEDGER_NOTE_MAX ? chars.join("") : `${chars.slice(0, LEDGER_NOTE_MAX - 1).join("")}…`;
 }
 
+/** The login fields of a run's `run.started` and `run.cost` lines (0.147.0). New fields only: `login` keeps its meaning. */
+interface LoginLineFields {
+  login: "key" | "plan";
+  login_from: LoginFrom;
+  login_passed?: { source: "key" | "plan"; reason: string }[];
+}
+
+/** The login fields for the lines of a run that took `login` from its order. */
+function loginLineFields(target: Pick<RunTarget, "login" | "loginFrom" | "passedOver">): LoginLineFields {
+  const fields: LoginLineFields = { login: target.login.kind, login_from: target.loginFrom };
+  if (target.passedOver.length > 0) fields.login_passed = target.passedOver.map(({ source, reason }) => ({ source, reason }));
+  return fields;
+}
+
 /** Appends run.started under the project lock, or returns the open run that blocks it. */
 function startRun(
   ctx: ProjectContext,
-  target: { doc: Document<Ritual>; run: string; policySha: string; skillHash?: string | undefined; answersRead: readonly string[]; isRitualOff: boolean },
+  target: { doc: Document<Ritual>; run: string; policySha: string; skillHash?: string | undefined; answersRead: readonly string[]; isRitualOff: boolean; login: LoginLineFields },
 ): { run: string } | { blockedBy: string } {
   const { doc, run, policySha } = target;
   return ctx.project.withLock(() => {
@@ -531,6 +545,8 @@ function startRun(
     if (target.answersRead.length > 0) line.answers_read = [...target.answersRead];
     // 0.124.0: the marker's `sandbox = "off"` took the run out of this host's box. Left out otherwise.
     if (target.isRitualOff) line.sandbox = "off";
+    // 0.147.0: the login, where its order came from, and the sources passed over (left out when none).
+    Object.assign(line, target.login);
     const { followUp } = ctx.options;
     if (followUp !== undefined) {
       line.follow_up_of = followUp.parent;
@@ -810,6 +826,9 @@ interface RunTarget {
   box: RitualBoxKeys;
   /** How the harness logs in (0.146.0, src/runner/login.ts). */
   login: RunLogin;
+  /** Where its login order came from, and the sources it passed over (0.147.0): `login_from` and `login_passed` on the run's lines. */
+  loginFrom: LoginFrom;
+  passedOver: PassedOver[];
 }
 
 /** A run ready to launch on either surface, once its sandbox is open. */
@@ -1073,7 +1092,10 @@ function recordCost(ctx: ProjectContext, target: RunTarget, ended: { facts: Resu
     if (facts.turns !== undefined) spent.turns = facts.turns;
     const limitUsd = runLimitUsd(target.login, target.resolution.profile.maxUsd);
     if (limitUsd !== undefined) spent.limitUsd = limitUsd;
-    appendLine(ctx.project, { who: ctx.options.who, type: RUN_COST, ...costLine(target.run, item, spent) });
+    const { login_from: loginFrom, login_passed: loginPassed } = loginLineFields(target);
+    const line: LedgerLineInput = { who: ctx.options.who, type: RUN_COST, ...costLine(target.run, item, spent), login_from: loginFrom };
+    if (loginPassed !== undefined) line.login_passed = loginPassed;
+    appendLine(ctx.project, line);
     return undefined;
   } catch (cause) {
     return `cannot record the run's cost: ${errorMessage(cause)}`;
@@ -1147,9 +1169,20 @@ function launchFacts(
   return facts;
 }
 
-/** The login a dry run shows: `login`, and for a key run its `key` and `scope`, and the spend `limitUsd` when there is one. */
-function loginFacts(login: RunLogin, maxUsd: number | undefined): Pick<RitualEntry, "login" | "key" | "scope" | "limitUsd"> {
-  const facts: Pick<RitualEntry, "login" | "key" | "scope" | "limitUsd"> = { login: login.kind };
+type LoginFacts = Pick<RitualEntry, "login" | "key" | "scope" | "limitUsd" | "loginOrder" | "loginFrom" | "passedOver">;
+
+/**
+ * The login a dry run shows: `login`, for a key run its `key` and `scope`, the spend `limitUsd`
+ * when there is one, and since 0.147.0 the order, where it came from and what it passed over.
+ */
+function loginFacts(decided: Extract<LoginDecision, { ok: true }>, maxUsd: number | undefined): LoginFacts {
+  const { login } = decided;
+  const facts: LoginFacts = {
+    login: login.kind,
+    loginOrder: decided.order === null ? null : [...decided.order],
+    loginFrom: decided.from,
+    passedOver: decided.passedOver.map((one) => (one.until === undefined ? { source: one.source, reason: one.reason } : { source: one.source, reason: one.reason, until: one.until })),
+  };
   if (login.kind === "key") {
     facts.key = login.record.fingerprint;
     facts.scope = login.record.scope;
@@ -1206,7 +1239,7 @@ async function runRitual(ctx: ProjectContext, target: Omit<RunTarget, "run">): P
       if (broken !== undefined) return { entry: skipped(slug, "gate-broken", broken), isDiscarded: true };
       const started =
         resume === undefined
-          ? startRun(ctx, { doc, run, policySha: prepared.policySha, skillHash: skillHash(target.cwd, doc.header.skill), answersRead: prepared.answersRead, isRitualOff: sandbox.isRitualOff })
+          ? startRun(ctx, { doc, run, policySha: prepared.policySha, skillHash: skillHash(target.cwd, doc.header.skill), answersRead: prepared.answersRead, isRitualOff: sandbox.isRitualOff, login: loginLineFields(target) })
           : resumeRun(ctx, { run, sessionId: prepared.sessionId, policySha: prepared.policySha, answersRead: prepared.answersRead, isRitualOff: sandbox.isRitualOff });
       if ("blockedBy" in started) return { entry: skipped(slug, resume === undefined ? "open-run" : "not-resumable", `run ${started.blockedBy}`), isDiscarded: true };
       if (ctx.options.followUp !== undefined) ackParent(ctx, ctx.options.followUp, started.run);
@@ -1365,7 +1398,7 @@ async function handleRitual(ctx: ProjectContext, slug: string): Promise<RitualEn
       return skipped(slug, "not-followable", `profile ${name} has permissions gated, and its allowlist would refuse the granted lines; name a profile with permissions = "skip" in [defaults] follow_up of .darius.toml`);
     }
     // 0.146.0: the login is decided before anything that can cost a model call, the gate check included.
-    const decided = await decideLogin({ login: resolution.profile.login, maxUsd: resolution.profile.maxUsd, project: ctx.project.name, now: ctx.now });
+    const decided = await decideLogin({ login: resolution.profile.login, maxUsd: resolution.profile.maxUsd, project: ctx.project.name, now: ctx.now, offered: resolution.harness.logins });
     // 0.146.2: the decision only reads. A dry run shows it and never settles it, so it writes no line.
     if (!ctx.options.isDryRun) settleLogin(decided, { now: ctx.now, who: ctx.options.who });
     queueAlerts(ctx, decided.alerts);
@@ -1383,7 +1416,7 @@ async function handleRitual(ctx: ProjectContext, slug: string): Promise<RitualEn
     if (ctx.options.isDryRun) {
       const pending = [boxed.pending, ready.pending].filter((note) => note !== undefined);
       const warnings = [...markerWarnings, ...pending];
-      const entry: RitualEntry = { ...launchFacts(resolution, surface, warnings), ...loginFacts(login, resolution.profile.maxUsd), slug, action: "would-start" };
+      const entry: RitualEntry = { ...launchFacts(resolution, surface, warnings), ...loginFacts(decided, resolution.profile.maxUsd), slug, action: "would-start" };
       if (followUp !== undefined) {
         entry.followUpOf = followUp.parent;
         entry.detail = followUpDetail(surface.surface, where.dir);
@@ -1400,7 +1433,7 @@ async function handleRitual(ctx: ProjectContext, slug: string): Promise<RitualEn
       const retry = `darius harness check ${resolution.harness.id}`;
       return skipped(slug, "subagents-unproven", `an act ritual with subagents needs the gate check of ${resolution.harness.id} ${ready.version} to prove them on this host; run ${retry}`);
     }
-    return await runRitual(ctx, { doc: proven.doc, cwd: where.dir, resolution, surface, warnings: [...markerWarnings, ...proven.warnings], timeoutMs, box: boxKeys(repoRitual), login });
+    return await runRitual(ctx, { doc: proven.doc, cwd: where.dir, resolution, surface, warnings: [...markerWarnings, ...proven.warnings], timeoutMs, box: boxKeys(repoRitual), login, loginFrom: decided.from, passedOver: decided.passedOver });
   } catch (cause) {
     return skipped(slug, "error", errorMessage(cause));
   }

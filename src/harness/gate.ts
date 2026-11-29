@@ -690,6 +690,27 @@ export function callsKey(command: string): boolean {
   return false;
 }
 
+/** The word `login` as a darius verb, not `login.ts` or `gh auth login` (that needs `darius` right before it). */
+const LOGIN_WORD = /\blogin(?=[ ;&|()`<>]|$)/gu;
+/** A read: `show` right after `login`, after only the global flags a read takes. */
+const LOGIN_READ_VERB = /^(?:--json |--project[= ]\S+ )*(?:show|--help|-h)(?: |$)/u;
+
+/**
+ * True when the line may change a login default (`darius login set|unset`, 0.147.0), under any
+ * prefix. Built as writesEmail: the word must come right after `darius` or the CLI entry, and
+ * `login show` passes. A run must not choose how runs log in. The CLI refuses inside a run as
+ * well (DARIUS_RUN).
+ */
+export function changesLogin(command: string): boolean {
+  const plain = plainShell(command);
+  for (const match of plain.matchAll(LOGIN_WORD)) {
+    const words = (plain.slice(match.index + "login".length).split(SHELL_BREAK)[0] ?? "").trim();
+    if (LOGIN_READ_VERB.test(words)) continue;
+    if (DARIUS_BEFORE.test(plain.slice(0, match.index))) return true;
+  }
+  return false;
+}
+
 /**
  * True when one command of the line forces a reconcile (`darius ritual
  * reconcile --force`, 0.129.0), under any prefix, as startsFollowUp reads a
@@ -962,6 +983,8 @@ const WEB_WRITE_PATHS: readonly string[] = [
   "/api/key/remove",
   "/api/key/budget",
   "/api/key/unblock",
+  "/api/login/set",
+  "/api/login/unset",
 ];
 
 /** A write path, and not a longer one: `/api/run/follow-up/ready`, `/api/candles` and `/api/candle?key=` read. */
@@ -987,9 +1010,13 @@ export function callsWebWrite(command: string): boolean {
  */
 const KEYS_READ = /\/api\/keys\.json(?![\w/-])/u;
 
-/** True when the line names `/api/keys.json`, with quotes and backslashes dropped. Same heuristic as callsWebWrite. */
+/** The read address of the login state (0.147.0, src/web/login.ts, `GET /api/login.json`): denied as `/api/keys.json` is. */
+const LOGIN_READ = /\/api\/login\.json(?![\w/-])/u;
+
+/** True when the line names `/api/keys.json` or `/api/login.json`, with quotes and backslashes dropped. Same heuristic as callsWebWrite. */
 export function readsKeyState(command: string): boolean {
-  return KEYS_READ.test(command.replaceAll(/["'\\]/gu, ""));
+  const plain = command.replaceAll(/["'\\]/gu, "");
+  return KEYS_READ.test(plain) || LOGIN_READ.test(plain);
 }
 
 // --- decision ------------------------------------------------------------------------
@@ -1222,7 +1249,7 @@ function hold(reason: string): GateDecision {
  * (isGranted) passes the hold list, `may` and the report-mode verbs; a run
  * that is held stays held (decide checks that first). A line that starts a
  * follow-up, writes a candle (0.107.0), writes or tests the email channel
- * (0.109.0), calls `darius key`, names a secret path or a web write path (0.114.0, both only
+ * (0.109.0), calls `darius key` or `darius login set|unset` (0.147.0), names a secret path or a web write path (0.114.0, both only
  * heuristics for a confused run) or clears the run's markers is denied in
  * every run, whatever `may` says (0.47.1).
  */
@@ -1240,6 +1267,7 @@ function decideShell(command: string, policy: RunPolicy, scope: GateScope, call:
   if (writesCandle(command)) return deny(`a run never lights or settles a candle by command; report it in the result block with "candle": true: ${clip(command)}`);
   if (writesEmail(command)) return deny(`a run never sends mail or changes the email channel: ${clip(command)}`);
   if (callsKey(command)) return deny(`a run never uses darius key; API keys are for a person, outside the run: ${clip(command)}`);
+  if (changesLogin(command)) return deny(`a run never changes the login default; a person does, outside the run: ${clip(command)}`);
   if (readsKeyVariable(command)) return deny(`a run does not read its API key from the environment; the harness uses it, and the run needs nothing more: ${clip(command)}`);
   if (namesSecretPath(command, secrets)) return deny(`a run does not read secret paths; use a darius verb, or report what is missing in the result block: ${clip(command)}`);
   if (callsWebWrite(command)) return deny(`a run never writes through the web API; report it in the result block: ${clip(command)}`);

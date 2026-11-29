@@ -8174,6 +8174,38 @@
     color: var(--color-parchment);
   }
 
+  /* The Login section (0.147.0): a select and a Save button on one line, the answer under them. */
+
+  .kt-login-ctl {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    max-width: 32rem;
+  }
+
+  @media (min-width: 640px) {
+    .kt-login-ctl {
+      width: 30rem;
+    }
+  }
+
+  .kt-login-ctl > .st-select {
+    flex: 1 1 18rem;
+    width: auto;
+    min-width: 0;
+  }
+
+  .kt-login-ctl > .bk-note {
+    flex-basis: 100%;
+    margin-top: 0;
+  }
+
+  .kt-login-blocks {
+    margin-top: 8px;
+  }
+
   @media (max-width: 720px) {
     .kt .lt-state {
       max-width: none;

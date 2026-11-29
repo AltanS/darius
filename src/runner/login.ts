@@ -13,9 +13,19 @@
  *                   environment only, and loses CLAUDE_CODE_OAUTH_TOKEN and
  *                   ANTHROPIC_AUTH_TOKEN. No key: the ritual skips; it never
  *                   falls back to the plan.
- *   not set         the key when one resolves. With no key at all the run uses
- *                   the plan, with one warning. A blocked or unreadable key
- *                   skips: no fallback.
+ *   ["plan", "key"] an order (0.147.0): the first source that can start now. A
+ *                   source that cannot (plan-limit; no-key, key-blocked,
+ *                   key-unreadable, budget-used-up) is passed over. When none
+ *                   can, the run skips with the reason of the first source.
+ *                   There is no change of login inside a running run.
+ *   not set         the operator's default for the workspace, else the global
+ *                   one (`login.default`, src/core/login-default.ts), else the
+ *                   built-in path: the key when one resolves. With no key at all
+ *                   the run uses the plan, with one warning. A blocked or
+ *                   unreadable key skips: no fallback.
+ *
+ * A source the harness does not offer (`HarnessAdapter.logins`) is passed over as
+ * `not-offered`; with no source offered the run skips as `no-login`.
  *
  * Before a key run starts, the key's budget is checked: at 100 percent the run
  * skips as `budget-used-up` and the key gets one `key.blocked` (reason budget,
@@ -71,7 +81,8 @@ import {
 } from "../core/keys.ts";
 import { errorMessage } from "../runtime.ts";
 import { hostId } from "../core/ledger.ts";
-import type { RunLoginKind } from "../core/model.ts";
+import { loginDefaultView, operatorOrder, type LoginDefaultView } from "../core/login-default.ts";
+import { loginOrderOf, type LedgerLine, type LoginOrder, type LoginSetting, type RunLoginKind } from "../core/model.ts";
 import type { ChildEnv } from "../surface/headless.ts";
 import type { BoxLogin } from "./box-launch.ts";
 import { localWhen, type FailureClass } from "./failure.ts";
@@ -92,8 +103,27 @@ export type RunLogin =
   | { kind: "key"; provider: ProviderId; secret: Secret; record: KeyRecord; limitUsd: number }
   | { kind: "plan"; warning?: string };
 
-/** The skip reasons this decision gives. */
-export type LoginSkip = "no-key" | "key-blocked" | "key-unreadable" | "budget-used-up" | "plan-limit";
+/** The skip reasons this decision gives. `no-login` (0.147.0): no source of the order is offered by the harness. */
+export type LoginSkip = "no-key" | "key-blocked" | "key-unreadable" | "budget-used-up" | "plan-limit" | "no-login";
+
+/** Where the login order of a run comes from (0.147.0): the profile, the operator's default for the workspace or for all, or nothing set. */
+export type LoginFrom = "profile" | "workspace" | "global" | "built-in";
+
+/** Why a source of the order was passed over: it cannot start now, or the harness does not offer it. */
+export type PassReason = Exclude<LoginSkip, "no-login"> | "not-offered";
+
+/** One source of the order that the run passed over, and why. `until` is the local reset time of a plan login at its limit. */
+export interface PassedOver {
+  source: RunLoginKind;
+  reason: PassReason;
+  until?: string;
+}
+
+/** The order a run takes and where it comes from. `order` is null for the built-in path (nothing set anywhere). */
+export interface LoginChoice {
+  order: LoginOrder | null;
+  from: LoginFrom;
+}
 
 /** The one ledger line a skip asks for: a `key.blocked` with reason budget, until the reset. */
 export interface BudgetBlock {
@@ -103,19 +133,35 @@ export interface BudgetBlock {
   monthlyUsd: number;
 }
 
+/** What every decision says about the order: where it came from, the order, and what it passed over. */
+interface OrderFacts {
+  from: LoginFrom;
+  order: LoginOrder | null;
+  passedOver: PassedOver[];
+  /** The budget block of a key at 100 percent, passed over or the reason of the skip: `settleLogin` writes it on a real run. */
+  block?: BudgetBlock;
+}
+
 export type LoginDecision =
+  | ({ ok: true; login: RunLogin; alerts: Alert[] } & OrderFacts)
+  | ({ ok: false; reason: LoginSkip; detail: string; alerts: Alert[] } & OrderFacts);
+
+/** The decision for one source, before the order facts are added. */
+type SourceDecision =
   | { ok: true; login: RunLogin; alerts: Alert[] }
-  | { ok: false; reason: LoginSkip; detail: string; alerts: Alert[]; block?: BudgetBlock };
+  | { ok: false; reason: LoginSkip; detail: string; alerts: Alert[]; block?: BudgetBlock; until?: string };
 
 export interface LoginInput {
-  /** The profile's `login`; undefined when it names none. */
-  login?: RunLoginKind | undefined;
+  /** The profile's `login` (a source or an order); undefined when it names none. */
+  login?: LoginSetting | undefined;
   project: string;
   now: Date;
   /** The profile's `max_usd`: the spend limit of one run, in USD. */
   maxUsd?: number | undefined;
   /** The month's spend of a key; tests inject it. */
   spend?: (print: string, now: Date, resetDay: number) => number;
+  /** The login sources the run's harness offers (`HarnessAdapter.logins`); absent: both. */
+  offered?: readonly RunLoginKind[] | undefined;
 }
 
 /** Variables a plan run never sees. */
@@ -137,17 +183,17 @@ function budgetLeft(monthlyUsd: number, spent: number): number {
 }
 
 /** The plan login: skipped while this host's plan login is blocked. */
-function planDecision(input: LoginInput, warning: string | undefined): LoginDecision {
+function planDecision(input: LoginInput, warning: string | undefined): SourceDecision {
   const block = loginBlockOf(globalLines(), hostId(), input.now);
   if (block !== undefined) {
     const until = localWhen(new Date(block.until));
-    return { ok: false, reason: "plan-limit", detail: `the Claude plan login on ${hostId()} hit its usage limit and resets at ${until}; plan runs wait until then, or run darius key unblock plan`, alerts: [] };
+    return { ok: false, reason: "plan-limit", detail: `the Claude plan login on ${hostId()} hit its usage limit and resets at ${until}; plan runs wait until then, or run darius key unblock plan`, alerts: [], until };
   }
   return { ok: true, login: warning === undefined ? { kind: "plan" } : { kind: "plan", warning }, alerts: [] };
 }
 
 /** The words of a refused key, by the reason resolveKey gave. */
-function refusedKey(input: LoginInput, refused: { reason: "blocked" | "unreadable"; detail: string }, record: KeyRecord | undefined): LoginDecision {
+function refusedKey(input: LoginInput, refused: { reason: "blocked" | "unreadable"; detail: string }, record: KeyRecord | undefined): SourceDecision {
   if (refused.reason === "unreadable") return { ok: false, reason: "key-unreadable", detail: refused.detail, alerts: [] };
   const block = record === undefined ? undefined : activeBlock(keyView(globalLines(), input.now), record.fingerprint);
   if (block?.reason === "budget") return { ok: false, reason: "budget-used-up", detail: refused.detail, alerts: [] };
@@ -155,7 +201,7 @@ function refusedKey(input: LoginInput, refused: { reason: "blocked" | "unreadabl
 }
 
 /** A key run, after the budget gate: skipped at 100 percent, one alert from 80 percent, and its spend limit set. */
-function budgetDecision(input: LoginInput, base: Omit<Extract<RunLogin, { kind: "key" }>, "limitUsd">): LoginDecision {
+function budgetDecision(input: LoginInput, base: Omit<Extract<RunLogin, { kind: "key" }>, "limitUsd">): SourceDecision {
   const { record } = base;
   const runLimit = input.maxUsd ?? DEFAULT_KEY_LIMIT_USD;
   const lines = globalLines();
@@ -188,25 +234,117 @@ function budgetDecision(input: LoginInput, base: Omit<Extract<RunLogin, { kind: 
   return { ok: true, login, alerts: [alert] };
 }
 
-/**
- * The login of one run, or why it must not start. Reads the key store and the `_global`
- * ledger and writes nothing: a budget skip carries its `block`, the caller settles it.
- */
-export async function decideLogin(input: LoginInput): Promise<LoginDecision> {
-  if (input.login === "plan") return planDecision(input, undefined);
+/** The key login for a run of the project: the key that resolves, after the budget gate, or why there is none. */
+async function keyDecision(input: LoginInput): Promise<SourceDecision | { ok: false; reason: "no-key"; detail: string; alerts: Alert[]; isNoKey: true }> {
   const resolved = await resolveKey(HARNESS_PROVIDER, input.project, { now: input.now });
   if (resolved.ok) return budgetDecision(input, { kind: "key", provider: HARNESS_PROVIDER, secret: resolved.secret, record: resolved.record });
   if (resolved.reason !== "no-key") return refusedKey(input, { reason: resolved.reason, detail: resolved.detail }, resolved.record);
-  if (input.login === "key") return { ok: false, reason: "no-key", detail: resolved.detail, alerts: [] };
+  return { ok: false, reason: "no-key", detail: resolved.detail, alerts: [], isNoKey: true };
+}
+
+/** One source as if it were the whole order: `plan` never a key, `key` never the plan. */
+async function sourceDecision(input: LoginInput, source: RunLoginKind): Promise<SourceDecision> {
+  if (source === "plan") return planDecision(input, undefined);
+  const decided = await keyDecision(input);
+  if ("isNoKey" in decided) return { ok: false, reason: "no-key", detail: decided.detail, alerts: [] };
+  return decided;
+}
+
+/**
+ * The order of a run and where it comes from, most specific first: the profile's `login`, the
+ * operator's default for the workspace, the global default, else the built-in path (order null).
+ */
+export function chooseLogin(input: { login?: LoginSetting | undefined; project: string; defaults: LoginDefaultView }): LoginChoice {
+  if (input.login !== undefined) return { order: loginOrderOf(input.login), from: "profile" };
+  const operator = operatorOrder(input.defaults, input.project);
+  if (operator !== undefined) return { order: operator.order, from: operator.origin };
+  return { order: null, from: "built-in" };
+}
+
+/** The words of a source in a sentence. */
+function sourceName(source: RunLoginKind): string {
+  return source === "plan" ? "the plan login" : "the key";
+}
+
+/** A skip of the whole order: its reason and its words. */
+interface OrderSkip {
+  reason: LoginSkip;
+  detail: string;
+}
+
+/** One source the order tried, and why it cannot start. */
+interface TriedSource {
+  source: RunLoginKind;
+  decided: Extract<SourceDecision, { ok: false }>;
+}
+
+/** The skip when no source of the order can start: the reason of the first source, and one sentence per source. */
+function noSourceCanStart(order: LoginOrder, tried: readonly TriedSource[]): OrderSkip {
+  const [first] = tried;
+  if (first === undefined) return { reason: "no-login", detail: "no login can start" };
+  if (tried.length === 1) return { reason: first.decided.reason, detail: first.decided.detail };
+  const sentences = tried.map(({ source, decided }) => `${sourceName(source)} cannot start (${decided.reason}): ${decided.detail.replace(/\.?$/u, ".")}`);
+  return { reason: first.decided.reason, detail: `no login of the order ${order.join(", ")} can start. ${sentences.join(" ")}` };
+}
+
+/** The decision for an explicit order: the first source that can start now; each one before it is passed over. */
+async function orderDecision(input: LoginInput, choice: { order: LoginOrder; from: LoginFrom }): Promise<LoginDecision> {
+  const { order, from } = choice;
+  const offered = input.offered ?? ["plan", "key"];
+  const passedOver: PassedOver[] = order.filter((source) => !offered.includes(source)).map((source) => ({ source, reason: "not-offered" }));
+  const sources = order.filter((source) => offered.includes(source));
+  const facts = { from, order, passedOver };
+  if (sources.length === 0) {
+    const detail = `the harness offers the logins ${offered.join(", ")}, and the login order ${order.join(", ")} (${from}) names none of them. Set another: darius login set ${offered.join(",")}`;
+    return { ok: false, reason: "no-login", detail, alerts: [], ...facts };
+  }
+  const tried: TriedSource[] = [];
+  let block: BudgetBlock | undefined;
+  for (const source of sources) {
+    const decided = await sourceDecision(input, source);
+    if (decided.ok) return block === undefined ? { ...decided, ...facts } : { ...decided, ...facts, block };
+    block ??= decided.block;
+    tried.push({ source, decided });
+    passedOver.push(decided.until === undefined ? { source, reason: passReason(decided.reason) } : { source, reason: passReason(decided.reason), until: decided.until });
+  }
+  const skip = noSourceCanStart(order, tried);
+  // Nothing was passed over for another source: the detail names each source, and only an unoffered one stays in the list.
+  const skipped: LoginDecision = { ok: false, reason: skip.reason, detail: skip.detail, alerts: [], from, order, passedOver: passedOver.filter((entry) => entry.reason === "not-offered") };
+  return block === undefined ? skipped : { ...skipped, block };
+}
+
+/** A skip reason of one source as the reason it was passed over. `no-login` never comes from one source. */
+function passReason(reason: LoginSkip): PassReason {
+  return reason === "no-login" ? "not-offered" : reason;
+}
+
+/** The built-in path (nothing set anywhere), unchanged since 0.146.0: the key when one resolves, else the plan with a warning. */
+async function builtInDecision(input: LoginInput): Promise<SourceDecision> {
+  const decided = await keyDecision(input);
+  if (!("isNoKey" in decided)) return decided;
   return planDecision(input, NO_KEY_WARNING);
 }
 
 /**
- * Writes what a decision asked for: the budget block of a skip (`recordKeyBlock` writes none
- * while a budget block is active). A run that starts and a dry run never call this.
+ * The login of one run, or why it must not start. Reads the key store and the `_global`
+ * ledger and writes nothing: a budget skip, or a key passed over at 100 percent of its
+ * budget, carries its `block`, and the caller settles it. `lines` are the `_global` lines
+ * when the caller read them already.
+ */
+export async function decideLogin(input: LoginInput, lines: readonly LedgerLine[] = globalLines()): Promise<LoginDecision> {
+  const choice = chooseLogin({ login: input.login, project: input.project, defaults: loginDefaultView(lines) });
+  if (choice.order !== null) return orderDecision(input, { order: choice.order, from: choice.from });
+  const decided = await builtInDecision(input);
+  return { ...decided, from: "built-in", order: null, passedOver: [] };
+}
+
+/**
+ * Writes what a decision asked for: the budget block of a key at 100 percent, whether the run
+ * skips on it or passed it over (`recordKeyBlock` writes none while a budget block is active).
+ * A dry run never calls this.
  */
 export function settleLogin(decision: LoginDecision, at: { now: Date; who: string }): void {
-  if (decision.ok || decision.block === undefined) return;
+  if (decision.block === undefined) return;
   const { block } = decision;
   recordKeyBlock({ print: block.print, reason: "budget", detail: block.detail, now: at.now, who: at.who, until: block.until, monthlyUsd: block.monthlyUsd });
 }

@@ -45,6 +45,7 @@ const context: WebContext = {
   peers: () => Promise.resolve([]),
   fleet: () => ({ self: "testhost", generatedAt: "2026-09-28T09:00:00.000Z", hosts: [], lastRuns: [], lastSweeps: [], openRuns: [], recentRuns: [] }),
   keys: () => ({ host: "testhost", providers: [], workspaces: [], keys: [], unreadable: null, budgetWarn: 0.8 }),
+  login: () => ({ host: "testhost", defaults: { global: null, workspaces: [] }, planLogin: { present: null, plan: null, method: null }, planBlock: null, otherBlocks: [], workspaces: [], sources: ["plan", "key"] }),
   workspaces: () => ({ self: "testhost", generatedAt: "2026-09-28T09:00:00.000Z", hosts: ["testhost"], workspaces: [], mirrorFailures: [] }),
 };
 

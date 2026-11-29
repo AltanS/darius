@@ -2,11 +2,34 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.147.0] - 2026-11-29
+
+### Added
+
+- **A login order in the marker.** A profile's `login` takes a list as well as one source: `login = ["plan", "key"]`. A run takes the first source that can start now and passes over the others. When none can start, it skips with the reason of the first source, and the detail names each source.
+- **Operator login defaults.** `darius login set plan|key|plan,key|key,plan [--workspace <project>]` and `darius login unset` set the order that runs take when their profile sets no `login`, for one workspace or for all. Each change is one `login.default` line in `_global`, so it syncs to every machine. A run cannot change it: the CLI refuses inside a run, and the gate denies the line. Update every host to 0.147.0 before you set a default: an older host ignores it and takes the key when one resolves.
+- **`darius login show [--json]`.** It prints the defaults, the plan login of this machine (present or not, and the plan type, from `claude auth status`), the plan blocks of every machine, and for the project here or `--project` each ritual with its order and where it comes from, read with the marker of the project's checkout on this host as a run reads it (with no checkout here it says so and shows no order). It never prints the account email or the organization.
+- **`GET /api/login.json`, `POST /api/login/set` and `POST /api/login/unset`.** The same access and guards as the key paths. The Keys page loader has the login state as `login`.
+- **A new skip reason, `no-login`.** The order names no source that the harness offers. Each harness adapter now lists its login sources (`logins`); Claude Code offers `plan` and `key`.
+- **`darius doctor` warns when a default or a profile names the plan login and this machine has none.**
+- **`darius setup` names the login default before the key prompt**, with the command that changes it.
+
+### Changed
+
+- **The dry run names where the login comes from and what it passed over**, for example `plan login (workspace default)` or `key 0123456789ab (global, global default), limit 5 USD (plan login passed over: plan-limit until 2026-12-02 02:00)`. `--json` adds `loginOrder`, `loginFrom` and `passedOver`.
+- **`run.started` and `run.cost` lines carry `login_from`, and `login_passed` when a source was passed over.** `run.started` also gets `login`. `darius run show` names a passed-over source in one sentence.
+- **`darius marker check` refuses a profile whose `login` names a source its harness does not offer**, and `--resolved` prints a list as `login: plan, key`. Its "not set" words now name the operator's default.
+
+### Fixed
+
+- **`darius vigil list` crashed in a folder with a marker and no tracker.** The hint that looks for projects in the folders below threw on an entry it could not read: a plain file such as `CLAUDE.md` (ENOTDIR under Bun), a folder this user cannot read (EACCES) or a link loop (ELOOP). It now skips such an entry; a link to a folder still counts.
+- **`darius key set|remove|budget|unblock --project <name>` changed the global key.** The verbs ignored `--project` and fell back to the global scope. They now refuse it with exit 2 and name `--workspace <project>` or `--global`. `darius login set|unset` refuse it the same way.
+
 ## [0.146.2] - 2026-11-29
 
 ### Added
 
-- **`darius run now <slug> --dry-run` names the login and the spend limit.** The line ends with `headless, key 57d78e969fea (global), limit 5 USD`, `headless, plan login` or `headless, plan login, limit 2 USD`. A run that would skip for a key reason (`no-key`, `key-blocked`, `key-unreadable`, `budget-used-up`, `plan-limit`) still names the skip. `--json` adds `login`, `key`, `scope` and `limitUsd` to the entry of a run that would start.
+- **`darius run now <slug> --dry-run` names the login and the spend limit.** The line ends with `headless, key 0123456789ab (global), limit 5 USD`, `headless, plan login` or `headless, plan login, limit 2 USD`. A run that would skip for a key reason (`no-key`, `key-blocked`, `key-unreadable`, `budget-used-up`, `plan-limit`) still names the skip. `--json` adds `login`, `key`, `scope` and `limitUsd` to the entry of a run that would start.
 - **`darius marker check --resolved <slug>` prints `login:` and `max_usd:`.** They are the `login` and `max_usd` of the ritual's profile, or `not set (...)` with what a run does then. `--json` adds `login`, `max_usd` (null when not set) and `profile`. The verb reads the marker only, never the key store.
 
 ### Changed

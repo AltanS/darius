@@ -104,7 +104,7 @@ test("the verb table lists the session verbs only, in registry order", () => {
   const text = darius(env, ["skill"]).stdout;
   const listed = [...text.matchAll(/^\| `darius (\S+)/gmu)].map((match) => match[1]);
   assert.deepEqual(listed, SESSION_VERBS);
-  for (const hidden of ["setup", "update", "serve", "tui", "selftest", "harness", "push", "link", "profile", "policy-check", "import", "sync", "vigil", "skill", "key", "unlink"]) {
+  for (const hidden of ["setup", "update", "serve", "tui", "selftest", "harness", "push", "link", "profile", "policy-check", "import", "sync", "vigil", "skill", "key", "unlink", "login"]) {
     assert.doesNotMatch(text, new RegExp(`\\| \`darius ${hidden}\\b`, "u"), hidden);
   }
   assert.match(text, /\| `darius spec check <spec> \[--json\]` \|/u);

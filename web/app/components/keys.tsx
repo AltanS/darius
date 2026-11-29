@@ -16,12 +16,10 @@
  */
 
 import { useId, useRef, useState } from "react";
-import { useRevalidator } from "react-router";
 
-import type { KeyRow, KeysStatus } from "../../../src/web/api.ts";
+import type { KeyRow, KeysStatus, LoginStatus } from "../../../src/web/api.ts";
 import { budgetShare, budgetWords, keyAttention, keyMark, keysSentence, keyWords, otherKeys, ownKeys, usedFor, type KeyAttentionItem } from "../lib/keys.ts";
 import { href } from "../lib/paths.ts";
-import { postJson, type PostBody } from "../lib/post.ts";
 import { STATE_MARKS } from "../lib/state-marks.ts";
 import { Attention, type AttentionRow } from "./atoms/attention.tsx";
 import { BlockHead } from "./atoms/block-head.tsx";
@@ -30,7 +28,9 @@ import { EntityLink } from "./atoms/entity-link.tsx";
 import { PageHead } from "./atoms/page-head.tsx";
 import { StateMark } from "./atoms/state-mark.tsx";
 import { BusyButton } from "./busy-button.tsx";
+import { useCall, Notice, type Call } from "./call.tsx";
 import { Cell, Dash, ListRow, ListTable, NameCell, StateCell, When, type Column } from "./list-table.tsx";
+import { LoginSection } from "./login-order.tsx";
 import { SettingRow, SettingsCard } from "./settings-ui.tsx";
 
 /** What the loopback viewer reads where the forms would be: the server refuses its writes (src/web/key-api.ts). */
@@ -41,56 +41,9 @@ const FINGERPRINT_HELP = "A fingerprint is a short hash that identifies a key wi
 /** The explanation under the sentence. Three short sentences. */
 const EXPLAIN = "A key lets darius start runs with a provider account instead of the Claude plan login. A run takes the key of its workspace first, then the key for all workspaces. darius stores the key encrypted on this machine and never syncs it.";
 
-interface Note {
-  tone: "ok" | "bad";
-  text: string;
-}
-
-function Notice({ note }: { note: Note | null }): React.ReactNode {
-  if (note === null) return null;
-  return (
-    <p className={`bk-note tone-${note.tone}`} role={note.tone === "bad" ? "alert" : "status"}>
-      {note.text}
-    </p>
-  );
-}
-
-/** The words a check that found a bad key says in red: the key is stored, and the provider does not take it. */
-function isBadState(state: string | null): boolean {
-  return state === "rejected" || state === "no-credit";
-}
-
 /** The body fields that name a key: its provider and, for a workspace key, the workspace. */
 function keyBody(row: Pick<KeyRow, "provider" | "workspace">) {
   return { provider: row.provider, workspace: row.workspace };
-}
-
-interface Call {
-  busy: boolean;
-  note: Note | null;
-  send: (path: string, body: PostBody, after?: () => void) => Promise<void>;
-  clear: () => void;
-}
-
-/** One write to the key endpoints: busy while it waits, the answer's sentence as the note, and a reload of the page data after it. */
-function useCall(): Call {
-  const { revalidate } = useRevalidator();
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<Note | null>(null);
-  const send = async (path: string, body: PostBody, after?: () => void): Promise<void> => {
-    setBusy(true);
-    setNote(null);
-    const result = await postJson(path, body);
-    setBusy(false);
-    if (!result.ok) {
-      setNote({ tone: "bad", text: result.error });
-      return;
-    }
-    setNote({ tone: isBadState(result.state) ? "bad" : "ok", text: result.message ?? "Done." });
-    after?.();
-    void revalidate();
-  };
-  return { busy, note, send, clear: () => setNote(null) };
 }
 
 // --- the actions of one key ------------------------------------------------------------------
@@ -522,11 +475,13 @@ function OtherMachines({ rows }: { rows: readonly KeyRow[] }): React.ReactNode {
 
 interface KeysProps {
   status: KeysStatus;
+  /** The login defaults and the plan login (0.147.0); the Login section reads them. */
+  login: LoginStatus;
   /** False for the loopback viewer: the server refuses its writes, so the page draws no form and no button. */
   canWrite: boolean;
 }
 
-export function Keys({ status, canWrite }: KeysProps): React.ReactNode {
+export function Keys({ status, login, canWrite }: KeysProps): React.ReactNode {
   const own = ownKeys(status);
   const [prefill, setPrefill] = useState<Prefill | null>(null);
   const keyInput = useRef<HTMLInputElement | null>(null);
@@ -543,6 +498,7 @@ export function Keys({ status, canWrite }: KeysProps): React.ReactNode {
       <p className="kt-explain">{EXPLAIN}</p>
       {canWrite ? null : <p className="page-warn tone-late" role="status">{NO_WRITE}</p>}
       <NeedsAttention items={keyAttention(status)} canWrite={canWrite} onReplace={replace} />
+      <LoginSection login={login} keysWorkspaces={status.workspaces} canWrite={canWrite} />
       {own.length === 0 ? <EmptyState noun="key" text="No key is stored on this machine yet. Add one below to start runs with a provider account." /> : <KeysTable rows={own} canWrite={canWrite} warnAt={status.budgetWarn} />}
       {canWrite ? <AddForm status={status} prefill={prefill} keyInput={keyInput} /> : null}
       <OtherMachines rows={otherKeys(status)} />

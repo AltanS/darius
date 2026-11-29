@@ -11,7 +11,7 @@
  *
  *   [profiles.opus-skip]               harness, model, effort, permissions,
  *   model = "opus"                     surface, max_turns, args, env_pass,
- *                                      login ("key" or "plan"), max_usd
+ *                                      login ("key", "plan" or ["plan", "key"]), max_usd
  *   [defaults]
  *   ritual = "opus-skip"               the profile a ritual uses when it names none
  *   follow_up = "opus-skip"            the profile of `darius run follow-up` (0.47.0)
@@ -150,7 +150,7 @@ import { dirname, join, resolve } from "node:path";
 import { isEmailAddress } from "./email-address.ts";
 import { BOX_NETS, BOX_TOOLS, envPassProblem, hostPortText, parseHostPort, writableProblem, type BoxNet, type BoxTool, type ProtectedDirs } from "./box.ts";
 import type { OwnedKind } from "./kinds.ts";
-import { isRunLoginKind, isSurfaceId, type Policy, type ProfileFields } from "./model.ts";
+import { isRunLoginKind, isSurfaceId, loginOrderProblem, toLoginOrder, type LoginSetting, type Policy, type ProfileFields } from "./model.ts";
 import { parseToml, type TomlDocument, type TomlValue } from "./toml.ts";
 import { isZone } from "./zone.ts";
 
@@ -380,6 +380,18 @@ function checkKeys(table: Readonly<Record<string, TomlValue>>, known: ReadonlySe
   }
 }
 
+/** A profile's `login`: one source as text, or a list of distinct sources (0.147.0). `fail` gets the reason after a colon, or nothing. */
+function decodeLogin(value: TomlValue, fail: (why: string) => Error): LoginSetting {
+  if (isText(value)) {
+    if (!isRunLoginKind(value)) throw fail("");
+    return value;
+  }
+  if (!Array.isArray(value)) throw fail("");
+  const problem = loginOrderProblem(value);
+  if (problem !== undefined) throw fail(`: ${problem}`);
+  return toLoginOrder(value);
+}
+
 /** One `[profiles.<name>]` table as ProfileFields. Shapes only; the harness checks come at resolution. */
 function decodeProfile(table: Readonly<Record<string, TomlValue>>, at: { file: string; lines: Lines; prefix: string }): ProfileFields {
   checkKeys(table, PROFILE_KEYS, at);
@@ -392,10 +404,7 @@ function decodeProfile(table: Readonly<Record<string, TomlValue>>, at: { file: s
     fields[key] = value;
   }
   const { permissions, surface, max_turns: maxTurns, args, login, max_usd: maxUsd } = table;
-  if (login !== undefined) {
-    if (!isText(login) || !isRunLoginKind(login)) throw fail("login", '"key" or "plan"');
-    fields.login = login;
-  }
+  if (login !== undefined) fields.login = decodeLogin(login, (why) => fail("login", `"key" or "plan", or a list such as ["plan", "key"]${why}`));
   if (maxUsd !== undefined) {
     const amount = usdAmount(maxUsd);
     if (amount === undefined) throw fail("max_usd", 'US dollars above 0: a whole number such as 2, or a quoted decimal such as "0.50"');

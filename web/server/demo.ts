@@ -11,7 +11,7 @@
  */
 
 import type { JsonValue } from "../../src/core/model.ts";
-import type { BackupRow, BackupsStatus, KeyNeed, KeyRow, KeysStatus, FindingCounts, FindingRow, CandleCounts, CandleDelivery, CandleDetail, CandleRow, CandleStep, FleetHost, FleetLast, FleetView, FleetWorkspaces, HostBackup, HostLive, HostStatus, PeerHost, MilestoneDetail, MilestoneFile, MilestoneRow, PendingKind, PendingPollEntry, PendingStart, ProjectStatus, RitualDetail, RitualRow, RunDetail, RunRow, SpecRow, SystemStatus, VigilRow, WebContext } from "../../src/web/api.ts";
+import type { BackupRow, BackupsStatus, KeyNeed, KeyRow, KeysStatus, LoginStatus, FindingCounts, FindingRow, CandleCounts, CandleDelivery, CandleDetail, CandleRow, CandleStep, FleetHost, FleetLast, FleetView, FleetWorkspaces, HostBackup, HostLive, HostStatus, PeerHost, MilestoneDetail, MilestoneFile, MilestoneRow, PendingKind, PendingPollEntry, PendingStart, ProjectStatus, RitualDetail, RitualRow, RunDetail, RunRow, SpecRow, SystemStatus, VigilRow, WebContext } from "../../src/web/api.ts";
 import { BUDGET_WARN_SHARE } from "../../src/core/keys.ts";
 import { pendingMessage } from "../../src/web/action-api.ts";
 import { parseMarkdown } from "../../src/web/markdown.ts";
@@ -508,6 +508,20 @@ function demoKeys(now: number): KeysStatus {
   };
 }
 
+/** The demo's login state (0.147.0): a global default of plan then key, one workspace on the key, a plan login of type max, and no block. */
+function demoLogin(now: number): LoginStatus {
+  const at = new Date(now - 3 * 86_400_000).toISOString();
+  return {
+    host: "demo",
+    defaults: { global: { workspace: null, order: ["plan", "key"], at, host: "demo" }, workspaces: [{ workspace: "mail-relay", order: ["key"], at, host: "demo" }] },
+    planLogin: { present: true, plan: "max", method: "claude.ai" },
+    planBlock: null,
+    otherBlocks: [],
+    workspaces: ["atlas-docs", "demo-shop", "field-notes", "infra-notes", "ledger-tools", "mail-relay"],
+    sources: ["plan", "key"],
+  };
+}
+
 function demoFile(now: number, path: string, text: string, changedAgo: number): MilestoneFile {
   const markdown = path.endsWith(".md");
   return {
@@ -953,7 +967,7 @@ function isText(value: JsonValue | undefined): value is string {
 }
 
 /** The paths the demo answers instead of the real writers. */
-export const DEMO_WRITE_PATHS: ReadonlySet<string> = new Set(["/api/vigil/check", "/api/run/ack", "/api/run/ack-earlier", "/api/run/answer", "/api/run/follow-up", "/api/finding/close", "/api/finding/reopen", "/api/candle/answer", "/api/candle/accept", "/api/key/set", "/api/key/check", "/api/key/remove", "/api/key/budget", "/api/key/unblock"]);
+export const DEMO_WRITE_PATHS: ReadonlySet<string> = new Set(["/api/vigil/check", "/api/run/ack", "/api/run/ack-earlier", "/api/run/answer", "/api/run/follow-up", "/api/finding/close", "/api/finding/reopen", "/api/candle/answer", "/api/candle/accept", "/api/key/set", "/api/key/check", "/api/key/remove", "/api/key/budget", "/api/key/unblock", "/api/login/set", "/api/login/unset"]);
 
 /** One demo answer: the HTTP status and the JSON body. */
 export interface DemoReply {
@@ -986,6 +1000,14 @@ function demoKeyReply(path: string, body: { readonly [key: string]: JsonValue })
   return { status: 200, body: { ok: true, message: `The ${provider} key is unblocked.`, notes: [] } };
 }
 
+/** The demo answers a login default write with the sentence the real one gives, without writing a line. */
+function demoLoginReply(path: string, body: { readonly [key: string]: JsonValue }): DemoReply {
+  const where = isText(body.workspace) ? `the workspace ${body.workspace}` : "all workspaces";
+  if (path === "/api/login/unset") return { status: 200, body: { ok: true, message: `The login default for ${where} is unset.` } };
+  const order = Array.isArray(body.order) ? body.order.filter((entry) => isText(entry)).join(", ") : "";
+  return { status: 200, body: { ok: true, message: `Runs in ${where} now take the login order ${order === "" ? "plan" : order}.` } };
+}
+
 /**
  * The reply the demo gives to one write POST (the caller waits DEMO_REPLY_MS first). A vigil check, a follow-up,
  * "Send and run now" and "Answer and resume" answer `pending` and record a `starting` entry; the rest answer ok.
@@ -1006,6 +1028,7 @@ export function demoWrite(path: string, bodyText: string, starts: DemoStarts): D
   if (path === "/api/run/answer") return pendingReply(200, starts.ask("resume", projectName, ritualOfRun(projectName, runId), runId));
   if (path === "/api/run/ack" && body.runNow === true) return pendingReply(200, starts.ask("run-now", projectName, ritualOfRun(projectName, runId), runId));
   if (path.startsWith("/api/key/")) return demoKeyReply(path, body);
+  if (path.startsWith("/api/login/")) return demoLoginReply(path, body);
   if (path === "/api/run/ack-earlier") return { status: 200, body: { ok: true, count: Array.isArray(body.runs) ? body.runs.length : 0 } };
   return { status: 200, body: { ok: true } };
 }
@@ -1059,5 +1082,6 @@ export function demoContext(base: WebContext, starts: DemoStarts = createDemoSta
     fleet: () => demoFleet(Date.now()),
     workspaces: () => demoWorkspaces(Date.now()),
     keys: () => demoKeys(Date.now()),
+    login: () => demoLogin(Date.now()),
   };
 }
