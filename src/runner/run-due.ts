@@ -83,6 +83,7 @@
  * (src/runner/resume.ts).
  */
 
+import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -107,18 +108,20 @@ import type { Alert } from "../core/alerts.ts";
 import { createS3, type S3 } from "../core/s3.ts";
 import { GLOBAL_PROJECT, itemRef, listProjects, openProject, putBlob, sha256Hex, type Project } from "../core/store.ts";
 import { readSummary, type ResultSummary } from "../core/result.ts";
+import { chooseWatch, decideWatch, readWatchDefaults, type WatchDecision } from "../core/watch-default.ts";
 import { addCost, costLine, RUN_COST, type CostFacts, type RunCost } from "../core/run-cost.ts";
 import { isPartialMirror } from "../core/mirror.ts";
 import { localToday } from "../core/sweep.ts";
 import { outdatedLine, syncProject } from "../core/sync.ts";
 import { ulid } from "../core/ulid.ts";
 import { checkoutDir, projectWorkdir } from "../core/workdir.ts";
-import type { HarnessAdapter, HarnessLaunch, ResolvedProfile, ResultFacts, RunFiles } from "../harness/contract.ts";
+import type { HarnessAdapter, HarnessLaunch, PlanInput, ResolvedProfile, ResultFacts, RunFiles } from "../harness/contract.ts";
 import { allowsSubagents } from "../harness/gate.ts";
 import { resolveProfile, type RepoProfiles, type Resolution } from "../harness/profile.ts";
 import { errorMessage } from "../runtime.ts";
 import { launchHeadless, type ChildEnv, type LaunchResult } from "../surface/headless.ts";
 import { closeFinishedTerminals, HC_TERM, hcTarget, hcUnavailable, launchHc } from "../surface/hc.ts";
+import { closeFinishedWatchTerminals, watchLimit, WATCH_LIMIT_MS } from "../surface/watch.ts";
 import { closeFinishedTabs, DEFAULT_CONFIRM_MS, DEFAULT_IDLE_RESEND_MS, DEFAULT_POLL_MS, DEFAULT_WAIT_GRACE_MS, herdrTarget, herdrUnavailable, launchHerdr, RUNS_WORKSPACE, type TabRun } from "../surface/herdr.ts";
 import { followUpSection, parentResult, type FollowUp } from "./follow-up.ts";
 import { boxReadiness, type BoxReadiness } from "./box-check.ts";
@@ -130,6 +133,7 @@ import { withRunSandbox, type RunSandbox, type SandboxRequest } from "./box-laun
 import { buildEnv, followUpRitual, gateCommand, preflightGate, writeRunFiles, type PromptInput } from "./launch.ts";
 import { readSessionNote, resumeMessage, writeSessionNote } from "./resume.ts";
 import { missingTools } from "./tools.ts";
+import { beginWatch, endWatch } from "./watch.ts";
 import { FAILING_SKIPS, type BatchReport, type ProjectEntry, type RitualEntry, type RunEnd, type SkipReason } from "./report.ts";
 
 export const DEFAULT_RUN_TIMEOUT_MS = 20 * 60_000;
@@ -829,6 +833,8 @@ interface RunTarget {
   /** Where its login order came from, and the sources it passed over (0.147.0): `login_from` and `login_passed` on the run's lines. */
   loginFrom: LoginFrom;
   passedOver: PassedOver[];
+  /** Whether a viewer runs next to the run, and where that comes from (0.148.0, src/core/watch-default.ts). */
+  watch: WatchDecision;
 }
 
 /** A run ready to launch on either surface, once its sandbox is open. */
@@ -841,6 +847,8 @@ interface PreparedRun {
   gate: string[];
   /** The harness session a resume goes on with; undefined for a new session. */
   sessionId?: string;
+  /** The id a new session of a watched run is given (0.148.0), so the viewer knows its transcript; absent for a resume and an unwatched run. */
+  newSessionId?: string;
   /** sha256 of policy.json as written, for the run.started or run.resumed line. */
   policySha: string;
   /**
@@ -952,7 +960,11 @@ function prepareRun(ctx: ProjectContext, target: RunTarget): PreparedRun {
   // 0.146.0: every key run gets a spend limit (src/runner/login.ts); a plan run only its profile's max_usd.
   const limitUsd = runLimitUsd(target.login, profile.maxUsd);
   const limited = limitUsd === undefined ? profile : { ...profile, maxUsd: limitUsd };
-  const launch = harness.prepare({ ritual: doc.header, run, files, profile: limited, scope, gate, ...message, ...resume });
+  // 0.148.0: a watched run starts a new session with an id darius picked; a resume goes on with the one it has.
+  const newSessionId = target.watch.isOn && resume?.sessionId === undefined ? randomUUID() : undefined;
+  const plan: PlanInput = { ritual: doc.header, run, files, profile: limited, scope, gate, ...message, ...resume };
+  if (newSessionId !== undefined) plan.newSessionId = newSessionId;
+  const launch = harness.prepare(plan);
   const env = buildEnv({ project, run, files, harness });
   const bin = harnessBin(ctx, harness);
   // A follow-up reads nothing for good, whether it starts or resumes after a hold.
@@ -960,6 +972,7 @@ function prepareRun(ctx: ProjectContext, target: RunTarget): PreparedRun {
   const isReading = !isFollowUpRun && resume?.sessionId === undefined;
   const prepared: PreparedRun = { files, launch, bin, env, gate, policySha, answersRead: isReading && handoff !== null ? [...handoff.answerIds] : [] };
   if (resume?.sessionId !== undefined) prepared.sessionId = resume.sessionId;
+  if (newSessionId !== undefined) prepared.newSessionId = newSessionId;
   return prepared;
 }
 
@@ -1109,8 +1122,28 @@ function recordFailure(ctx: ProjectContext, login: RunLogin, failure: FailureCla
 
 async function launchRun(ctx: ProjectContext, target: RunTarget, prepared: PreparedRun, sandbox: RunSandbox): Promise<RitualEntry> {
   const { doc, run, resolution, login } = target;
+  // 0.148.0: the viewer starts next to the run and the spawn does not wait for it; the answer is read after the run.
+  const sessionId = prepared.newSessionId ?? prepared.sessionId;
+  const watching = target.watch.isOn
+    ? beginWatch({
+        harness: resolution.harness,
+        project: ctx.project.name,
+        slug: doc.header.slug,
+        run,
+        cwd: target.cwd,
+        runDir: prepared.files.dir,
+        env: prepared.env,
+        timeoutMs: target.timeoutMs,
+        login: login.kind === "key" ? { kind: "key", fingerprint: login.record.fingerprint } : { kind: "plan" },
+        sessionId,
+        isBox: sandbox.isBox,
+        isResume: ctx.options.resume !== undefined,
+        limitMs: watchLimit(envNumber("DARIUS_WATCH_LIMIT_MS", WATCH_LIMIT_MS)),
+      })
+    : undefined;
   const launch = await launchOnSurface(ctx, target, prepared, sandbox);
   const facts = resolution.harness.parseResult(launch.stdout);
+  const watchNote = watching === undefined ? undefined : await endWatch(watching, { runDir: prepared.files.dir, passed: prepared.newSessionId, reported: facts.sessionId });
   if (facts.sessionId !== undefined) writeSessionNote(prepared.files.dir, { harness: resolution.harness.id, session_id: facts.sessionId });
   const { surface } = target.surface;
   const isClean = launch.boxBroken === undefined && launch.spawnError === undefined;
@@ -1120,7 +1153,7 @@ async function launchRun(ctx: ProjectContext, target: RunTarget, prepared: Prepa
   const failure = isClean ? classifyFailure({ result: facts.result, login: login.kind, timedOut: launch.timedOut, limitUsd: runLimitUsd(login, resolution.profile.maxUsd), redact }, clockNow(ctx)) : undefined;
   const { end, questions, result, failure: failed } = finalizeRun(ctx, run, { launch, facts, harness: resolution.harness.id, surface, failure, secret });
   const herdrEnv = surface === "herdr" && login.kind === "plan" && !sandbox.isBox ? HERDR_PLAN_ENV_WARNING : undefined;
-  const notes = [herdrEnv, recordCost(ctx, target, { facts, launch }), failed === undefined ? undefined : await recordFailure(ctx, login, failed)].filter((note) => note !== undefined);
+  const notes = [herdrEnv, watchNote, recordCost(ctx, target, { facts, launch }), failed === undefined ? undefined : await recordFailure(ctx, login, failed)].filter((note) => note !== undefined);
   if (launch.boxBroken !== undefined) {
     // The tab is closed (the terminal killed) and the run is failed (finalizeRun): a box the surface cannot prove never runs on.
     appendRunLog(prepared.files.dir, `box: ${brokenAction(surface)}, ${launch.boxBroken}`);
@@ -1408,6 +1441,9 @@ async function handleRitual(ctx: ProjectContext, slug: string): Promise<RitualEn
     const chosen = followUp === undefined ? await chooseSurface(resolution.profile, login) : await followUpSurface(followUp, doc.header, resolution.profile, login);
     if ("refused" in chosen) return skipped(slug, "not-followable", chosen.refused);
     const surface = chosen;
+    // 0.148.0: a viewer in hc, for a run that is headless once the surface is settled; the other surfaces ignore it.
+    const watchChoice = chooseWatch({ watch: resolution.profile.watch, project: ctx.project.name, defaults: readWatchDefaults() });
+    const watch = decideWatch(watchChoice, surface.surface);
     // `sandbox = "off"` in the marker: this ritual runs unboxed, so the box check does not gate it.
     const boxed: BoxReadiness = repoRitual?.sandbox === "off" ? { ready: true } : await boxGate(ctx);
     if (!boxed.ready) return skipped(slug, "box-broken", boxed.detail);
@@ -1416,7 +1452,7 @@ async function handleRitual(ctx: ProjectContext, slug: string): Promise<RitualEn
     if (ctx.options.isDryRun) {
       const pending = [boxed.pending, ready.pending].filter((note) => note !== undefined);
       const warnings = [...markerWarnings, ...pending];
-      const entry: RitualEntry = { ...launchFacts(resolution, surface, warnings), ...loginFacts(decided, resolution.profile.maxUsd), slug, action: "would-start" };
+      const entry: RitualEntry = { ...launchFacts(resolution, surface, warnings), ...loginFacts(decided, resolution.profile.maxUsd), watch: watch.value, watchFrom: watch.from, slug, action: "would-start" };
       if (followUp !== undefined) {
         entry.followUpOf = followUp.parent;
         entry.detail = followUpDetail(surface.surface, where.dir);
@@ -1433,7 +1469,7 @@ async function handleRitual(ctx: ProjectContext, slug: string): Promise<RitualEn
       const retry = `darius harness check ${resolution.harness.id}`;
       return skipped(slug, "subagents-unproven", `an act ritual with subagents needs the gate check of ${resolution.harness.id} ${ready.version} to prove them on this host; run ${retry}`);
     }
-    return await runRitual(ctx, { doc: proven.doc, cwd: where.dir, resolution, surface, warnings: [...markerWarnings, ...proven.warnings], timeoutMs, box: boxKeys(repoRitual), login, loginFrom: decided.from, passedOver: decided.passedOver });
+    return await runRitual(ctx, { doc: proven.doc, cwd: where.dir, resolution, surface, warnings: [...markerWarnings, ...proven.warnings], timeoutMs, box: boxKeys(repoRitual), login, loginFrom: decided.from, passedOver: decided.passedOver, watch });
   } catch (cause) {
     return skipped(slug, "error", errorMessage(cause));
   }
@@ -1563,6 +1599,7 @@ async function closeFinishedAttended(project: Project): Promise<void> {
   const runs = tabRuns(project);
   await closeFinishedTabs(runsDir, runs);
   await closeFinishedTerminals(runsDir, runs);
+  await closeFinishedWatchTerminals(runsDir, runs);
 }
 
 /** Where a follow-up's dry run says it would start. */

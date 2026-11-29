@@ -711,6 +711,27 @@ export function changesLogin(command: string): boolean {
   return false;
 }
 
+/** The word `watch` as a darius verb, not `watch ls` of procps (that needs `darius` right before it) or `darius run watch`. */
+const WATCH_WORD = /\bwatch(?=[ ;&|()`<>]|$)/gu;
+/** A read: `show` right after `watch`, after only the global flags a read takes. */
+const WATCH_READ_VERB = /^(?:--json |--project[= ]\S+ )*(?:show|--help|-h)(?: |$)/u;
+
+/**
+ * True when the line may change a watch default (`darius watch set|unset`, 0.148.0), under any
+ * prefix. Built as changesLogin: the word must come right after `darius` or the CLI entry, and
+ * `watch show` passes. `darius run watch` is the viewer and reads only. A run must not choose
+ * which runs get a viewer. The CLI refuses inside a run as well (DARIUS_RUN).
+ */
+export function changesWatch(command: string): boolean {
+  const plain = plainShell(command);
+  for (const match of plain.matchAll(WATCH_WORD)) {
+    const words = (plain.slice(match.index + "watch".length).split(SHELL_BREAK)[0] ?? "").trim();
+    if (WATCH_READ_VERB.test(words)) continue;
+    if (DARIUS_BEFORE.test(plain.slice(0, match.index))) return true;
+  }
+  return false;
+}
+
 /**
  * True when one command of the line forces a reconcile (`darius ritual
  * reconcile --force`, 0.129.0), under any prefix, as startsFollowUp reads a
@@ -1268,6 +1289,7 @@ function decideShell(command: string, policy: RunPolicy, scope: GateScope, call:
   if (writesEmail(command)) return deny(`a run never sends mail or changes the email channel: ${clip(command)}`);
   if (callsKey(command)) return deny(`a run never uses darius key; API keys are for a person, outside the run: ${clip(command)}`);
   if (changesLogin(command)) return deny(`a run never changes the login default; a person does, outside the run: ${clip(command)}`);
+  if (changesWatch(command)) return deny(`a run never changes the watch default; a person does, outside the run: ${clip(command)}`);
   if (readsKeyVariable(command)) return deny(`a run does not read its API key from the environment; the harness uses it, and the run needs nothing more: ${clip(command)}`);
   if (namesSecretPath(command, secrets)) return deny(`a run does not read secret paths; use a darius verb, or report what is missing in the result block: ${clip(command)}`);
   if (callsWebWrite(command)) return deny(`a run never writes through the web API; report it in the result block: ${clip(command)}`);

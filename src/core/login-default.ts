@@ -59,8 +59,8 @@ function orderOfLine(line: LedgerLine): LoginOrder | null | undefined {
   return order.filter((word): word is RunLoginKind => isRunLoginKind(word));
 }
 
-/** The scope of a line in its one text form, or undefined when it does not read. */
-function scopeOfLine(line: LedgerLine): string | undefined {
+/** The scope of a line in its one text form, or undefined when it does not read. Shared with the watch default. */
+export function scopeOfLine(line: LedgerLine): string | undefined {
   const { scope } = line;
   if (!isText(scope)) return undefined;
   try {

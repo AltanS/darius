@@ -135,6 +135,20 @@ export function isSurfaceId(value: string): value is SurfaceId {
   return SURFACE_IDS.some((id) => id === value);
 }
 
+/**
+ * `watch` (0.148.0, docs/concept.md, "Harnesses, profiles and surfaces" > "Surfaces"): whether a
+ * headless run gets a viewer in an hc terminal. `hc` starts one next to the run, `off` does not.
+ */
+export type WatchSetting = "hc" | "off";
+
+/** Every watch setting, in the order the help texts name them. */
+export const WATCH_SETTINGS: readonly WatchSetting[] = ["hc", "off"];
+
+/** True when `value` is a watch setting. */
+export function isWatchSetting(value: string): value is WatchSetting {
+  return WATCH_SETTINGS.some((setting) => setting === value);
+}
+
 export interface Profile extends ItemHeader, ProfileFields {
   kind: "profile";
 }
@@ -164,6 +178,12 @@ export interface ProfileFields {
   login?: LoginSetting;
   /** `max_usd` (0.146.0): the most one headless run may spend; Claude Code stops there (`--max-budget-usd`). */
   max_usd?: number;
+  /**
+   * `watch` (0.148.0): `hc` starts a viewer of the run in an hc terminal next to a headless run;
+   * `off` does not. Ignored on the surfaces `hc` and `herdr`. Absent: the operator's default
+   * for the workspace, else the global one, else `off` (src/core/watch-default.ts).
+   */
+  watch?: WatchSetting;
 }
 
 /** The values of a profile's `login`. */

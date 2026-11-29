@@ -46,6 +46,7 @@ import { tuiCommand } from "./tui.ts";
 import { unlinkCommand } from "./unlink.ts";
 import { updateCommand } from "./update.ts";
 import { vigilCommand } from "./vigil.ts";
+import { watchCommand } from "./watch.ts";
 import { workCommand } from "./work.ts";
 
 const COMMANDS: readonly Command[] = [
@@ -83,6 +84,7 @@ const COMMANDS: readonly Command[] = [
   tuiCommand,
   updateCommand,
   vigilCommand,
+  watchCommand,
   workCommand,
 ];
 

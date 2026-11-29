@@ -66,7 +66,7 @@ import { sleepSync } from "../runtime.ts";
 import { parseDocument, serializeDocument } from "./frontmatter.ts";
 import type { FrontmatterHeader, FrontmatterList, FrontmatterMap, FrontmatterScalar, FrontmatterValue } from "./frontmatter.ts";
 import { appendLine, defaultWho } from "./ledger.ts";
-import { isSurfaceId, UsageError } from "./model.ts";
+import { isSurfaceId, isWatchSetting, UsageError } from "./model.ts";
 import type { Document, Item, Kind, Policy, Profile, Ritual, Vigil } from "./model.ts";
 import { projectDir, stateDir } from "./paths.ts";
 import { SEVERITIES, type Severity } from "./result.ts";
@@ -285,7 +285,7 @@ const RITUAL_KEYS: readonly string[] = [
 const POLICY_KEYS: readonly string[] = ["mode", "may", "hold", "notes", "on_hold", "follow_up_may", "model", "max_turns", "profile"];
 const PROFILE_KEYS: readonly string[] = [
   "id", "kind", "slug", "title", "created", "updated", "tags",
-  "harness", "model", "effort", "permissions", "surface", "max_turns", "args",
+  "harness", "model", "effort", "permissions", "surface", "max_turns", "args", "watch",
 ];
 const VIGIL_KEYS: readonly string[] = [
   "id", "kind", "slug", "title", "created", "updated", "from", "due", "until",
@@ -494,6 +494,11 @@ function toSurface(value: string | undefined, where: string): Profile["surface"]
   throw new Error(`${where}: 'surface' must be headless, herdr or hc, got '${value}'`);
 }
 
+function toWatch(value: string | undefined, where: string): Profile["watch"] {
+  if (value === undefined || isWatchSetting(value)) return value;
+  throw new Error(`${where}: 'watch' must be hc or off, got '${value}'`);
+}
+
 function decodeProfile(reader: FieldReader, where: string): Profile {
   reader.rejectUnknown(PROFILE_KEYS);
   const profile: Profile = {
@@ -511,9 +516,11 @@ function decodeProfile(reader: FieldReader, where: string): Profile {
   }
   const permissions = toPermissions(reader.optionalString("permissions"), where);
   const surface = toSurface(reader.optionalString("surface"), where);
+  const watch = toWatch(reader.optionalString("watch"), where);
   const maxTurns = reader.optionalInteger("max_turns");
   const args = reader.stringList("args");
   if (permissions !== undefined) profile.permissions = permissions;
+  if (watch !== undefined) profile.watch = watch;
   if (surface !== undefined) profile.surface = surface;
   if (maxTurns !== undefined) profile.max_turns = maxTurns;
   if (args.length > 0) profile.args = args;
@@ -585,6 +592,7 @@ function encodeHeader(item: Item): FrontmatterHeader {
     putIfSet(entries, "effort", item.effort);
     putIfSet(entries, "permissions", item.permissions);
     putIfSet(entries, "surface", item.surface);
+    putIfSet(entries, "watch", item.watch);
     putIfSet(entries, "max_turns", item.max_turns === undefined ? undefined : String(item.max_turns));
     if (item.args !== undefined) entries.args = [...item.args];
     return entries;

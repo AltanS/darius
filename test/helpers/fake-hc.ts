@@ -20,6 +20,10 @@
  *   - `spawn`: when present, `terminal.run` starts argv detached in its cwd,
  *     with the request's env on top of the fake's own.
  *   - `unavailable`: when present, `server.status` answers an error.
+ *   - `taken`: names (one per line) that `terminal.run` refuses as `name_taken`.
+ *   - `error-run`: when present, `terminal.run` answers an error.
+ *   - `hang-run`: when present, `terminal.run` never answers (the caller kills the call).
+ *   - `terminal.list` answers every terminal (`all`: finished too), kept to those that carry every label of `params.labels`.
  */
 
 import { chmodSync, writeFileSync } from "node:fs";
@@ -55,6 +59,11 @@ process.stdin.on("end", () => {
       reported: t.reported, foreground: live ? { pid, name, argv: t.argv, cwd: t.cwd } : null,
     };
   };
+  if (request.method === "terminal.run") {
+    if (fs.existsSync(file("hang-run"))) { setInterval(() => {}, 1000); return; }
+    if (fs.existsSync(file("error-run"))) return fail("internal", "the core fell over");
+    if (read("taken", "").split("\\n").includes(params.name)) return fail("name_taken", "a live terminal is already named " + params.name);
+  }
   switch (request.method) {
     case "server.status":
       if (fs.existsSync(file("unavailable"))) return fail("unavailable", "the core is down");
@@ -70,6 +79,11 @@ process.stdin.on("end", () => {
         child.unref();
       }
       return answer({ result: view(t) });
+    }
+    case "terminal.list": {
+      const wanted = params.labels || {};
+      const terminals = fs.readdirSync(dir).filter((name) => /^t\\d+\\.json$/.test(name)).map((name) => JSON.parse(read(name))).filter((t) => (params.all || t.state === "live") && Object.keys(wanted).every((key) => t.labels[key] === wanted[key]));
+      return answer({ result: { terminals: terminals.map(view), hidden_finished: 0, machines: [] } });
     }
     case "terminal.get": {
       const t = load(params.terminal);

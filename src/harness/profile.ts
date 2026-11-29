@@ -156,5 +156,6 @@ export function resolveProfile(sources: ProfileSources): Resolution {
   if (fields.env_pass !== undefined && fields.env_pass.length > 0) profile.envPass = [...fields.env_pass];
   if (fields.login !== undefined) profile.login = fields.login;
   if (fields.max_usd !== undefined) profile.maxUsd = fields.max_usd;
+  if (fields.watch !== undefined) profile.watch = fields.watch;
   return { profile, harness };
 }

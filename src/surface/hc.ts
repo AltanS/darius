@@ -62,126 +62,25 @@
  * `hc.json` in the run dir records each launch's address.
  */
 
-import { spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 
-import type { JsonValue } from "../core/model.ts";
 import { appendRunLog } from "../core/sandbox.ts";
 import { errorMessage } from "../runtime.ts";
 import { agentName, closeDueRuns, gateLogSize, hasHarnessWork, MAX_RESENDS, showMs, sleep, type TabRun } from "./attended.ts";
+import { callHc, CALL_MARGIN_MS, hcTarget, isText, killTerminal, recordedTerminalsIn, removeRecordedTerminals, RUN_LABEL, rpc, snapshotOf, type HcTarget, type Snapshot } from "./hc-rpc.ts";
 import type { ChildEnv, LaunchResult } from "./headless.ts";
+
+export { hcTarget, hcUnavailable, type HcTarget } from "./hc-rpc.ts";
 
 /** The TERM every hc terminal gets (probed above); a boxed launch passes it, as the box clears the env. */
 export const HC_TERM = "xterm-256color";
 /** Where a run records its terminals, so a later batch can remove them. */
 const TERMINAL_FILE = "hc.json";
-/** The label that names the run on its terminal; cleanup removes only a terminal that carries it. */
-const RUN_LABEL = "darius_run";
-/** darius's kill timeout for one hc call that passes hc no timeout. Every call answers in milliseconds. */
-const CALL_KILL_MS = 60_000;
-/** Added to any timeout darius passes to hc, so darius never kills a call that is about to answer. */
-const CALL_MARGIN_MS = 30_000;
 /** How long darius looks for bwrap in the terminal's foreground before the box counts as not proved. */
 const PROOF_MS = 5_000;
 const PROOF_RETRY_MS = 100;
 const NO_MASK = "sandbox: this run starts UNMASKED, it can read darius secret files";
-
-/** The hc executable and optional isolated session: `$DARIUS_HC`, `$DARIUS_HC_SESSION`. */
-export interface HcTarget {
-  bin: string;
-  session?: string;
-}
-
-export function hcTarget(): HcTarget {
-  const target: HcTarget = { bin: process.env.DARIUS_HC ?? "hc" };
-  const session = process.env.DARIUS_HC_SESSION;
-  if (session !== undefined && session !== "") target.session = session;
-  return target;
-}
-
-type JsonRecord = { readonly [key: string]: JsonValue };
-
-function isRecord(value: JsonValue | undefined): value is JsonRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isText(value: JsonValue | undefined): value is string {
-  return typeof value === "string";
-}
-
-function isNumber(value: JsonValue | undefined): value is number {
-  return typeof value === "number";
-}
-
-function parseJson(text: string): JsonValue | undefined {
-  try {
-    const parsed: JsonValue = JSON.parse(text.trim());
-    return parsed;
-  } catch {
-    return undefined;
-  }
-}
-
-/** One answer of the core: its result, or why there is none (hc's error kind and message, or why hc gave no answer). */
-type Reply = { result: JsonRecord } | { failure: string; kind?: string; isSpawn?: true };
-
-function readReply(stdout: string, code: number | null): Reply {
-  const line = stdout.split("\n").find((entry) => entry.trim() !== "");
-  const parsed = line === undefined ? undefined : parseJson(line);
-  if (!isRecord(parsed)) return { failure: `hc exited ${String(code)} with no answer` };
-  if (isRecord(parsed.result)) return { result: parsed.result };
-  const error = parsed.error;
-  if (!isRecord(error)) return { failure: `hc answered without a result: ${line?.slice(0, 200) ?? ""}` };
-  const data = error.data;
-  const kind = isRecord(data) && isText(data.kind) ? data.kind : undefined;
-  const message = isText(error.message) ? error.message : "";
-  return kind === undefined ? { failure: message } : { failure: `${kind}: ${message}`, kind };
-}
-
-/** One JSON-RPC call over `hc connect`. Never throws; darius kills the call after `killMs`. */
-function rpc(target: HcTarget, call: { method: string; params: JsonRecord; killMs?: number }): Promise<Reply> {
-  const env = target.session === undefined ? process.env : { ...process.env, HC_SESSION: target.session };
-  const child = spawn(target.bin, ["connect"], { env, stdio: ["pipe", "pipe", "pipe"] });
-  let stdout = "";
-  const timer = setTimeout(() => child.kill("SIGKILL"), call.killMs ?? CALL_KILL_MS);
-  // "close" does not always follow an "error" for a process that never started.
-  const failedToStart = new Promise<Reply>((resolve) => {
-    child.on("error", (cause) => {
-      if (child.pid === undefined) resolve({ failure: errorMessage(cause), isSpawn: true });
-    });
-  });
-  const closed = new Promise<Reply>((resolve) => {
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      stdout += chunk;
-    });
-    child.stderr.resume();
-    child.on("close", (code) => resolve(readReply(stdout, code)));
-  });
-  child.stdin.on("error", () => {
-    // A program that never started has no stdin to write to; failedToStart answers.
-  });
-  child.stdin.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: call.method, params: call.params })}\n`);
-  return Promise.race([closed, failedToStart]).finally(() => clearTimeout(timer));
-}
-
-/** `.result` of a call that succeeded. Throws with hc's own error otherwise. */
-async function callHc(target: HcTarget, call: { method: string; params: JsonRecord; killMs?: number }): Promise<JsonRecord> {
-  const reply = await rpc(target, call);
-  if ("failure" in reply) throw new Error(`hc ${call.method}: ${reply.failure}`);
-  return reply.result;
-}
-
-// --- availability ------------------------------------------------------------------
-
-/** null when an hc core answers (`hc connect` starts one when none runs), else why not. Never throws. */
-export async function hcUnavailable(target: HcTarget = hcTarget()): Promise<string | null> {
-  const reply = await rpc(target, { method: "server.status", params: {} });
-  if (!("failure" in reply)) return null;
-  if (reply.isSpawn === true) return `hc is not installed here (${reply.failure})`;
-  return `the hc core does not answer (${reply.failure})`;
-}
 
 // --- one run -----------------------------------------------------------------------
 
@@ -215,43 +114,6 @@ export interface HcPlan {
   hold(question: string): void;
 }
 
-/** What hc shows of one terminal. `gone` is a terminal hc does not know; `unknown` an hc that did not answer. */
-interface Snapshot {
-  state: "live" | "finished" | "gone" | "unknown";
-  /** The program's OSC 7501 word, or null. */
-  status: string | null;
-  reported: boolean;
-  pid: number | null;
-  argv: string[];
-  foreground?: { pid: number; name: string };
-  labels: { [key: string]: string };
-}
-
-function textList(value: JsonValue | undefined): string[] {
-  return Array.isArray(value) ? value.filter((entry) => isText(entry)) : [];
-}
-
-function toSnapshot(terminal: JsonRecord): Snapshot {
-  const { status, foreground, labels } = terminal;
-  const snapshot: Snapshot = {
-    state: terminal.state === "live" ? "live" : "finished",
-    status: isRecord(status) && isText(status.state) ? status.state : null,
-    reported: terminal.reported === true,
-    pid: isNumber(terminal.pid) ? terminal.pid : null,
-    argv: textList(terminal.argv),
-    labels: {},
-  };
-  if (isRecord(foreground) && isNumber(foreground.pid) && isText(foreground.name)) snapshot.foreground = { pid: foreground.pid, name: foreground.name };
-  if (isRecord(labels)) for (const [key, value] of Object.entries(labels)) if (isText(value)) snapshot.labels[key] = value;
-  return snapshot;
-}
-
-async function snapshotOf(target: HcTarget, address: string): Promise<Snapshot> {
-  const reply = await rpc(target, { method: "terminal.get", params: { terminal: address } });
-  if ("result" in reply) return toSnapshot(reply.result);
-  return { state: reply.kind === "not_found" ? "gone" : "unknown", status: null, reported: false, pid: null, argv: [], labels: {} };
-}
-
 /**
  * Waits up to `ms` with `hc wait`, which comes back early when the program
  * stops working or exits, then reads the terminal. hc's wait cannot see the
@@ -282,10 +144,7 @@ function ended(started: number, fields: { timedOut?: boolean; note: string; spaw
 
 /** The terminal addresses `hc.json` in `runDir` records, oldest first. Empty when there is none. */
 export function recordedTerminals(runDir: string): string[] {
-  const file = join(runDir, TERMINAL_FILE);
-  if (!existsSync(file)) return [];
-  const parsed = parseJson(readFileSync(file, "utf8"));
-  return isRecord(parsed) ? textList(parsed.terminals) : [];
+  return recordedTerminalsIn(runDir, TERMINAL_FILE);
 }
 
 /** How a person reaches the terminal: `hc attach <name>`, with the session when it is not the default one. */
@@ -438,11 +297,6 @@ async function watch(plan: HcPlan, terminal: { address: string; name: string }, 
   if (plan.phase() !== "running") return { timedOut: false, note: "the run ended in the ledger" };
   return { timedOut: true, note: "the run timed out" };
 }
-
-async function killTerminal(target: HcTarget, address: string): Promise<void> {
-  await rpc(target, { method: "terminal.kill", params: { terminal: address } });
-}
-
 /** Starts the terminal and records it in `hc.json`. Throws with hc's error. */
 async function openTerminal(plan: HcPlan, argv: readonly string[], name: string, earlier: readonly string[]): Promise<string> {
   const created = await callHc(plan.target, {
@@ -488,24 +342,6 @@ export async function launchHc(plan: HcPlan): Promise<LaunchResult> {
 }
 
 /**
- * Removes the terminals of one run dir: kill when live, then rm. Only a
- * terminal that carries the run's label: an address belongs to one core, and
- * a new core can give it to someone else's terminal. Best effort.
- */
-async function removeTerminals(target: HcTarget, runDir: string): Promise<number> {
-  const run = basename(runDir);
-  let removed = 0;
-  for (const address of recordedTerminals(runDir)) {
-    const snap = await snapshotOf(target, address);
-    if (snap.labels[RUN_LABEL] !== run) continue;
-    if (snap.state === "live") await killTerminal(target, address);
-    const reply = await rpc(target, { method: "terminal.rm", params: { terminal: address } });
-    if ("result" in reply) removed += 1;
-  }
-  return removed;
-}
-
-/**
  * Removes the hc terminals of every finished run in `runsDir` that isTabDue
  * (each launch of a resumed run has one), and forgets them. A running or held
  * run keeps its terminal. A terminal the person already removed, or an hc
@@ -517,5 +353,5 @@ export async function closeFinishedTerminals(
   now: number = Date.now(),
   target: HcTarget = hcTarget(),
 ): Promise<number> {
-  return closeDueRuns(runsDir, runs, now, { file: TERMINAL_FILE, close: (runDir) => removeTerminals(target, runDir) });
+  return closeDueRuns(runsDir, runs, now, { file: TERMINAL_FILE, close: (runDir) => removeRecordedTerminals(target, { runDir, file: TERMINAL_FILE }) });
 }

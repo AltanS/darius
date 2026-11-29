@@ -6,7 +6,7 @@
  *
  *   profile add <name> [--harness H] [--model M] [--effort E]
  *               [--permissions gated|skip] [--surface headless|herdr|hc]
- *               [--max-turns N] [--arg=A ...] [--title T] [--who W]
+ *               [--watch hc|off] [--max-turns N] [--arg=A ...] [--title T] [--who W]
  *   profile set <name> (the same flags; a flag given replaces the field,
  *               an empty value clears it, `--arg ""` clears the args)
  *   profile list
@@ -22,7 +22,7 @@
  */
 
 import { defaultWho } from "../core/ledger.ts";
-import { isSurfaceId, type Profile, type ProfileFields } from "../core/model.ts";
+import { isSurfaceId, isWatchSetting, type Profile, type ProfileFields } from "../core/model.ts";
 import { GLOBAL_PROJECT, openProject, type Project } from "../core/store.ts";
 import { ulid } from "../core/ulid.ts";
 import { checkProfileFields } from "../harness/profile.ts";
@@ -62,6 +62,11 @@ function surfaceFlag(value: string): ProfileFields["surface"] {
   throw new UsageError(`--surface must be 'headless', 'herdr' or 'hc', got '${value}'`);
 }
 
+function watchFlag(value: string): ProfileFields["watch"] {
+  if (isWatchSetting(value)) return value;
+  throw new UsageError(`--watch must be 'hc' or 'off', got '${value}'`);
+}
+
 function maxTurnsFlag(value: string): number {
   if (!/^[1-9]\d*$/u.test(value)) throw new UsageError(`--max-turns must be a positive integer, got '${value}'`);
   return Number.parseInt(value, 10);
@@ -86,6 +91,9 @@ function fieldsFromArgs(args: ParsedArgs, base: ProfileFields): ProfileFields {
   const surface = stringFlag(args, "surface");
   if (surface === "") delete fields.surface;
   else if (surface !== undefined) fields.surface = surfaceFlag(surface);
+  const watch = stringFlag(args, "watch");
+  if (watch === "") delete fields.watch;
+  else if (watch !== undefined) fields.watch = watchFlag(watch);
   const maxTurns = stringFlag(args, "max-turns");
   if (maxTurns === "") delete fields.max_turns;
   else if (maxTurns !== undefined) fields.max_turns = maxTurnsFlag(maxTurns);
@@ -100,13 +108,14 @@ function fieldsFromArgs(args: ParsedArgs, base: ProfileFields): ProfileFields {
 
 /** Only the ProfileFields of a profile header, for display and resolution. */
 function fieldsOf(profile: Profile): ProfileFields {
-  const { harness, model, effort, permissions, surface, max_turns: maxTurns, args } = profile;
+  const { harness, model, effort, permissions, surface, max_turns: maxTurns, args, watch } = profile;
   const fields: ProfileFields = {};
   if (harness !== undefined) fields.harness = harness;
   if (model !== undefined) fields.model = model;
   if (effort !== undefined) fields.effort = effort;
   if (permissions !== undefined) fields.permissions = permissions;
   if (surface !== undefined) fields.surface = surface;
+  if (watch !== undefined) fields.watch = watch;
   if (maxTurns !== undefined) fields.max_turns = maxTurns;
   if (args !== undefined) fields.args = [...args];
   return fields;
@@ -125,6 +134,7 @@ function describe(fields: ProfileFields): string {
   if (fields.model !== undefined) parts.push(`model=${fields.model}`);
   if (fields.effort !== undefined) parts.push(`effort=${fields.effort}`);
   parts.push(`permissions=${fields.permissions ?? "skip"}`, `surface=${fields.surface ?? "headless"}`);
+  if (fields.watch !== undefined) parts.push(`watch=${fields.watch}`);
   if (fields.max_turns !== undefined) parts.push(`max_turns=${String(fields.max_turns)}`);
   if (fields.args !== undefined) parts.push(`args=${JSON.stringify(fields.args)}`);
   return parts.join(" ");
@@ -214,7 +224,7 @@ function runShow(args: ParsedArgs): number {
 
 export const profileCommand: Command = {
   name: "profile",
-  flags: ["harness", "model", "effort", "permissions", "surface", "max-turns", "arg", "title", "who"],
+  flags: ["harness", "model", "effort", "permissions", "surface", "watch", "max-turns", "arg", "title", "who"],
   summary: "store-wide harness profiles: add, set, list, show (a ritual picks one with --profile)",
   async run(args: ParsedArgs): Promise<number> {
     const verb = args.positional[0];

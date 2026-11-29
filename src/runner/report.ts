@@ -100,6 +100,10 @@ export interface RitualEntry {
   loginFrom?: "profile" | "workspace" | "global" | "built-in";
   /** The sources of the order the run passed over, and why (0.147.0); `until` is the local reset time of a plan login at its limit. In a dry run only. */
   passedOver?: { source: "key" | "plan"; reason: string; until?: string }[];
+  /** The watch value the run resolved to (0.148.0): `hc` or `off`. In a dry run only. */
+  watch?: "hc" | "off";
+  /** Where the watch value comes from (0.148.0): `profile`, `workspace`, `global` or `built-in`. In a dry run only. */
+  watchFrom?: "profile" | "workspace" | "global" | "built-in";
   /** Why a failed run failed, when darius could tell (src/runner/failure.ts): key-rejected, no-credit, plan-limit, rate-limit. `detail` says it in one sentence. */
   failure?: string;
 }
@@ -302,10 +306,23 @@ function describeLogin(entry: RitualEntry): string {
   return `, key ${entry.key ?? "?"} (${scope})${limit}${passedWords(entry)}`;
 }
 
-/** `claude, profile opus-skip, headless, key 0123456789ab (global), limit 5 USD`: what a run starts with. */
+const WATCH_ORIGIN = {
+  profile: "profile",
+  workspace: "workspace default",
+  global: "global default",
+  "built-in": "built-in",
+} satisfies Record<NonNullable<RitualEntry["watchFrom"]>, string>;
+
+/** `, watched in hc (global default)`, or empty: a dry run names the watch only when it is on (a headless run with watch hc). */
+function describeWatch(entry: RitualEntry): string {
+  if (entry.watch !== "hc" || (entry.surface ?? "headless") !== "headless") return "";
+  return `, watched in hc (${WATCH_ORIGIN[entry.watchFrom ?? "profile"]})`;
+}
+
+/** `claude, profile opus-skip, headless, watched in hc (global default), key 0123456789ab (global), limit 5 USD`: what a run starts with. */
 function describeLaunch(entry: RitualEntry): string {
   const profile = entry.profile === undefined ? "built-in profile" : `profile ${entry.profile}`;
-  return `${entry.harness ?? "claude"}, ${profile}, ${entry.surface ?? "headless"}${describeLogin(entry)}`;
+  return `${entry.harness ?? "claude"}, ${profile}, ${entry.surface ?? "headless"}${describeWatch(entry)}${describeLogin(entry)}`;
 }
 
 function describeEntry(entry: RitualEntry, project: string): string {

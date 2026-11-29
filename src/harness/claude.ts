@@ -23,7 +23,7 @@
  * still blocks with permissions skipped, and it also fires inside subagents.
  */
 
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -199,6 +199,8 @@ function buildArgv(input: PlanInput, settings: string, mode: "headless" | "inter
   const { profile } = input;
   const argv = mode === "headless" ? ["-p", firstMessage(input), "--output-format", "json"] : [];
   if (input.sessionId !== undefined) argv.push("--resume", input.sessionId);
+  // 0.148.0: a watched run names its new session, so the viewer knows the transcript before the run ends.
+  if (mode === "headless" && input.sessionId === undefined && input.newSessionId !== undefined) argv.push("--session-id", input.newSessionId);
   if (profile.model !== undefined && profile.model !== "") argv.push("--model", profile.model);
   if (mode === "headless") argv.push("--max-turns", String(profile.maxTurns ?? DEFAULT_MAX_TURNS));
   // `max_usd` (0.146.0): Claude Code stops a print-mode session at this spend; the flag works with -p only.
@@ -225,6 +227,11 @@ function claudeHome(): string {
   return configured !== undefined && configured !== "" ? configured : join(homedir(), ".claude");
 }
 
+/** A work dir as Claude Code names its folder under `projects`, before the length rule. */
+function projectDirName(workDir: string): string {
+  return workDir.replaceAll(/[^a-zA-Z0-9]/gu, "-");
+}
+
 /**
  * The name of a work dir's folder under `~/.claude/projects`: every
  * character but a letter or a digit becomes `-`, so `/srv/my.repo` is
@@ -233,7 +240,7 @@ function claudeHome(): string {
  * the box cannot know, and the run must not start without its session folder.
  */
 export function claudeProjectDirName(workDir: string): string {
-  const name = workDir.replaceAll(/[^a-zA-Z0-9]/gu, "-");
+  const name = projectDirName(workDir);
   if (name.length > MAX_PROJECT_DIR_NAME) throw new BoxError(`the work dir ${workDir} is too long for the box: Claude Code names its session folder with a hash past ${String(MAX_PROJECT_DIR_NAME)} characters`);
   return name;
 }
@@ -250,6 +257,37 @@ function hasSession(sessionId: string): boolean {
   const projects = join(claudeHome(), "projects");
   if (!existsSync(projects)) return false;
   return readdirSync(projects).some((dir) => existsSync(join(projects, dir, `${sessionId}.jsonl`)));
+}
+
+/** The folder that holds the session of a run: the fixed one in the box (its env is cleared), else the configured one. */
+function sessionHome(input: { isBox: boolean; home?: string | undefined }): string {
+  return input.isBox ? join(input.home ?? homedir(), ".claude") : claudeHome();
+}
+
+/** A path with its links resolved, as Claude Code sees its working dir; the path itself when it cannot be resolved. */
+function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+/**
+ * The transcript of a session (0.148.0): `<home>/projects/<dir>/<id>.jsonl`, where `<dir>` names
+ * the work dir with its links resolved (verified on real folders under `~/.claude/projects`, a
+ * dot becomes `-` too). A file that exists in any folder wins, as for `canResume`. Otherwise the
+ * path Claude Code will write: undefined for an id that is no session id, and for a name over
+ * 200 characters, where Claude Code adds a hash darius does not know.
+ */
+function sessionFile(input: { workDir: string; sessionId: string; isBox: boolean; home?: string }): string | undefined {
+  if (!SESSION_ID.test(input.sessionId)) return undefined;
+  const projects = join(sessionHome(input), "projects");
+  const existing = existsSync(projects) ? readdirSync(projects).find((dir) => existsSync(join(projects, dir, `${input.sessionId}.jsonl`))) : undefined;
+  if (existing !== undefined) return join(projects, existing, `${input.sessionId}.jsonl`);
+  const name = projectDirName(realPath(input.workDir));
+  if (name.length > MAX_PROJECT_DIR_NAME) return undefined;
+  return join(projects, name, `${input.sessionId}.jsonl`);
 }
 
 // --- JSON helpers --------------------------------------------------------------------
@@ -387,6 +425,7 @@ export const claudeHarness: HarnessAdapter = {
   },
 
   canResume: hasSession,
+  sessionFile,
 
   // `claude --version` prints `2.1.285 (Claude Code)`.
   versionArgs: ["--version"],

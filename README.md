@@ -405,6 +405,15 @@ tab) or `"hc"` (a herdr-core terminal, 0.133.0). Set it with `darius profile add
 An attended surface that is not available here runs the ritual headless and says so (`surface-fallback`).
 Attach to an hc run with `hc attach d-<run>`; see "Surfaces" in `docs/concept.md`.
 
+An interactive terminal loses the cost, the limits and the failure classes of a headless run, and a
+key run cannot use it. So to see every unattended run in your list of hc terminals, keep the run
+headless and add a viewer (0.148.0): `watch = "hc"` in a profile, or `darius watch set hc [--workspace
+<project>]` for all profiles that set none. darius then starts `darius run watch <run>` in an hc
+terminal next to the run. The viewer prints the assistant's text and one line per tool call, and
+ends with the sign-off when the run ends. If hc does not answer within 5 seconds, the run goes on
+without a viewer and the report has a `watch-fallback` warning. `darius watch show` prints the
+defaults and the value of each ritual here.
+
 ### Unattended runs: a checkout behind its upstream
 
 A host with a stale checkout would run old ritual definitions from an old `.darius.toml`. Before the
@@ -1024,6 +1033,8 @@ the full reference.
 - `darius update [vX.Y.Z] [--check] [--major] [--hosts h1,h2]`: move this host, or other hosts, to a release.
 - `darius ritual add|list|show|set|pause|resume|retire|reconcile|export`: recurring work with a cadence and a policy. In a v3 project the marker defines it, and `reconcile` mirrors it into the store (`--force` reconciles a checkout older than the store's marker, after a rebase). `export [--write]` builds a v3 marker from a v2 project's rituals.
 - `darius run start|hold|answer|complete|list`: one pass through a ritual.
+- `darius run watch <run> [--project <name>]`: the viewer of a headless run. The runner starts it in an hc terminal when the run is watched (see "Surfaces" in `docs/concept.md`), and you may run it by hand in any terminal. It follows the run, prints the sign-off at the end and exits 0. It takes no input.
+- `darius watch show|set|unset [--workspace <project>] [--json]`: the watch default, whether runs get a viewer in an hc terminal when their profile sets no `watch`. See "Surfaces" in `docs/concept.md`.
 - `darius run ack <run> [--answer N=TEXT ...] [--note TEXT]`: answer a run's questions, one `--answer` per question, or dismiss a run with no answer. The answers reach the next run of the ritual and stay until a run that read them completes.
 - `darius run ack-earlier <run>`: dismiss every older open ask of the same ritual in one call.
 - `darius candle light|list|show|answer|accept|blow-out|relight`: problems that need you, kept by key. See [Candles](#candles).

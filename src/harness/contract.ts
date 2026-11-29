@@ -7,7 +7,7 @@
  */
 
 import type { BoxHarnessPath, HostPort } from "../core/box.ts";
-import type { JsonValue, LoginSetting, Ritual, RunLoginKind } from "../core/model.ts";
+import type { JsonValue, LoginSetting, Ritual, RunLoginKind, WatchSetting } from "../core/model.ts";
 import type { GateScope } from "./gate.ts";
 
 export type HarnessId = "claude";
@@ -72,6 +72,8 @@ export interface ResolvedProfile {
   login?: LoginSetting;
   /** The profile's `max_usd` (0.146.0): the spend limit of one headless run, in USD. */
   maxUsd?: number;
+  /** The profile's `watch` (0.148.0): `hc` or `off`; absent when the profile sets none (src/core/watch-default.ts). */
+  watch?: WatchSetting;
 }
 
 export interface PlanInput {
@@ -87,6 +89,8 @@ export interface PlanInput {
   message?: string;
   /** Go on with this harness session instead of a new one (`darius run resume`). */
   sessionId?: string;
+  /** A new session gets this id (0.148.0), so a viewer knows its transcript. Headless only; never together with `sessionId`. */
+  newSessionId?: string;
 }
 
 /** Facts read from a finished headless run's stdout. Every field may be absent. */
@@ -152,6 +156,13 @@ export interface HarnessAdapter {
   parseResult(stdout: string): ResultFacts;
   /** True when this host still has the session, so `sessionId` can resume it. */
   canResume(sessionId: string): boolean;
+  /**
+   * The file that holds the transcript of a session (0.148.0): the one that exists, else where the
+   * harness will write it for a run in `workDir`. undefined when darius cannot know the path.
+   * `isBox`: the run is in the box, whose home and config dir are the fixed ones. `home` replaces the
+   * user's home (tests: Bun does not re-read HOME).
+   */
+  sessionFile(input: { workDir: string; sessionId: string; isBox: boolean; home?: string }): string | undefined;
   /** The arguments that make the harness print its version (src/runner/harness-check.ts). */
   versionArgs: readonly string[];
   /** The version from that output, or undefined when the output has none. */

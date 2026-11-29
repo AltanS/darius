@@ -232,6 +232,25 @@ commit. A profile's `args` may not hold `--max-budget-usd`. An older darius refu
 keys. Update every host to 0.146.0 or later before you commit a marker with them, and to 0.147.0 or
 later before a `login` holds a list.
 
+## Profile watch
+
+One more key of a `[profiles.<name>]` table (0.148.0, needs `v = 2` or `3`) gives a headless run a
+viewer in an hc terminal. See "Surfaces" in `docs/concept.md`.
+
+| Key | Type | Default | Rule |
+|---|---|---|---|
+| `watch` | `"hc"` or `"off"` | absent | `"hc"`: next to a headless run darius starts `darius run watch <run>` in an hc terminal, and the run stays as it is. `"off"`: no viewer. Absent: the operator's default for the workspace, else the global one (`darius watch set`), else `off`. It has an effect only when the run's surface is `headless`, after any fallback; on `hc` and `herdr` it is ignored. Any other value is a marker error. |
+
+```toml
+[profiles.viewed]
+surface = "headless"
+watch = "hc"
+```
+
+A store profile takes it too (`darius profile add|set <name> --watch hc|off`). An older darius
+refuses the unknown key, in the marker and in a store profile. Update every host to 0.148.0 or later
+before you commit a marker with `watch`, or set it on a store profile.
+
 ## Box keys
 
 Six ritual keys set what a run gets when the host runs it in the box (`[run] sandbox = "box"` in `config.toml`, or no `sandbox` key there: the box is the default since 0.132.0; see the README and "The box" in `docs/concept.md`). On a host with `off` or `mask` they have no effect. They are part of the ritual's definition. A run cannot change them: the box mounts `.darius.toml` read-only.

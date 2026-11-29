@@ -11,7 +11,8 @@
  *
  *   [profiles.opus-skip]               harness, model, effort, permissions,
  *   model = "opus"                     surface, max_turns, args, env_pass,
- *                                      login ("key", "plan" or ["plan", "key"]), max_usd
+ *                                      login ("key", "plan" or ["plan", "key"]), max_usd,
+ *                                      watch ("hc" or "off", 0.148.0)
  *   [defaults]
  *   ritual = "opus-skip"               the profile a ritual uses when it names none
  *   follow_up = "opus-skip"            the profile of `darius run follow-up` (0.47.0)
@@ -150,7 +151,7 @@ import { dirname, join, resolve } from "node:path";
 import { isEmailAddress } from "./email-address.ts";
 import { BOX_NETS, BOX_TOOLS, envPassProblem, hostPortText, parseHostPort, writableProblem, type BoxNet, type BoxTool, type ProtectedDirs } from "./box.ts";
 import type { OwnedKind } from "./kinds.ts";
-import { isRunLoginKind, isSurfaceId, loginOrderProblem, toLoginOrder, type LoginSetting, type Policy, type ProfileFields } from "./model.ts";
+import { isRunLoginKind, isSurfaceId, isWatchSetting, loginOrderProblem, toLoginOrder, type LoginSetting, type Policy, type ProfileFields } from "./model.ts";
 import { parseToml, type TomlDocument, type TomlValue } from "./toml.ts";
 import { isZone } from "./zone.ts";
 
@@ -306,7 +307,7 @@ const ICON_EXAMPLES = 'for example icon = "🎯" or icon = "assets/logo.svg"';
 /** The only valid `kinds` lists, in this order: each one adds a kind to the one before. */
 const VALID_KINDS: readonly (readonly OwnedKind[])[] = [["ritual"], ["ritual", "vigil"], ["ritual", "vigil", "milestone"]];
 const ABSENT_KINDS: readonly OwnedKind[] = ["ritual"];
-const PROFILE_KEYS: ReadonlySet<string> = new Set(["harness", "model", "effort", "permissions", "surface", "max_turns", "args", "env_pass", "login", "max_usd"]);
+const PROFILE_KEYS: ReadonlySet<string> = new Set(["harness", "model", "effort", "permissions", "surface", "max_turns", "args", "env_pass", "login", "max_usd", "watch"]);
 const DEFAULTS_KEYS: ReadonlySet<string> = new Set(["ritual", "follow_up"]);
 const EMAIL_KEYS: ReadonlySet<string> = new Set(["to"]);
 const EMAIL_SECTION = "email";
@@ -403,7 +404,7 @@ function decodeProfile(table: Readonly<Record<string, TomlValue>>, at: { file: s
     if (!isText(value)) throw fail(key, "a string");
     fields[key] = value;
   }
-  const { permissions, surface, max_turns: maxTurns, args, login, max_usd: maxUsd } = table;
+  const { permissions, surface, max_turns: maxTurns, args, login, max_usd: maxUsd, watch } = table;
   if (login !== undefined) fields.login = decodeLogin(login, (why) => fail("login", `"key" or "plan", or a list such as ["plan", "key"]${why}`));
   if (maxUsd !== undefined) {
     const amount = usdAmount(maxUsd);
@@ -417,6 +418,10 @@ function decodeProfile(table: Readonly<Record<string, TomlValue>>, at: { file: s
   if (surface !== undefined) {
     if (!isText(surface) || !isSurfaceId(surface)) throw fail("surface", '"headless", "herdr" or "hc"');
     fields.surface = surface;
+  }
+  if (watch !== undefined) {
+    if (!isText(watch) || !isWatchSetting(watch)) throw fail("watch", '"hc" or "off"');
+    fields.watch = watch;
   }
   if (maxTurns !== undefined) {
     if (!isPositiveInteger(maxTurns)) throw fail("max_turns", "a positive integer");

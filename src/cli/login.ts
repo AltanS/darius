@@ -22,20 +22,18 @@
  * does, and the gate denies the line (src/harness/gate.ts, changesLogin).
  */
 
-import { findMarker, type Marker } from "../core/marker.ts";
+import type { Marker } from "../core/marker.ts";
 import { GLOBAL_SCOPE, workspaceScope } from "../core/keys.ts";
 import { orderWords, readLoginDefaults, setLoginDefault, type LoginDefaultView } from "../core/login-default.ts";
 import { loginOrderProblem, type LoginOrder, type Profile, type Ritual } from "../core/model.ts";
-import { ritualLifecycle } from "../core/due.ts";
-import { readLedger } from "../core/ledger.ts";
 import { GLOBAL_PROJECT, listProjects, openProject, type Project } from "../core/store.ts";
-import { projectWorkdir } from "../core/workdir.ts";
-import { resolveProfile, type RepoProfiles } from "../harness/profile.ts";
+import { resolveProfile } from "../harness/profile.ts";
 import { chooseLogin } from "../runner/login.ts";
 import { planLoginWords } from "../runner/plan-login.ts";
 import { errorMessage } from "../runtime.ts";
 import type { LoginStatus } from "../web/api.ts";
 import { collectLogin } from "../web/login.ts";
+import { hereProject, projectMarker, repoProfiles, unretiredSlugs } from "./project-view.ts";
 import { UsageError, type Command, type ParsedArgs } from "./registry.ts";
 
 const VERBS = "show | set | unset";
@@ -102,36 +100,6 @@ function when(at: string): string {
   return `${at.slice(0, 16).replace("T", " ")} UTC`;
 }
 
-/** The project `show` reports on: `--project`, else the marker of the checkout here; null outside one. */
-function hereProject(args: ParsedArgs): string | null {
-  const named = args.flags.project;
-  if (named !== undefined && named !== true && named !== false && named !== "") return named;
-  try {
-    return findMarker(process.cwd())?.project ?? null;
-  } catch {
-    return null;
-  }
-}
-
-/** Where a run of the project finds its marker on this host, as run-due finds it: the marker, or why there is no checkout here. */
-type ProjectMarker = { marker: Marker | null } | { missing: string };
-
-function projectMarker(project: Project): ProjectMarker {
-  try {
-    const where = projectWorkdir(project, readLedger(project));
-    return "missing" in where ? { missing: where.detail } : { marker: where.marker };
-  } catch (cause) {
-    return { missing: errorMessage(cause) };
-  }
-}
-
-function repoProfiles(marker: Marker | null): RepoProfiles | null {
-  if (marker === null) return null;
-  const repo: RepoProfiles = { profiles: marker.profiles, file: marker.file };
-  if (marker.defaultRitual !== undefined) repo.defaultRitual = marker.defaultRitual;
-  return repo;
-}
-
 /** The rituals of a project and, when its checkout is not on this host, why their order is not known here. */
 interface ProjectLogins {
   project: string;
@@ -152,12 +120,6 @@ function projectLogins(name: string, defaults: LoginDefaultView): ProjectLogins 
   const slugs = unretiredSlugs(project);
   if ("missing" in found) return { project: name, noCheckout: found.missing, rituals: slugs.map((slug) => ({ slug, order: null, from: "unknown" })) };
   return { project: name, rituals: ritualLogins(slugs, { project, marker: found.marker, defaults }) };
-}
-
-/** The rituals that can still run. A retired ritual is terminal and never runs, so it has no login order to show. */
-function unretiredSlugs(project: Project): string[] {
-  const ledger = readLedger(project);
-  return project.listItems("ritual").filter((slug) => ritualLifecycle(ledger, slug) !== "retired");
 }
 
 function ritualLogins(slugs: string[], input: { project: Project; marker: Marker | null; defaults: LoginDefaultView }): RitualLogin[] {

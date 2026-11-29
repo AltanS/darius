@@ -2,6 +2,27 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.148.0] - 2026-11-29
+
+### Added
+
+- **A headless run whose watch value is `hc` gets a viewer in an hc terminal.** A profile's `watch = "hc"` (or an operator default) starts `darius run watch <run>` in a herdr-core terminal next to a headless run, so the phone app that lists the terminals of an hc core shows the run. The run stays headless in every respect: it keeps its cost, its limits, its failure classes and the plan-to-key fall-over, and a key run can be watched. `watch = "off"` starts none. On the surfaces `hc` and `herdr` the key is ignored.
+- **`darius run watch <run> [--project <name>]`.** The viewer, also for a person in any terminal. It prints a header (project, ritual, run id, login, start time), then each assistant text block of the Claude transcript (clipped to 600 characters) and one line per tool call (`tool Bash: date`), never a tool result, and the lines darius writes for the run (`run.log`, and the gate log's deny and hold decisions). When the run is complete, failed or held it prints the sign-off banner of `run complete` and exits 0. It exits by itself at the run's timeout plus 2 minutes, quietly on SIGTERM and SIGINT, and answers a typed line once: it takes no input.
+- **A viewer that cannot start never fails a run.** The whole hc exchange has 5 seconds. Any failure is one `run.log` line and a `watch-fallback` warning in the batch report, and the run goes on without a viewer.
+- **The status in the phone app.** In a terminal the viewer reports `working`, then `done`, `blocked` (a held run) or `error` to hc with an OSC 7501 sequence, as app `darius`, and stays 2 seconds so the report can be read.
+- **Operator watch defaults.** `darius watch set hc|off [--workspace <project>]` and `darius watch unset` set what a run takes when its profile sets no `watch`. Each change is one `watch.default` line in `_global`, so it syncs. Precedence: profile, workspace default, global default, `off`. A run cannot change it: the CLI refuses inside a run, and the gate denies the line. `darius watch show [--json]` prints the defaults, whether an hc core answers here, and each ritual of the project here with its value and origin.
+- **`darius profile add|set --watch hc|off`** for store profiles. An older darius refuses the key, in the marker and in a store profile: update every host to 0.148.0 before you use it.
+- **A named transcript.** A new session of a watched run gets `--session-id <uuid>`, so the transcript path is known before the run ends (`~/.claude/projects/<work dir>/<uuid>.jsonl`). The terminal carries it as the label `claude.session_file`, with `darius_project`, `darius_ritual`, `darius_run`, `darius_watch`, `herdr.space` and `herdr.tab`. A resume goes on with its own session. After the run darius checks that the result's `session_id` is the one it passed, and writes one `run.log` line when it is not.
+- **`darius doctor` warns when a ritual of the project here would get a viewer and no hc core answers**: its watch value resolves to `hc` by the real precedence on a headless surface. Outside a project it warns when the global default is `hc`. Any hc call starts a core when none runs (`hc server status` too, checked on hc 0.1.14), so the check may start one.
+
+### Changed
+
+- **The dry run names the viewer** when it is on, for example `headless, watched in hc (global default), plan login`. `--json` adds `watch` and `watchFrom`.
+- **The hc client is shared.** The JSON-RPC call, the availability check and the removal of recorded terminals moved from `src/surface/hc.ts` to `src/surface/hc-rpc.ts`. The hc surface behaves as before.
+- **A finished run's viewer terminal is removed by the rule of the hc surface**: when a newer run of the ritual started, or the run ended over 48 hours ago. The terminals `watch.json` records go only when their `darius_run` label names the run. A watched run also loses every terminal that carries both `darius_watch=1` and `darius_run=<run>`, found with one list call per pass, so a terminal hc created after the 5 s limit does not stay as an orphan.
+- **The viewer prints no control byte.** Every line of a transcript, a log, the ledger or the marker loses ESC, BEL and the other control characters first, then has secrets masked, then is clipped. A forged OSC 7501 status or an OSC 52 clipboard write in a model's text cannot reach the terminal. Only the viewer's own status report bypasses it.
+- **The viewer follows a resumed run from where the launch began** (the sizes of `run.log` and the gate log are in `watch-run.json`), looks for the transcript by its session id in every projects folder when the predicted file is missing after 10 s, and reads the files once more 1.5 s after it sees the end. `DARIUS_WATCH_LIMIT_MS` is at most 30 s.
+
 ## [0.147.1] - 2026-11-29
 
 ### Changed

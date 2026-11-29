@@ -446,6 +446,10 @@ environment has them.
 A key run is always headless. When the profile asks for a herdr tab or an hc terminal, the run
 falls back to headless, and the report says so.
 
+A watched run (`watch = "hc"`, see "Surfaces" in `docs/concept.md`) stays headless, so a key run can
+be watched too: its viewer is a separate terminal that never holds the key. The run keeps its login,
+its cost and its limit.
+
 A plan run in an hc terminal outside the box starts the harness through `env -u` for those two
 variables, because the terminal gets the environment of the hc core. A plan run in a herdr tab
 outside the box cannot drop them: herdr starts the harness from the tab's shell. The batch report
@@ -463,7 +467,8 @@ the login of the ritual that asked for it.
 
 To see the login before a run starts, use `darius run now <slug> --dry-run`. Its line ends with
 the login and the spend limit, for example `headless, key 0123456789ab (global), limit 5 USD`, or
-`headless, plan login, limit 2 USD`. An operator default names its origin, and a passed-over source
+`headless, plan login, limit 2 USD`. A run with a viewer says so after the surface (0.148.0):
+`headless, watched in hc (global default), plan login`. An operator default names its origin, and a passed-over source
 comes last: `headless, plan login (workspace default)`, or `headless, key 0123456789ab (global,
 global default), limit 5 USD (plan login passed over: plan-limit until 2026-12-02 02:00)`. A run that
 would skip names the skip reason instead, such as `no-key` or `budget-used-up`. A dry run reads the

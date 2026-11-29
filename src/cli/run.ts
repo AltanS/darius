@@ -42,6 +42,8 @@
  *                  These three run on the ritual's host only, and refuse
  *                  elsewhere with the ssh command; `--on HOST` forwards
  *                  them over ssh (0.50.0).
+ *   run watch <run>   the viewer of a headless run (src/cli/run-watch.ts, 0.148.0):
+ *                  follows the run, prints its end, exits 0. Read only.
  *
  * RUN IDENTITY. A run's id is a ULID minted with `ulid()` at `run start` and
  * carried as the `run` payload field on every ledger line about it,
@@ -86,9 +88,12 @@ import { askBroker, boxBrokerSocket } from "../core/box-broker.ts";
 import { clean } from "../tui/text.ts";
 import { readStdin } from "./args.ts";
 import { forwardOn, runFollowUp, runNow, runResume } from "./run-due.ts";
+import { runWatchVerb } from "./run-watch.ts";
 import { NotFoundError, UsageError, type Command, type ParsedArgs } from "./registry.ts";
 
-const VERBS = "start | hold | answer | resume | complete | ack | ack-earlier | list | show | proposal | now | follow-up";
+/** The verbs a working session uses: the skill's table lists these. `watch` is for a person's terminal and the runner's viewer. */
+const SESSION_VERBS = "start | hold | answer | resume | complete | ack | ack-earlier | list | show | proposal | now | follow-up";
+const VERBS = `${SESSION_VERBS} | watch`;
 const PROPOSAL_FIELDS = ["proposed", "current", "why", "effect"] as const;
 const OUTCOMES = ["complete", "failed", "abandoned"] as const;
 type Outcome = (typeof OUTCOMES)[number];
@@ -771,7 +776,7 @@ export const runCommand: Command = {
   name: "run",
   summary: "ritual runs; ack takes --answer N=TEXT; proposal prints an approved text",
   audience: "session",
-  usage: `run ${VERBS.replaceAll(" | ", "|")}`,
+  usage: `run ${SESSION_VERBS.replaceAll(" | ", "|")}`,
   async run(args: ParsedArgs): Promise<number> {
     const verb = args.positional[0];
     const broker = verb === "hold" || verb === "complete" ? boxBrokerSocket() : undefined;
@@ -801,6 +806,8 @@ export const runCommand: Command = {
         return runResume(args);
       case "follow-up":
         return runFollowUp(args);
+      case "watch":
+        return runWatchVerb(args);
       default:
         throw new UsageError(`run needs a verb: ${VERBS}`);
     }
