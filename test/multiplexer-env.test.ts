@@ -84,15 +84,25 @@ test("buildEnv, the environment of a headless run and of the gate check, carries
 });
 
 test("the box environment carries none of the markers", async () => {
-  await withMarkers(() => {
-    const workDir = join(SANDBOX, "work");
-    mkdirSync(workDir, { recursive: true });
-    const facts = hostBoxFacts({ workDir });
-    assert.deepEqual(markersIn(facts.env), []);
-    assert.equal(facts.env.HOME, process.env.HOME);
-    assert.ok((facts.env.PATH ?? "").length > 0);
-    assert.equal(facts.env.HERDR_BIN_PATH, "/opt/herdr/bin/herdr");
-  });
+  // The box needs a runtime dir; a build sandbox has none, so the test makes its own and restores the variable.
+  const runtime = join(SANDBOX, "runtime");
+  mkdirSync(runtime, { recursive: true, mode: 0o700 });
+  const savedRuntime = process.env.XDG_RUNTIME_DIR;
+  process.env.XDG_RUNTIME_DIR = runtime;
+  try {
+    await withMarkers(() => {
+      const workDir = join(SANDBOX, "work");
+      mkdirSync(workDir, { recursive: true });
+      const facts = hostBoxFacts({ workDir });
+      assert.deepEqual(markersIn(facts.env), []);
+      assert.equal(facts.env.HOME, process.env.HOME);
+      assert.ok((facts.env.PATH ?? "").length > 0);
+      assert.equal(facts.env.HERDR_BIN_PATH, "/opt/herdr/bin/herdr");
+    });
+  } finally {
+    if (savedRuntime === undefined) delete process.env.XDG_RUNTIME_DIR;
+    else process.env.XDG_RUNTIME_DIR = savedRuntime;
+  }
 });
 
 /** A fake `claude`: a version for the probe, `auth status` for the login probe, and an env dump for a model call. */
