@@ -2,6 +2,31 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.151.0] - 2026-11-30
+
+Rollout: a darius before 0.151.0 reads the new `run.cost` fields as unknown and ignores them, and it sums `cost_usd` as before, so mixed hosts agree on new lines. Held-and-resumed runs before 0.151.0 are counted too high: their second `run.cost` line holds the whole session's figure, so the run's cost and the key's monthly spend count the first part twice. Old lines are not rewritten.
+
+### Added
+
+- **darius stops a session whose run has ended.** A headless session can stay alive after it completed or held the run, for example while a background command runs, and it then held the batch until the run timeout. Now, once the run's phase in the ledger is closed or held and a turn ended after that, darius waits 5 s for the process to exit, then stops its group (SIGTERM, then SIGKILL after 5 s). When no turn ends within 120 s of the phase change, darius stops it anyway. darius reads the phase at most every 2 s and at each turn end, and parses the ledger only when its files changed. The stop is not a failure: the run keeps its outcome. Background commands stay allowed.
+- **`stopped: "after-run-end"`** on the `run.cost` line and on the batch report entry of a run whose session darius stopped. The text report adds a note, not a warning, and never reads "claude exit none" for it. `darius run show` prints "session: the session stayed alive after the run ended, so darius stopped it; the run keeps its outcome", and `run show --json` has `stopped`.
+- **`ended` on every `run.cost` line:** `clean` when the process ended with an exit code that is not 137, with no signal and no spawn error, else `killed`. Claude Code saves a session's cost total only on a clean end, so the next resume reads it.
+- **A new cost source, `partial`.** A session stopped by the 120 s rule may have had a turn in flight, so its figure may be too low. The budget and the run's cost count it as a real number. `darius run show` prints "partial" after the cost, and `run show --json` and `run list --json` carry `isPartial: true`.
+- **A stop ends the harness first.** At the run timeout and at the end of a session, darius takes the launch's process tree from /proc and sends SIGTERM to the harness process itself: the child, or the first process behind the sandbox prefix that is not bwrap (in the box, `darius box enter`, which passes it on). After up to 3 s the group gets SIGTERM, 5 s later SIGKILL, and last every process of the tree that is still alive gets SIGKILL. With no /proc it is the group signal as before.
+- **New `run.cost` fields:** `results` (how many results the harness gave), `api_ms` (the harness's API time for this process), `session_id`, `session_total_usd` and `session_api_ms` (the raw figures the harness gave for its whole session).
+
+### Changed
+
+- **The headless launch reads the stream.** `claude` starts with `--output-format stream-json --verbose` (with `-p`, stream-json needs `--verbose`). darius reads stdout line by line while the process runs and keeps only a 16 KB tail for the failure blob; it no longer holds the first megabyte of stdout. A line over 1 MB is not parsed, except a line that ends a turn (a `result` event, read from its first characters), which may grow to 32 MB; one that grows past that counts as a turn end, and the cost is `partial`. Output that is one JSON object, as the json format printed it, still works, but only an object with no `type` or with `type` `result`. The harness check reads the stream the same way. The adapter contract has `outputReader()` in place of `parseResult()`: `line`, `endsTurn`, `missed` and `facts`.
+- **The facts of a run come from every result.** Claude Code gives a result at the end of each turn, and a session that wakes up for a background command gives another one (measured on 2.1.332). The cost is `total_cost_usd` of the last result, the turns are the sum of `num_turns` over all results, and failure classification reads the last result. If any result says `error_max_turns`, the reason is `turn-limit`.
+- **`duration_ms` on `run.cost` is the wall time darius measured** for the whole process. Before, it was the harness's figure for its last turn only.
+
+### Fixed
+
+- **A held-and-resumed run counted its first part twice.** `total_cost_usd` counts the whole session, also the part before a `--resume`, but Claude Code saves that total only when a process ends cleanly (by itself, or exit 143 after its own SIGTERM); after a SIGKILL a resume starts from the last clean total, or from 0 (measured on 2.1.332). The line of a resumed session now holds the figure minus the `session_total_usd` of the latest earlier line of the run and session that is not `ended: "killed"` (a line without `ended` counts as clean; a line without `session_total_usd` gives its `cost_usd`). With no such line, or for a fresh session, the baseline is 0. A figure below the baseline is recorded as it is. A line without `session_id` counts as the resumed session unless a later `run.resumed` says the session changed. The key's monthly spend and the spend limit of the next key run follow from the corrected lines. `--max-budget-usd` is unchanged: it counts only the spend of this process (measured).
+- **Behind bwrap a stopped harness got SIGKILL with no grace.** The group SIGTERM killed bwrap first, and `--die-with-parent` then killed the harness, so Claude Code saved no cost total, and in the mask a background command lived on. Now the harness gets the SIGTERM first and exits 143.
+- **A session that woke up again under-counted its turns and time.** The json format reported only the last turn.
+
 ## [0.150.0] - 2026-11-29
 
 Rollout: every host keeps its own block, decided from the runs it started and written as `ritual.blocked` in the project ledger. A darius that is not updated ignores the `ritual.blocked` and `ritual.unblocked` lines and the `reason` field: it never blocks, never skips a blocked ritual and keeps starting it. Update all hosts together.

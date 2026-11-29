@@ -306,6 +306,15 @@ function ledgerSignature(paths: readonly string[]): string | null {
 }
 
 /**
+ * A cheap stamp of the project's ledger files (0.151.0): equal stamps mean equal lines. null when
+ * a file went away during the look; read the ledger then. The headless surface uses it to read a
+ * run's phase every 2 s without parsing the ledger each time.
+ */
+export function ledgerStamp(project: Project): string | null {
+  return ledgerSignature(ledgerPaths(project));
+}
+
+/**
  * Every line from every host dir, open and closed chunks, deduped by id, sorted by id. With the
  * cache on, a ledger whose files did not change since the last read comes from memory, as a new
  * array of the same line objects.

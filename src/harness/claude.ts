@@ -29,7 +29,7 @@ import { join } from "node:path";
 
 import { BoxError, type BoxHarnessPath, type HostPort } from "../core/box.ts";
 import type { JsonValue, Policy } from "../core/model.ts";
-import type { DenyOutput, HarnessAdapter, HarnessLaunch, PlanInput, ResolvedProfile, ResultFacts, ToolCall, ToolClass } from "./contract.ts";
+import type { DenyOutput, HarnessAdapter, HarnessLaunch, OutputReader, PlanInput, ResolvedProfile, ResultFacts, ToolCall, ToolClass } from "./contract.ts";
 import { allowsSubagents, type GateScope } from "./gate.ts";
 
 /** The subagent tool's names; older builds call it Task. */
@@ -188,6 +188,8 @@ function firstMessage(input: PlanInput): string {
 
 /**
  * The claude argv. Headless, `-p` and the short user message come first.
+ * Since 0.151.0 headless reads the stream (`stream-json`, one event per line),
+ * which needs `--verbose` with `-p` (Claude Code 2.1.332: without it, exit 1).
  * The two tool lists are variadic, so they go last, where the next `--flag`
  * or the end of argv closes them. Interactive has no `-p`, no JSON output
  * and no turn limit (a print-mode flag); the surface's timeout bounds it.
@@ -197,7 +199,7 @@ function firstMessage(input: PlanInput): string {
 function buildArgv(input: PlanInput, settings: string, mode: "headless" | "interactive"): string[] {
   const { policy } = input.ritual;
   const { profile } = input;
-  const argv = mode === "headless" ? ["-p", firstMessage(input), "--output-format", "json"] : [];
+  const argv = mode === "headless" ? ["-p", firstMessage(input), "--output-format", "stream-json", "--verbose"] : [];
   if (input.sessionId !== undefined) argv.push("--resume", input.sessionId);
   // 0.148.0: a watched run names its new session, so the viewer knows the transcript before the run ends.
   if (mode === "headless" && input.sessionId === undefined && input.newSessionId !== undefined) argv.push("--session-id", input.newSessionId);
@@ -351,6 +353,75 @@ function parseResultObject(stdout: string): { readonly [key: string]: JsonValue 
   }
 }
 
+/**
+ * The start of a `result` event line. Claude Code 2.1.332 writes `duration_api_ms` as the first key of a result
+ * and `type` near the end, after the result text (measured, 2026-11-29 and 2026-11-30), so a long result does not
+ * show its type in the first characters. Both forms count.
+ */
+const RESULT_HEAD = /^\s*\{"(?:type"\s*:\s*"result"|duration_api_ms"\s*:)/u;
+
+/** One line of the stream as a JSON object, or null for any other line (noise, a cut line, a list). */
+function streamEvent(line: string): { readonly [key: string]: JsonValue } | null {
+  const text = line.trim();
+  if (!text.startsWith("{")) return null;
+  return parseResultObject(text);
+}
+
+/**
+ * Reads Claude Code's `--output-format stream-json` (0.151.0). Measured on 2.1.332, 2026-11-29: a
+ * `result` event comes at the end of EACH turn, also while the process stays alive for a background
+ * command, and a session that wakes up gives another one. In a result `num_turns` and `duration_ms`
+ * count since the last result; `total_cost_usd` and `duration_api_ms` count the whole process, and
+ * after a `--resume` the whole session. So the turns are summed and the cost is the last figure.
+ * The session id comes from the `system` `init` event, and from a result. Every other event is
+ * ignored. Output with no result event is read as one JSON object, as the json format printed it.
+ */
+function claudeReader(): OutputReader {
+  let last: { readonly [key: string]: JsonValue } | null = null;
+  let results = 0;
+  let turns: number | undefined;
+  let isTurnLimit = false;
+  let isMissed = false;
+  let initSession: string | undefined;
+  const read = (event: { readonly [key: string]: JsonValue }): void => {
+    results += 1;
+    last = event;
+    if (isJsonNumber(event.num_turns)) turns = (turns ?? 0) + event.num_turns;
+    if (event.subtype === "error_max_turns") isTurnLimit = true;
+  };
+  return {
+    line(text: string): boolean {
+      const event = streamEvent(text);
+      if (event === null) return false;
+      if (event.type === "system" && event.subtype === "init" && isJsonText(event.session_id)) initSession ??= event.session_id;
+      if (event.type !== "result") return false;
+      read(event);
+      return true;
+    },
+    endsTurn(head: string): boolean {
+      return RESULT_HEAD.test(head);
+    },
+    missed(): void {
+      isMissed = true;
+    },
+    facts(tail: string): ResultFacts {
+      // An older harness printed one object, the result; any other single object (an init line alone) is no result.
+      const single = results === 0 && !isMissed ? parseResultObject(tail) : null;
+      if (single !== null && (single.type === undefined || single.type === "result")) read(single);
+      const result: { readonly [key: string]: JsonValue } | null = last;
+      const facts: ResultFacts = { result, results };
+      const sessionId = result !== null && isJsonText(result.session_id) ? result.session_id : initSession;
+      if (sessionId !== undefined) facts.sessionId = sessionId;
+      if (result !== null && isJsonNumber(result.total_cost_usd)) facts.totalUsd = result.total_cost_usd;
+      if (result !== null && isJsonNumber(result.duration_api_ms)) facts.totalApiMs = result.duration_api_ms;
+      if (turns !== undefined) facts.turns = turns;
+      if (isTurnLimit) facts.isTurnLimit = true;
+      if (isMissed) facts.isMissed = true;
+      return facts;
+    },
+  };
+}
+
 // --- the adapter ----------------------------------------------------------------------
 
 export const claudeHarness: HarnessAdapter = {
@@ -427,15 +498,7 @@ export const claudeHarness: HarnessAdapter = {
     tool_input: { command: "true" },
   }),
 
-  parseResult(stdout: string): ResultFacts {
-    const result = parseResultObject(stdout);
-    const facts: ResultFacts = { result };
-    if (result !== null && isJsonText(result.session_id)) facts.sessionId = result.session_id;
-    if (result !== null && isJsonNumber(result.total_cost_usd)) facts.costUsd = result.total_cost_usd;
-    if (result !== null && isJsonNumber(result.num_turns)) facts.turns = result.num_turns;
-    if (result !== null && isJsonNumber(result.duration_ms)) facts.durationMs = result.duration_ms;
-    return facts;
-  },
+  outputReader: claudeReader,
 
   canResume: hasSession,
   sessionFile,

@@ -29,7 +29,7 @@ import { ledgerAlerts } from "../src/core/alerts.ts";
 import { loadConfigIfPresent } from "../src/core/config.ts";
 import type { CheckRequest, CheckResponse, FetchImpl } from "../src/core/key-providers.ts";
 import { keyDoctorLines } from "../src/core/key-doctor.ts";
-import { fingerprint, GLOBAL_SCOPE, keysFile, loginBlockOf, Secret, setBudget, setKey, workspaceScope } from "../src/core/keys.ts";
+import { fingerprint, GLOBAL_SCOPE, keysFile, loginBlockOf, monthSpend, Secret, setBudget, setKey, workspaceScope } from "../src/core/keys.ts";
 import { appendLine, hostId, readLedger } from "../src/core/ledger.ts";
 import { decodeMarker } from "../src/core/marker.ts";
 import type { JsonValue, LedgerLine, Policy, Ritual } from "../src/core/model.ts";
@@ -286,7 +286,11 @@ test("no key and no login field: the run uses the plan login with one warning, a
   assert.equal(cost?.key, undefined);
   assert.equal(cost?.provider, "anthropic");
   assert.equal(cost?.turns, 3);
-  assert.equal(cost?.duration_ms, 4567);
+  assert.ok(Number.isInteger(cost?.duration_ms), "a whole number of milliseconds");
+  assert.notEqual(cost?.duration_ms, 4567, "0.151.0: the wall time darius measured, not the harness's figure for its last turn");
+  assert.equal(cost?.results, 1);
+  assert.equal(cost?.session_total_usd, 0.0123);
+  assert.equal(cost?.session_id, "fake-session");
 });
 
 test("a global key and no login field: the key goes into the harness child's environment only, the other logins are removed, and run.cost names the key", async () => {
@@ -1076,4 +1080,45 @@ test("dry run, from 80 percent: the limit is the budget left, and no alert goes 
   assert.equal(globalLinesOf("alert.sent").length, sent, "a dry run records no alert.sent line (the ledger size check holds too)");
   const report: BatchReport = JSON.parse((await dryRun("dl-warn", ["--json"])).stdout);
   assert.equal(report.alerts?.length, 1, "the report lists the alert a real run would send, once");
+});
+
+// --- 0.151.0: a resumed session does not count its first part twice ---------------------------
+
+/** A session file of `id`, so the adapter can resume it (src/harness/claude.ts, hasSession). */
+function keepSession(id: string): void {
+  const dir = join(process.env.CLAUDE_CONFIG_DIR ?? "", "projects", "-some-checkout");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${id}.jsonl`), "{}\n");
+}
+
+test("a held run resumed in the same session: the second run.cost line is the delta, the run's cost is the session total, and the key's budget counts it once", async () => {
+  freshLogins();
+  const secret = await globalKey();
+  const project = "lk-resume-delta";
+  seedRitual(project, "heartbeat", { ...POLICY, mode: "act" });
+  fake("hold", { ...OK_RESULT, total_cost_usd: 0.01, duration_api_ms: 1000 });
+  const held = only(await batch(project));
+  assert.equal(held.end, "held", JSON.stringify(held));
+  assert.equal(held.costUsd, 0.01);
+  keepSession("fake-session");
+  try {
+    assert.equal((await runCli(runCommand, ["answer", String(held.run), "1", "yes", "--project", project])).code, 0);
+    fake("complete", { ...OK_RESULT, total_cost_usd: 0.025, duration_api_ms: 2500 });
+    const resumed = await runCli(runCommand, ["resume", String(held.run), "--project", project, "--json"]);
+    const entry = JSON.parse(resumed.stdout).projects[0].rituals[0];
+    assert.equal(entry.end, "complete", resumed.stdout);
+    assert.equal(entry.costUsd, 0.015, "the batch report has the cost of this process");
+  } finally {
+    rmSync(join(process.env.CLAUDE_CONFIG_DIR ?? "", "projects"), { recursive: true, force: true });
+  }
+  const costs = linesOf(project, "run.cost").filter((line) => line.run === held.run);
+  assert.deepEqual(costs.map((line) => line.session_total_usd), [0.01, 0.025], "the raw figure the harness gave");
+  assert.equal(costs[0]?.cost_usd, 0.01);
+  assert.ok(Math.abs(Number(costs[1]?.cost_usd) - 0.015) < 1e-9, String(costs[1]?.cost_usd));
+  assert.deepEqual(costs.map((line) => line.api_ms), [1000, 1500], "the API time of each process");
+  assert.ok(costs.every((line) => line.session_id === "fake-session"));
+  const view = viewRun(readLedger(openProject(project)), String(held.run));
+  assert.ok(Math.abs((view.cost?.usd ?? 0) - 0.025) < 1e-9, JSON.stringify(view.cost));
+  const spent = monthSpend(readLedger(openProject(project)), fingerprint(secret), new Date(), 1);
+  assert.ok(Math.abs(spent - 0.025) < 1e-9, `the budget sum is the run's cost, not 0.035: ${String(spent)}`);
 });

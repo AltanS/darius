@@ -87,6 +87,8 @@ export interface RitualEntry {
   surface?: string;
   /** Things the operator should know that did not stop the run, such as a surface fallback. */
   warnings?: string[];
+  /** darius stopped the session because its run had ended (0.151.0): a note, not a warning. The run keeps the outcome it handed in. */
+  stopped?: "after-run-end";
   /** The counts of the run's result block (0.22.0). */
   result?: ResultSummary;
   /** How the run logged in (0.146.0, src/runner/login.ts): `key` or `plan`. */
@@ -266,7 +268,7 @@ function describeEnd(entry: RitualEntry, project: string): string {
   }
   if (entry.end === "failed") {
     if (entry.failure !== undefined && entry.detail !== undefined) return `failed, ${entry.failure}: ${entry.detail} (run ${run})`;
-    const why = entry.timedOut === true ? "timed out" : `claude exit ${String(entry.exitCode ?? "none")}`;
+    const why = entry.timedOut === true ? "timed out" : entry.stopped !== undefined ? "darius stopped the session after the run ended" : `claude exit ${String(entry.exitCode ?? "none")}`;
     if (entry.runReason !== undefined) return `failed, ${entry.runReason} (${why}): ${REASON_WORDS[entry.runReason]} Findings blob on run ${run}`;
     return `failed (${why}); findings blob on run ${run}`;
   }
@@ -344,7 +346,8 @@ function describeEntry(entry: RitualEntry, project: string): string {
   }
   const mark = entry.end === "complete" ? "✓" : "!";
   const resumed = entry.resumed === true ? "resumed, " : entry.followUpOf === undefined ? "" : `follow-up of ${entry.followUpOf}, `;
-  return `${mark} ${entry.slug}: ${resumed}${describeEnd(entry, project)}${warnings}`;
+  const stopped = entry.stopped === undefined ? "" : "; note: the session stayed alive after the run ended, so darius stopped it";
+  return `${mark} ${entry.slug}: ${resumed}${describeEnd(entry, project)}${stopped}${warnings}`;
 }
 
 /** `✓ claude 2.1.286: gate check passed on host-a ($0.0040)`. A check that ran is always news. */

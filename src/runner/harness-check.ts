@@ -44,12 +44,12 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 
 import { appendLine, hostId, readLedger, type LedgerLineInput } from "../core/ledger.ts";
-import { costLine, RUN_COST, type CostFacts } from "../core/run-cost.ts";
+import { costLine, endKind, RUN_COST, type CostFacts, type EndKind } from "../core/run-cost.ts";
 import type { JsonValue, LedgerLine, Ritual } from "../core/model.ts";
 import type { Project } from "../core/store.ts";
 import { localToday } from "../core/sweep.ts";
 import { ulid } from "../core/ulid.ts";
-import type { HarnessAdapter, ResolvedProfile } from "../harness/contract.ts";
+import type { HarnessAdapter, ResolvedProfile, ResultFacts } from "../harness/contract.ts";
 import { errorMessage } from "../runtime.ts";
 import { launchHeadless, type LaunchResult } from "../surface/headless.ts";
 import { withRunSandbox, type RunSandbox, type SandboxRequest } from "./box-launch.ts";
@@ -283,6 +283,8 @@ export async function runHarnessCheck(input: {
       login: boxLogin(login),
     };
     const checkLogin = login;
+    // 0.151.0: the check reads the stream as a run does; it has no run in a project ledger, so nothing stops it before exit or timeout.
+    const reader = harness.outputReader();
     const sandboxed = await withRunSandbox(request, async (sandbox): Promise<{ broken: string } | { result: LaunchResult }> => {
       state = sandbox.state;
       boxed.isBox = sandbox.isBox;
@@ -291,7 +293,7 @@ export async function runHarnessCheck(input: {
       const isBox = sandbox.state === "box";
       const childEnv = harnessEnv(env, checkLogin, !isBox);
       const stdin = isBox ? boxSecretInput(checkLogin) : undefined;
-      return { result: await launchHeadless({ bin, argv: launch.headless, cwd, env: childEnv, timeoutMs: input.timeoutMs ?? CHECK_TIMEOUT_MS, sandbox: sandbox.prefix, stdin }) };
+      return { result: await launchHeadless({ bin, argv: launch.headless, cwd, env: childEnv, timeoutMs: input.timeoutMs ?? CHECK_TIMEOUT_MS, sandbox: sandbox.prefix, stdin, reader }) };
     });
     if ("boxBroken" in sandboxed) {
       // Nothing ran, so nothing was checked: no ledger line, and the next batch tries again.
@@ -307,9 +309,10 @@ export async function runHarnessCheck(input: {
     const outcome = sandboxed.ran;
     if ("result" in outcome) {
       const { result } = outcome;
-      const facts = harness.parseResult(result.stdout);
-      if (facts.costUsd !== undefined) check.costUsd = facts.costUsd;
-      recordCheckCost(global, { run, who: input.who, login, model: profile.model, facts, durationMs: result.durationMs, limitUsd: profile.maxUsd });
+      // A fresh session that keeps nothing on disk: its figure is the cost of this process.
+      const facts = reader.facts(result.stdout);
+      if (facts.totalUsd !== undefined) check.costUsd = facts.totalUsd;
+      recordCheckCost(global, { run, who: input.who, login, model: profile.model, facts, durationMs: result.durationMs, ended: endKind(result), limitUsd: profile.maxUsd });
       const failure = result.spawnError === undefined ? classifyFailure({ result: facts.result, login: login.kind, timedOut: result.timedOut, limitUsd: profile.maxUsd }, new Date()) : undefined;
       const denied = deniedShell(files.dir);
       const isDenied = denied.main || denied.subagent;
@@ -364,12 +367,21 @@ export async function runHarnessCheck(input: {
 }
 
 /** The check's `run.cost` line in `_global`: a check is a model call, and a key's budget counts it. A failed write is quiet. */
-function recordCheckCost(global: Project, at: { run: string; who: string; login: RunLogin; model: string | undefined; facts: { costUsd?: number; turns?: number; durationMs?: number }; durationMs: number; limitUsd?: number | undefined }): void {
-  const spent: CostFacts = { login: at.login.kind, provider: HARNESS_PROVIDER, durationMs: at.facts.durationMs ?? at.durationMs };
+function recordCheckCost(global: Project, at: { run: string; who: string; login: RunLogin; model: string | undefined; facts: ResultFacts; durationMs: number; ended: EndKind; limitUsd?: number | undefined }): void {
+  const spent: CostFacts = { login: at.login.kind, provider: HARNESS_PROVIDER, durationMs: at.durationMs, results: at.facts.results };
   const print = loginKey(at.login);
   if (print !== undefined) spent.key = print;
   if (at.model !== undefined) spent.model = at.model;
-  if (at.facts.costUsd !== undefined) spent.costUsd = at.facts.costUsd;
+  if (at.facts.totalUsd !== undefined) {
+    spent.costUsd = at.facts.totalUsd;
+    spent.sessionTotalUsd = at.facts.totalUsd;
+  }
+  if (at.facts.totalApiMs !== undefined) {
+    spent.apiMs = at.facts.totalApiMs;
+    spent.sessionApiMs = at.facts.totalApiMs;
+  }
+  if (at.facts.sessionId !== undefined) spent.sessionId = at.facts.sessionId;
+  spent.ended = at.ended;
   if (at.facts.turns !== undefined) spent.turns = at.facts.turns;
   if (at.limitUsd !== undefined) spent.limitUsd = at.limitUsd;
   try {

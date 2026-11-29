@@ -1,7 +1,7 @@
 /**
  * Why a run failed on its login or on a limit (0.146.0, GitHub issue 3). After a
  * run that the harness ended without completing or holding, darius reads the
- * harness's final result object (Claude Code's `--output-format json`) and names
+ * harness's final result object (Claude Code's last `result` event) and names
  * one of five reasons:
  *
  *   key-rejected  the provider refused the API key (401 or 403 on a key run).
@@ -304,6 +304,8 @@ export interface ReasonFacts {
   timedOut: boolean;
   /** The harness's final result object; only `subtype` and `is_error` are read. */
   result: { readonly [key: string]: JsonValue } | null;
+  /** Some result of the process, not only the last, said the turns ran out (0.151.0, ResultFacts.isTurnLimit). */
+  isTurnLimit?: boolean | undefined;
 }
 
 /**
@@ -319,7 +321,7 @@ export function decideReason(facts: ReasonFacts): RunReason {
   if (facts.isBoxBroken) return "box-broken";
   if (facts.isSpawnError || facts.exitCode === 127) return "not-started";
   if (facts.timedOut) return "timeout";
-  if (facts.result?.subtype === "error_max_turns") return "turn-limit";
+  if (facts.isTurnLimit === true || facts.result?.subtype === "error_max_turns") return "turn-limit";
   if (facts.result?.subtype === "error_during_execution" || facts.result?.is_error === true) return "harness-error";
   return "no-hand-in";
 }

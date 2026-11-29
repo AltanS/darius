@@ -6,7 +6,10 @@
  * bash script that records its argv, env and cwd under FAKE_CLAUDE_LOG/<run>/,
  * then acts per FAKE_CLAUDE_MODE (`complete` calls back into `darius run
  * complete`, `hold` into `darius run hold`, `silent` does nothing, `sleep`
- * outlives the timeout), and prints a result JSON like `--output-format json`.
+ * outlives the timeout), and prints a result JSON line. Since 0.151.0, with
+ * `--output-format stream-json` it prints stream events first (a hook line, an
+ * init with the session id), some modes give more than one result, and a
+ * SIGTERM ends it with exit 143, as the real one (Claude Code 2.1.332).
  * `darius` on the fake's PATH is a symlink to this repo's bin/darius.
  *
  * run-due and policy-check are not wired into src/cli/commands.ts by this
@@ -133,16 +136,56 @@ if [ "$DARIUS_PROJECT" = _global ]; then
   exit 0
 fi
 [ -z "\${FAKE_LEASE_FILE:-}" ] || cp "$FAKE_LEASE_FILE" "$log/lease" 2>/dev/null || true
+# The real one exits 143 within a second of a SIGTERM (measured on 2.1.332).
+trap 'exit 143' TERM
+total="\${FAKE_TOTAL:-0.0012}"
+sid="\${FAKE_SESSION:-fake-session}"
+case " $* " in
+  *" stream-json "*) printf '{"type":"system","subtype":"hook_started"}\\n{"type":"system","subtype":"init","session_id":"%s"}\\n' "$sid" ;;
+esac
+complete_run() {
+  result="\${FAKE_CLAUDE_RESULT:-}"
+  [ -n "$result" ] || result='{"v":1,"status":"ok","summary":"heartbeat ok"}'
+  printf 'heartbeat ok\\n\`\`\`darius-result\\n%s\\n\`\`\`\\n' "$result" \\
+    | darius run complete "$DARIUS_RUN" --project "$DARIUS_PROJECT" \\
+    --outcome complete --findings-stdin --who claude:fake-session >/dev/null
+}
+turn_end() { # turns, cost, api ms, subtype
+  printf '{"type":"result","subtype":"%s","is_error":false,"num_turns":%s,"duration_ms":1000,"duration_api_ms":%s,"session_id":"%s","total_cost_usd":%s,"result":"done"}\\n' "\${4:-success}" "$1" "$3" "$sid" "$2"
+}
 case "\${FAKE_CLAUDE_MODE:-complete}" in
-  complete)
-    result="\${FAKE_CLAUDE_RESULT:-}"
-    [ -n "$result" ] || result='{"v":1,"status":"ok","summary":"heartbeat ok"}'
-    printf 'heartbeat ok\\n\`\`\`darius-result\\n%s\\n\`\`\`\\n' "$result" \\
-      | darius run complete "$DARIUS_RUN" --project "$DARIUS_PROJECT" \\
-      --outcome complete --findings-stdin --who claude:fake-session >/dev/null ;;
+  complete) complete_run ;;
+  wake)
+    turn_end 2 0.004 2520
+    printf '{"type":"system","subtype":"task_notification"}\\n{"type":"system","subtype":"init","session_id":"%s"}\\n' "$sid"
+    complete_run
+    turn_end 1 0.006 3433
+    exit 0 ;;
+  linger)
+    complete_run
+    turn_end 2 0.003 1500
+    sleep 30 & wait $!
+    exit 0 ;;
+  inflight)
+    turn_end 2 0.002 1200
+    complete_run
+    sleep 30 & wait $!
+    exit 0 ;;
+  hold-linger)
+    turn_end 2 0.002 1200
+    darius run hold "$DARIUS_RUN" --project "$DARIUS_PROJECT" --question "may I push?" --who claude:fake-session >/dev/null
+    sleep 30 & wait $!
+    exit 0 ;;
+  max-turns-second)
+    turn_end 2 0.003 1500
+    printf '{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":6,"session_id":"%s","total_cost_usd":0.01,"errors":["Reached maximum number of turns (6)"]}\\n' "$sid"
+    exit 1 ;;
   hold)
     darius run hold "$DARIUS_RUN" --project "$DARIUS_PROJECT" --question "may I push?" --who claude:fake-session >/dev/null ;;
-  sleep) sleep 31.7 ;;
+  sleep) sleep 31.7 & wait $! ;;
+  init-auth)
+    printf 'Invalid API key · Please run /login\\n' >&2
+    exit 1 ;;
   silent) : ;;
   max-turns)
     printf '{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":6,"session_id":"fake-session","total_cost_usd":0.01,"errors":["Reached maximum number of turns (6)"]}\\n'
@@ -161,7 +204,7 @@ case "\${FAKE_CLAUDE_MODE:-complete}" in
     printf '{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","api_error_status":401,"session_id":"fake-session","total_cost_usd":0,"result":"Failed to authenticate. API Error: 401 OAuth access token has expired. Re-authenticate to continue."}\\n'
     exit 1 ;;
 esac
-printf '{"type":"result","is_error":false,"session_id":"fake-session","total_cost_usd":0.0012,"result":"done"}\\n'
+printf '{"type":"result","is_error":false,"session_id":"%s","total_cost_usd":%s,"result":"done"}\\n' "$sid" "$total"
 `,
 );
 chmodSync(FAKE_CLAUDE, 0o755);
@@ -375,7 +418,9 @@ test("run-due starts one run with the policy's model, turns and tools; the run c
   assert.equal(argv[0], "-p");
   assert.deepEqual(flagValues(argv, "--model"), ["haiku"]);
   assert.deepEqual(flagValues(argv, "--max-turns"), ["6"]);
-  assert.deepEqual(flagValues(argv, "--output-format"), ["json"]);
+  // 0.151.0: the stream, one event per line; with -p it needs --verbose.
+  assert.deepEqual(flagValues(argv, "--output-format"), ["stream-json"]);
+  assert.ok(argv.includes("--verbose"));
   // No profile: permissions skipped (0.20.0), so the darius gate alone decides.
   assert.ok(argv.includes("--dangerously-skip-permissions"));
   assert.equal(argv.includes("--permission-prompts"), false);
@@ -3743,6 +3788,8 @@ const REASON_CASES: { mode: string; reason: string; failure?: string; timeoutMs?
   { mode: "auth", reason: "auth-failed" },
   { mode: "not-found", reason: "not-started" },
   { mode: "max-turns", reason: "turn-limit" },
+  // 0.151.0: the turn limit as the second result of one process.
+  { mode: "max-turns-second", reason: "turn-limit" },
   { mode: "exec-error", reason: "harness-error" },
   { mode: "rate-limit", reason: "rate-limit", failure: "rate-limit" },
   { mode: "spend", reason: "spend-limit", failure: "spend-limit" },
@@ -3750,7 +3797,7 @@ const REASON_CASES: { mode: string; reason: string; failure?: string; timeoutMs?
 
 for (const one of REASON_CASES) {
   test(`a failed run carries the reason ${one.reason} (fake mode ${one.mode}), in the line, the run views and the batch report`, async () => {
-    const project = `rs-${one.reason}`;
+    const project = `rs-${one.mode}`;
     seedRitual(project);
     process.env.FAKE_CLAUDE_MODE = one.mode;
     const report = await nowRun(project, one.timeoutMs === undefined ? {} : { timeoutMs: one.timeoutMs });
@@ -4132,5 +4179,183 @@ test("the harness check passes --no-session-persistence, a real run does not, an
     const entry = entryOf(await nowRun(project));
     assert.equal(entry.end, "complete");
     assert.equal(fakeArgv(String(entry.run)).includes("--no-session-persistence"), false, "the watch viewer and the Collie agent read a real run's transcript");
+  });
+});
+
+// --- 0.151.0: the stream, the cost of each result, and the end of the session -----------------------
+
+/** Runs `body` with short session-end limits (src/surface/headless.ts), and puts the defaults back after. */
+async function withSessionEnd<T>(limits: { graceMs: number; waitMs: number }, body: () => Promise<T>): Promise<T> {
+  const names = { DARIUS_SESSION_END_GRACE_MS: String(limits.graceMs), DARIUS_SESSION_END_WAIT_MS: String(limits.waitMs), DARIUS_SESSION_END_CHECK_MS: "100" };
+  Object.assign(process.env, names);
+  try {
+    return await body();
+  } finally {
+    for (const name of Object.keys(names)) delete process.env[name];
+    process.env.FAKE_CLAUDE_MODE = "complete";
+  }
+}
+
+/** The one `run.cost` line of `run`. */
+function costOf(project: string, run: string | undefined): LedgerLine {
+  const lines = linesOf(project, "run.cost").filter((line) => line.run === run);
+  assert.equal(lines.length, 1, JSON.stringify(lines));
+  const [line] = lines;
+  assert.ok(line !== undefined);
+  return line;
+}
+
+test("a normal run reads the stream: one result, its cost and turns, the wall time darius measured, results 1", async () => {
+  const project = "se-normal";
+  seedRitual(project);
+  process.env.FAKE_CLAUDE_MODE = "complete";
+  process.env.FAKE_TOTAL = "0.0042";
+  try {
+    const entry = entryOf(await nowRun(project));
+    assert.equal(entry.end, "complete", JSON.stringify(entry));
+    assert.equal(entry.stopped, undefined, "a session that exits by itself is not stopped");
+    assert.equal(entry.costUsd, 0.0042);
+    const cost = costOf(project, entry.run);
+    assert.equal(cost.cost_usd, 0.0042);
+    assert.equal(cost.cost_source, "notional");
+    assert.equal(cost.results, 1);
+    assert.equal(cost.session_total_usd, 0.0042);
+    assert.equal(cost.session_id, "fake-session");
+    assert.equal(cost.stopped, undefined);
+    assert.equal(cost.duration_ms, entry.durationMs, "the wall time of the process, as the batch report has it");
+  } finally {
+    delete process.env.FAKE_TOTAL;
+  }
+});
+
+test("two results in one process (a wake-up): the turns are summed, the cost is the last total, not the sum, and the API time is the last", async () => {
+  const project = "se-wake";
+  seedRitual(project);
+  await withSessionEnd({ graceMs: 5_000, waitMs: 120_000 }, async () => {
+    process.env.FAKE_CLAUDE_MODE = "wake";
+    const entry = entryOf(await nowRun(project));
+    assert.equal(entry.end, "complete", JSON.stringify(entry));
+    assert.equal(entry.exitCode, 0, "the session exited by itself after its last result");
+    assert.equal(entry.stopped, undefined);
+    const cost = costOf(project, entry.run);
+    assert.equal(cost.turns, 3, "2 + 1: num_turns counts since the last result");
+    assert.equal(cost.cost_usd, 0.006, "total_cost_usd counts the whole process");
+    assert.equal(cost.results, 2);
+    assert.equal(cost.api_ms, 3433, "duration_api_ms counts the whole process too");
+  });
+});
+
+test("a session that lingers after it handed in is stopped within the grace: the outcome stays complete, the cost is recorded, and the next ritual starts at once", async () => {
+  const project = "se-linger";
+  seedRitual(project);
+  seedRitual(project, { slug: "second" });
+  await withSessionEnd({ graceMs: 300, waitMs: 60_000 }, async () => {
+    process.env.FAKE_CLAUDE_MODE = "linger";
+    const started = Date.now();
+    const { report } = await runDue({ projects: [project], now: {}, isDryRun: false, who: "op", timeoutMs: 60_000 });
+    const took = Date.now() - started;
+    const rituals = report.projects[0]?.rituals ?? [];
+    assert.equal(rituals.length, 2, JSON.stringify(report));
+    assert.ok(took < 20_000, `both rituals ran in ${String(took)} ms: neither waited for the fake's 30 s sleep nor the 60 s timeout`);
+    for (const entry of rituals) {
+      assert.equal(entry.end, "complete", JSON.stringify(entry));
+      assert.equal(entry.stopped, "after-run-end");
+      assert.equal(entry.timedOut, false);
+      assert.equal(entry.exitCode, 143, "the fake answers SIGTERM as the real one");
+      assert.deepEqual(entry.warnings, [NO_KEY_WARNING], "a note, not a warning: only the plan login's own warning");
+      assert.equal(entry.runReason, undefined);
+      const cost = costOf(project, entry.run);
+      assert.equal(cost.stopped, "after-run-end");
+      assert.equal(cost.cost_usd, 0.003);
+      assert.equal(cost.cost_source, "notional", "a turn had ended: the figure is whole");
+      assert.equal(cost.ended, "clean", "the harness had its SIGTERM and ended by itself: Claude Code saves its total then");
+    }
+    assert.match(formatReport(report).join("\n"), /complete \(run [^)]+\); note: the session stayed alive after the run ended, so darius stopped it/u);
+    assert.deepEqual(linesOf(project, "run.completed").map((line) => line.outcome), ["complete", "complete"], "darius wrote no failed line");
+  });
+});
+
+test("a session that keeps a turn in flight after it handed in is stopped by the wait rule, and its cost is partial", async () => {
+  const project = "se-inflight";
+  seedRitual(project);
+  await withSessionEnd({ graceMs: 300, waitMs: 600 }, async () => {
+    process.env.FAKE_CLAUDE_MODE = "inflight";
+    const entry = entryOf(await nowRun(project, { timeoutMs: 60_000 }));
+    assert.equal(entry.end, "complete", JSON.stringify(entry));
+    assert.equal(entry.stopped, "after-run-end");
+    assert.ok((entry.durationMs ?? 0) < 20_000, String(entry.durationMs));
+    const cost = costOf(project, entry.run);
+    assert.equal(cost.cost_source, "partial");
+    assert.equal(cost.cost_usd, 0.002, "the figure of the last result seen; the turn in flight is missing");
+    assert.equal(cost.stopped, "after-run-end");
+    const shown = await runCli(runCommand, ["show", String(entry.run), "--project", project]);
+    assert.match(shown.stdout, /cost: \$0\.0020, an API-equivalent figure, not billed, partial: /u);
+    const view = runDetail(project, String(entry.run));
+    assert.equal(view?.row.cost?.source, "notional", "the web keeps billed or notional; the sum counts the partial figure");
+    assert.equal(view?.row.cost?.usd, 0.002);
+  });
+});
+
+test("a held run whose session stays alive is stopped the same way, and stays held", async () => {
+  const project = "se-held";
+  seedRitual(project);
+  await withSessionEnd({ graceMs: 300, waitMs: 600 }, async () => {
+    process.env.FAKE_CLAUDE_MODE = "hold-linger";
+    const entry = entryOf(await nowRun(project, { timeoutMs: 60_000 }));
+    assert.equal(entry.end, "held", JSON.stringify(entry));
+    assert.equal(entry.stopped, "after-run-end");
+    assert.deepEqual(entry.questions, ["may I push?"]);
+    assert.equal(linesOf(project, "run.completed").length, 0, "a held run is not failed by the stop");
+    assert.equal(costOf(project, entry.run).cost_source, "partial");
+  });
+});
+
+test("a session that runs on while its run is still open is not stopped before the timeout", async () => {
+  const project = "se-open";
+  seedRitual(project);
+  await withSessionEnd({ graceMs: 100, waitMs: 200 }, async () => {
+    process.env.FAKE_CLAUDE_MODE = "sleep";
+    const entry = entryOf(await nowRun(project, { timeoutMs: 1_500 }));
+    assert.equal(entry.end, "failed");
+    assert.equal(entry.runReason, "timeout", "the run timeout stop is as it was");
+    assert.equal(entry.stopped, undefined);
+    assert.equal(costOf(project, entry.run).stopped, undefined);
+  });
+});
+
+test("stdout with one init line and no result, exit 1 and an auth error on stderr: the reason is auth-failed, as before the stream, and results is 0", async () => {
+  const project = "se-init-auth";
+  seedRitual(project);
+  process.env.FAKE_CLAUDE_MODE = "init-auth";
+  try {
+    const entry = entryOf(await nowRun(project));
+    assert.equal(entry.end, "failed", JSON.stringify(entry));
+    assert.equal(entry.runReason, "auth-failed", "an init object is no result: the login words on stderr decide");
+    const cost = costOf(project, entry.run);
+    assert.equal(cost.results, 0);
+    assert.equal(cost.cost_source, "none");
+  } finally {
+    process.env.FAKE_CLAUDE_MODE = "complete";
+  }
+});
+
+test("run show and the batch report say that darius stopped the session; never a claude exit", async () => {
+  const project = "se-words";
+  seedRitual(project);
+  await withSessionEnd({ graceMs: 200, waitMs: 60_000 }, async () => {
+    process.env.FAKE_CLAUDE_MODE = "linger";
+    const report = await nowRun(project, { timeoutMs: 60_000 });
+    const entry = entryOf(report);
+    const text = formatReport(report).join("\n");
+    assert.doesNotMatch(text, /claude exit/u);
+    assert.match(text, /darius stopped it/u);
+    const shown = await runCli(runCommand, ["show", String(entry.run), "--project", project]);
+    assert.match(shown.stdout, /session: the session stayed alive after the run ended, so darius stopped it; the run keeps its outcome/u);
+    const json = await runCli(runCommand, ["show", String(entry.run), "--project", project, "--json"]);
+    assert.equal(JSON.parse(json.stdout).stopped, "after-run-end");
+    for (const ritual of report.projects.flatMap((one) => one.rituals)) Object.assign(ritual, { end: "failed", exitCode: null });
+    const failed = formatReport(report).join("\n");
+    assert.match(failed, /failed \(darius stopped the session after the run ended\)/u, "a run the model failed itself and darius then stopped");
+    assert.doesNotMatch(failed, /claude exit none/u);
   });
 });

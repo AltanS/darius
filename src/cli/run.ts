@@ -652,13 +652,18 @@ interface BoxBlocked {
   box_unresolved?: string[];
 }
 
+/** What `run show` and the batch report say about a session darius stopped after its run ended (0.151.0). */
+export const STOPPED_WORDS = "session: the session stayed alive after the run ended, so darius stopped it; the run keeps its outcome";
+
 /** The run's one cost line for `run show` (0.146.0). */
 export function costWords(cost: RunCost): string {
   const login = cost.login === "key" ? `API key ${cost.key ?? "?"}` : cost.login === "plan" ? "Claude plan login" : "login not recorded";
   if (cost.cost === null) return `cost: unknown (${login})`;
   const amount = `$${cost.cost.usd.toFixed(4)}`;
-  if (cost.cost.source === "notional") return `cost: ${amount}, an API-equivalent figure, not billed (${login})`;
-  return `cost: ${amount} (${login})`;
+  // 0.151.0: darius stopped the session with a turn maybe in flight, so the figure may be too low.
+  const partial = cost.isPartial === true ? ", partial: the session was stopped before its last turn reported, so it may be too low" : "";
+  if (cost.cost.source === "notional") return `cost: ${amount}, an API-equivalent figure, not billed${partial} (${login})`;
+  return `cost: ${amount}${partial} (${login})`;
 }
 
 /**
@@ -706,14 +711,17 @@ function runShow(args: ParsedArgs): number {
   // 0.124.0: `off` when the marker's `sandbox = "off"` took the run out of the host's box.
   const sandbox = started?.sandbox === "off" ? "off" : undefined;
   const box = boxBlocked(lines);
+  // 0.151.0: darius stopped what was left of the session after the run ended; never a failure.
+  const stopped = lines.some((line) => line.type === RUN_COST && line.stopped === "after-run-end") ? "after-run-end" : undefined;
   if (args.json) {
-    printJson({ project: project.name, ...row, skill_hash: isText(skillHash) ? skillHash : undefined, sandbox, ...box, findings, result });
+    printJson({ project: project.name, ...row, skill_hash: isText(skillHash) ? skillHash : undefined, sandbox, stopped, ...box, findings, result });
     return 0;
   }
   show(`${row.run}  ${row.item}  ${row.phase}${outcomeWords(row)}  started ${row.startedAt}${followUpTag(row, (run) => run)}`);
   if (row.reason !== null) show(`reason: ${row.reason}. ${REASON_WORDS[row.reason]}`);
   if (isText(skillHash)) show(`skill hash ${skillHash.slice(0, 12)}`);
   show(costWords(row));
+  if (stopped !== undefined) show(STOPPED_WORDS);
   const passed = passedOverWords(lines);
   if (passed !== null) show(passed);
   if (sandbox === "off") show("sandbox off for this ritual by the marker: the run did not start in the box");

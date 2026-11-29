@@ -492,19 +492,36 @@ outcome: complete, failed or held.
 | Field | Meaning |
 |---|---|
 | `run` | The run id. |
-| `cost_usd` | What the harness reported. Absent when it reported nothing. |
-| `cost_source` | `harness` for a key run (the provider bills it), `notional` for a plan run (an API-equivalent figure, not a bill), `none` when there is no figure. |
+| `cost_usd` | What this harness process cost. Absent when the harness reported nothing. After a resume of the same session, the session's figure minus what it had spent before (0.151.0). |
+| `cost_source` | `harness` for a key run (the provider bills it), `notional` for a plan run (an API-equivalent figure, not a bill), `partial` when darius stopped the session after the run ended and no turn had reported since (the figure may be too low, 0.151.0), `none` when there is no figure. |
 | `login` | `key` or `plan`. |
 | `login_from` | Where the login order came from: `profile`, `workspace`, `global` or `built-in` (0.147.0). |
 | `login_passed` | The sources the run passed over, as `{ source, reason }`; only when there was one (0.147.0). |
 | `key` | The key's fingerprint, only for a key run. |
 | `provider` | `anthropic`. |
 | `model` | The model the profile asked for, when it named one. |
-| `turns`, `duration_ms` | When the harness reported them. |
+| `turns` | The harness's turn count, summed over all its results (0.151.0). |
+| `duration_ms` | How long the harness process ran, as darius measured it (0.151.0; before, the harness's figure for its last turn). |
+| `api_ms` | The harness's API time for this process (0.151.0). Absent after a resume of a session whose earlier line has no `session_api_ms`. |
+| `results` | How many results the harness gave: one per turn end (0.151.0). |
+| `session_id` | The harness session (0.151.0). |
+| `session_total_usd`, `session_api_ms` | The raw figures the harness gave for its whole session (0.151.0). The next part of a resumed run subtracts them. |
+| `stopped` | `after-run-end` when darius stopped the session because its run had ended (0.151.0). |
+| `ended` | `clean` when the process ended with an exit code that is not 137, with no signal and no spawn error; else `killed` (0.151.0). |
 | `limit_usd` | The spend limit the run got (`--max-budget-usd`). Every key run has one; a plan run only with `max_usd`. |
 
 A resumed run writes one more `run.cost` line for the part after the resume. The run's cost is the
-sum. `darius run show` prints it in one line, and `run show --json` and `run list --json` have
+sum. Claude Code's `total_cost_usd` counts the whole session, also the part before a `--resume`.
+It saves that total only when a process ends cleanly: by itself, or by its own SIGTERM handling
+(exit 143). After a SIGKILL it saves nothing, also 5 s after the result. A resumed process starts
+from the total of the last cleanly ended process of the session, or from 0 (measured on Claude Code
+2.1.332, 2026-11-30). So since 0.151.0 the line of a resumed session holds the figure minus the
+`session_total_usd` of the latest earlier line of the run and session that is not `ended: "killed"`
+(a line without `ended` counts as clean; for a line without `session_total_usd`, its `cost_usd`).
+With no such line, or for a fresh session, the baseline is 0. When the new figure is below the
+baseline, the counter started again, and the line holds the figure itself. `api_ms` follows the same
+rule. Lines before 0.151.0 are not rewritten: a run held and resumed before then counts its first
+part twice. `darius run show` prints it in one line, and `run show --json` and `run list --json` have
 `cost` (`{ usd, source }` or `null`), `login` and `key`.
 
 ## The budget
@@ -527,7 +544,9 @@ Lowering the budget again, or setting it to 0 and back, never counts as an unblo
 
 ### The spend limit of one run
 
-Every key run gets a spend limit, and Claude Code stops the run there (`--max-budget-usd`):
+Every key run gets a spend limit, and Claude Code stops the run there (`--max-budget-usd`). The limit
+counts only the spend of that process, not the session's total before a resume (measured on Claude
+Code 2.1.332, 2026-11-30):
 
 - The default is 5 USD per key run.
 - A profile's `max_usd` replaces the default. It can raise it or lower it (see `docs/marker.md`).

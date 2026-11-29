@@ -104,7 +104,7 @@ import { collectFindings, findingPromptLines } from "../core/finding-index.ts";
 import { collectCandles, candlePromptLines } from "../core/candle-index.ts";
 import { latestHandoff } from "../core/handoff.ts";
 import type { FetchImpl } from "../core/key-providers.ts";
-import { appendLine, hostId, readLedger, type LedgerLineInput } from "../core/ledger.ts";
+import { appendLine, hostId, ledgerStamp, readLedger, type LedgerLineInput } from "../core/ledger.ts";
 import { takeLease, type LeaseOutcome } from "../core/lease.ts";
 import { isAboveCap, MARKER_FILE, type Marker, type RepoRitual } from "../core/marker.ts";
 import type { Document, JsonValue, LedgerLine, Profile, ProfileFields, Ritual, SurfaceId } from "../core/model.ts";
@@ -119,17 +119,17 @@ import { GLOBAL_PROJECT, itemRef, listProjects, openProject, putBlob, sha256Hex,
 import { readSummary, type ResultSummary } from "../core/result.ts";
 import { isCollieOn } from "../collie/switch.ts";
 import { chooseWatch, decideWatch, readWatchDefaults, type WatchDecision } from "../core/watch-default.ts";
-import { addCost, costLine, RUN_COST, type CostFacts, type RunCost } from "../core/run-cost.ts";
+import { addCost, costLine, endKind, RUN_COST, sessionBaseline, sinceBaseline, type CostFacts, type RunCost } from "../core/run-cost.ts";
 import { isPartialMirror } from "../core/mirror.ts";
 import { localToday } from "../core/sweep.ts";
 import { outdatedLine, syncProject } from "../core/sync.ts";
 import { ulid } from "../core/ulid.ts";
 import { checkoutDir, projectWorkdir } from "../core/workdir.ts";
-import type { HarnessAdapter, HarnessLaunch, PlanInput, ResolvedProfile, ResultFacts, RunFiles } from "../harness/contract.ts";
+import type { HarnessAdapter, HarnessLaunch, OutputReader, PlanInput, ResolvedProfile, ResultFacts, RunFiles } from "../harness/contract.ts";
 import { allowsSubagents } from "../harness/gate.ts";
 import { resolveProfile, type RepoProfiles, type Resolution } from "../harness/profile.ts";
 import { errorMessage } from "../runtime.ts";
-import { launchHeadless, type ChildEnv, type LaunchResult } from "../surface/headless.ts";
+import { launchHeadless, type ChildEnv, type LaunchResult, type SessionEnd } from "../surface/headless.ts";
 import { closeFinishedTerminals, HC_TERM, hcTarget, hcUnavailable, launchHc } from "../surface/hc.ts";
 import { closeFinishedWatchTerminals, watchLimit, WATCH_LIMIT_MS } from "../surface/watch.ts";
 import { closeFinishedTabs, DEFAULT_CONFIRM_MS, DEFAULT_IDLE_RESEND_MS, DEFAULT_POLL_MS, DEFAULT_WAIT_GRACE_MS, herdrTarget, herdrUnavailable, launchHerdr, RUNS_WORKSPACE, type TabRun } from "../surface/herdr.ts";
@@ -705,6 +705,7 @@ function failureBlob(launch: LaunchResult, facts: ResultFacts, ran: EndedLaunch,
     exitCode: launch.exitCode,
     timedOut: launch.timedOut,
     result: facts.result,
+    isTurnLimit: facts.isTurnLimit,
   });
   let prose = `${harness} exited without completing or holding the run`;
   if (ran.failure !== undefined) prose = `${ran.failure.reason}: ${ran.failure.text}${ran.failure.said === "" ? "" : ` ${harness} said: ${ran.failure.said}`}`;
@@ -1083,14 +1084,57 @@ function envNumber(name: string, fallback: number): number {
   return Number(raw);
 }
 
-function launchOnSurface(ctx: ProjectContext, target: RunTarget, prepared: PreparedRun, sandbox: RunSandbox): Promise<LaunchResult> {
+/** How long a session gets to exit by itself once a turn ended after its run ended (0.151.0, src/surface/headless.ts). */
+export const SESSION_END_GRACE_MS = 5_000;
+/** How long darius waits for a turn to end once the run ended, before it stops the session anyway. */
+export const SESSION_END_WAIT_MS = 120_000;
+/** How often the headless surface reads the run's phase. */
+export const SESSION_END_CHECK_MS = 2_000;
+
+/**
+ * The run's phase for a surface that asks often (0.151.0): the ledger is parsed again only when
+ * its files changed (`ledgerStamp`), so a look every 2 s costs a few stats.
+ */
+export function phaseReader(project: Project, run: string): () => "running" | "held" | "closed" {
+  let stamp: string | null = null;
+  let phase: "running" | "held" | "closed" = "running";
+  return () => {
+    const now = ledgerStamp(project);
+    if (now !== null && now === stamp) return phase;
+    phase = viewRun(readLedger(project), run).phase ?? "running";
+    stamp = now;
+    return phase;
+  };
+}
+
+/** The session-end rule of a headless run (src/surface/headless.ts); the env variables shorten it for tests. */
+function sessionEnd(project: Project, run: string): SessionEnd {
+  return {
+    phase: phaseReader(project, run),
+    graceMs: envNumber("DARIUS_SESSION_END_GRACE_MS", SESSION_END_GRACE_MS),
+    waitMs: envNumber("DARIUS_SESSION_END_WAIT_MS", SESSION_END_WAIT_MS),
+    checkMs: envNumber("DARIUS_SESSION_END_CHECK_MS", SESSION_END_CHECK_MS),
+  };
+}
+
+function launchOnSurface(ctx: ProjectContext, target: RunTarget, prepared: PreparedRun, sandbox: RunSandbox, reader: OutputReader): Promise<LaunchResult> {
   const { run, cwd, doc, timeoutMs } = target;
   if (target.surface.surface === "headless") {
     // The login's variables, and a key run's key, in the harness child's environment only; in the box the key comes from its secret file.
     const isBox = sandbox.state === "box";
     const env = harnessEnv(prepared.env, target.login, !isBox);
     // In the box the key goes on box enter's stdin, never on disk (src/core/box-inside.ts).
-    return launchHeadless({ bin: prepared.bin, argv: prepared.launch.headless, cwd, env, timeoutMs, sandbox: sandbox.prefix, stdin: isBox ? boxSecretInput(target.login) : undefined });
+    return launchHeadless({
+      bin: prepared.bin,
+      argv: prepared.launch.headless,
+      cwd,
+      env,
+      timeoutMs,
+      sandbox: sandbox.prefix,
+      stdin: isBox ? boxSecretInput(target.login) : undefined,
+      reader,
+      sessionEnd: sessionEnd(ctx.project, run),
+    });
   }
   const project = ctx.project;
   if (target.surface.surface === "hc") {
@@ -1147,29 +1191,59 @@ function clockNow(ctx: ProjectContext): Date {
   return ctx.options.clock ?? new Date();
 }
 
+/** What recordCost wrote: the cost of this harness process, or why it could not write the line. */
+interface RecordedCost {
+  costUsd?: number;
+  warning?: string;
+}
+
+/**
+ * The cost facts of one harness exit (0.151.0): the session's figure minus what the session had spent
+ * before this process resumed it (src/core/run-cost.ts, sessionBaseline), the turns summed over the
+ * results, and the process's wall time as darius measured it.
+ */
+function costFacts(ctx: ProjectContext, target: RunTarget, ended: { facts: ResultFacts; launch: LaunchResult; resumed: string | undefined }): CostFacts {
+  const { facts, launch, resumed } = ended;
+  const spent: CostFacts = { login: target.login.kind, provider: HARNESS_PROVIDER, durationMs: launch.durationMs, results: facts.results };
+  const print = loginKey(target.login);
+  if (print !== undefined) spent.key = print;
+  if (target.resolution.profile.model !== undefined) spent.model = target.resolution.profile.model;
+  const sessionId = facts.sessionId ?? resumed;
+  if (sessionId !== undefined) spent.sessionId = sessionId;
+  const baseline = sessionBaseline(readLedger(ctx.project), { run: target.run, sessionId, isResumed: resumed !== undefined && sessionId === resumed });
+  if (facts.totalUsd !== undefined) {
+    spent.sessionTotalUsd = facts.totalUsd;
+    spent.costUsd = sinceBaseline(facts.totalUsd, baseline.usd);
+  }
+  if (facts.totalApiMs !== undefined) {
+    spent.sessionApiMs = facts.totalApiMs;
+    if (baseline.apiMs !== undefined) spent.apiMs = sinceBaseline(facts.totalApiMs, baseline.apiMs);
+  }
+  if (facts.turns !== undefined) spent.turns = facts.turns;
+  const limitUsd = runLimitUsd(target.login, target.resolution.profile.maxUsd);
+  if (limitUsd !== undefined) spent.limitUsd = limitUsd;
+  if (launch.stopped !== undefined) spent.stopped = launch.stopped;
+  if (launch.isPartial === true || facts.isMissed === true) spent.isPartial = true;
+  // 0.151.0: only a clean end saves the session's total, so the next resume's baseline reads this.
+  spent.ended = endKind(launch);
+  return spent;
+}
+
 /**
  * Appends the run's `run.cost` line for this harness exit (0.146.0, src/core/run-cost.ts),
  * for every outcome. A write failure is a warning: the run's own lines are written.
  */
-function recordCost(ctx: ProjectContext, target: RunTarget, ended: { facts: ResultFacts; launch: LaunchResult }): string | undefined {
-  const { facts, launch } = ended;
+function recordCost(ctx: ProjectContext, target: RunTarget, ended: { facts: ResultFacts; launch: LaunchResult; resumed: string | undefined }): RecordedCost {
   try {
     const item = viewRun(readLedger(ctx.project), target.run).item ?? itemRef("ritual", target.doc.header.slug);
-    const spent: CostFacts = { login: target.login.kind, provider: HARNESS_PROVIDER, durationMs: facts.durationMs ?? launch.durationMs };
-    const print = loginKey(target.login);
-    if (print !== undefined) spent.key = print;
-    if (target.resolution.profile.model !== undefined) spent.model = target.resolution.profile.model;
-    if (facts.costUsd !== undefined) spent.costUsd = facts.costUsd;
-    if (facts.turns !== undefined) spent.turns = facts.turns;
-    const limitUsd = runLimitUsd(target.login, target.resolution.profile.maxUsd);
-    if (limitUsd !== undefined) spent.limitUsd = limitUsd;
+    const spent = costFacts(ctx, target, ended);
     const { login_from: loginFrom, login_passed: loginPassed } = loginLineFields(target);
     const line: LedgerLineInput = { who: ctx.options.who, type: RUN_COST, ...costLine(target.run, item, spent), login_from: loginFrom };
     if (loginPassed !== undefined) line.login_passed = loginPassed;
     appendLine(ctx.project, line);
-    return undefined;
+    return spent.costUsd === undefined ? {} : { costUsd: spent.costUsd };
   } catch (cause) {
-    return `cannot record the run's cost: ${errorMessage(cause)}`;
+    return { warning: `cannot record the run's cost: ${errorMessage(cause)}` };
   }
 }
 
@@ -1219,14 +1293,16 @@ async function launchRun(ctx: ProjectContext, target: RunTarget, prepared: Prepa
   const watching = target.watch.isOn ? beginWatch(launchOf()) : undefined;
   // 0.149.0: a run only the Collie agent follows has no terminal, but the same file for the agent to find its transcript.
   const infoNote = watching === undefined && wantsTranscript(target) ? recordInfoOnly(launchOf()) : undefined;
-  const launch = await launchOnSurface(ctx, target, prepared, sandbox);
-  const facts = resolution.harness.parseResult(launch.stdout);
+  const reader = resolution.harness.outputReader();
+  const launch = await launchOnSurface(ctx, target, prepared, sandbox, reader);
+  // 0.151.0: the facts of every result the stream gave; an attended surface feeds no line, so its facts are empty.
+  const facts = reader.facts(launch.stdout);
   const watchNote = watching === undefined ? infoNote : await endWatch(watching, { runDir: prepared.files.dir, passed: prepared.newSessionId, reported: facts.sessionId });
   if (watching === undefined) noteSession({ runDir: prepared.files.dir, passed: prepared.newSessionId, reported: facts.sessionId });
   if (facts.sessionId !== undefined) writeSessionNote(prepared.files.dir, { harness: resolution.harness.id, session_id: facts.sessionId });
   const { surface } = target.surface;
   const isClean = launch.boxBroken === undefined && launch.spawnError === undefined;
-  // Only the final result object is read, never stdout or stderr, and a run stopped at its timeout is never classified.
+  // Only the last result object is read, never stdout or stderr, and a run stopped at its timeout is never classified.
   const secret = login.kind === "key" ? login.secret.reveal() : undefined;
   const redact = (text: string): string => scrubSecret(text, secret);
   const failure = isClean ? classifyFailure({ result: facts.result, login: login.kind, timedOut: launch.timedOut, limitUsd: runLimitUsd(login, resolution.profile.maxUsd), redact }, clockNow(ctx)) : undefined;
@@ -1234,7 +1310,8 @@ async function launchRun(ctx: ProjectContext, target: RunTarget, prepared: Prepa
   // 0.150.0: three equal ritual-level failures in a row block the ritual, under the project lock, with one candle.
   const blockNote = reason === undefined || !isRitualLevel(reason) ? undefined : blockNoteOf(ctx, doc, reason);
   const herdrEnv = surface === "herdr" && login.kind === "plan" && !sandbox.isBox ? HERDR_PLAN_ENV_WARNING : undefined;
-  const notes = [herdrEnv, watchNote, recordCost(ctx, target, { facts, launch }), failed === undefined ? undefined : await recordFailure(ctx, login, failed), blockNote].filter((note) => note !== undefined);
+  const cost = recordCost(ctx, target, { facts, launch, resumed: prepared.sessionId });
+  const notes = [herdrEnv, watchNote, cost.warning, failed === undefined ? undefined : await recordFailure(ctx, login, failed), blockNote].filter((note) => note !== undefined);
   if (launch.boxBroken !== undefined) {
     // The tab is closed (the terminal killed) and the run is failed (finalizeRun): a box the surface cannot prove never runs on.
     appendRunLog(prepared.files.dir, `box: ${brokenAction(surface)}, ${launch.boxBroken}`);
@@ -1259,7 +1336,9 @@ async function launchRun(ctx: ProjectContext, target: RunTarget, prepared: Prepa
   if (questions.length > 0) entry.questions = questions;
   if (result !== undefined) entry.result = result;
   if (facts.sessionId !== undefined) entry.sessionId = facts.sessionId;
-  if (facts.costUsd !== undefined) entry.costUsd = facts.costUsd;
+  if (cost.costUsd !== undefined) entry.costUsd = cost.costUsd;
+  // 0.151.0: a note, not a warning: the run had ended, and darius stopped what was left of the session.
+  if (launch.stopped !== undefined) entry.stopped = launch.stopped;
   entry.login = login.kind;
   const print = loginKey(login);
   if (print !== undefined) entry.key = print;

@@ -350,7 +350,22 @@ run's lines name it in `login_passed`.
 
 **Cost** (CLI, the `run.cost` line, `darius run show`). What one run spent: the sum of its
 `run.cost` lines. Its source is `harness` (a key run, billed), `notional` (a plan run, an
-API-equivalent figure, not a bill) or `none`.
+API-equivalent figure, not a bill), `partial` or `none`. Since 0.151.0 a line after a resume holds
+only what that part cost, not the session's total.
+
+**partial** (the `cost_source` of a `run.cost` line, `darius run show`). darius stopped the session
+after its run ended, and no turn had reported since. A turn may have been in flight, so the figure
+may be too low. The budget counts it as a real number. `run show` prints "partial" after the cost.
+- Do not say: estimate, unknown.
+
+**stopped** (the `run.cost` line and the batch report entry, value `after-run-end`). The run had
+completed or held, but its session stayed alive, for example for a background command. darius
+stopped the session. The run keeps the outcome it handed in. The batch report says it as a note,
+not a warning.
+
+**ended** (the `run.cost` line, `clean` or `killed`). How the harness process ended. `clean`: an exit
+code that is not 137, no signal. Claude Code saves a session's cost total only then, so the next
+resume of the session counts from that line.
 
 **Profile.** A named preset for starting a harness: the harness, model, surface and permissions.
 `[profiles.<name>]` in the marker.

@@ -98,16 +98,51 @@ export interface PlanInput {
   isEphemeral?: boolean;
 }
 
-/** Facts read from a finished headless run's stdout. Every field may be absent. */
+/**
+ * Facts read from a headless run's stdout (0.151.0: from every line of the stream). Every field
+ * may be absent. A session reports at the end of each turn, and a session that wakes up for a
+ * background job reports again, so one process can give several results.
+ */
 export interface ResultFacts {
-  /** The harness's final JSON object, when stdout was one. */
+  /** The harness's last result object, when it gave one. Failure classification reads this one. */
   result: { readonly [key: string]: JsonValue } | null;
   sessionId?: string;
-  costUsd?: number;
-  /** The harness's own turn count (Claude Code: `num_turns`). */
+  /**
+   * The cost figure of the last result as the harness gives it: for Claude Code `total_cost_usd`, which counts the
+   * whole session, also the part before a `--resume`. The runner subtracts what the session had spent before.
+   */
+  totalUsd?: number;
+  /** The harness's API time of the last result, counted the same way (Claude Code: `duration_api_ms`). */
+  totalApiMs?: number;
+  /** The harness's turn count, summed over the results (Claude Code: `num_turns` counts the turns since the last result). */
   turns?: number;
-  /** How long the harness says the session took (Claude Code: `duration_ms`). */
-  durationMs?: number;
+  /** How many results the process gave. 0 when it gave none. */
+  results: number;
+  /** Some result said the session used all its turns (Claude Code: subtype `error_max_turns`). */
+  isTurnLimit?: boolean;
+  /** A turn ended on a line too long to read (OutputReader.missed): the figures may be too low. */
+  isMissed?: boolean;
+}
+
+/**
+ * Reads a headless run's stdout one line at a time (0.151.0). The headless surface feeds each
+ * line as it arrives and keeps no more than a tail of the output itself.
+ */
+export interface OutputReader {
+  /** Reads one line, without its newline. True when the line ended a turn of the session (Claude Code: a `result` event). */
+  line(text: string): boolean;
+  /**
+   * True when a line that starts with `head` (its first characters) would end a turn. The surface lets such
+   * a line grow larger before it cuts it, as it carries the session's figures.
+   */
+  endsTurn(head: string): boolean;
+  /** The surface cut a line that `endsTurn` named: a turn ended, and its figures were not read. */
+  missed(): void;
+  /**
+   * The facts of every line read so far. `tail` is the end of stdout that the surface kept: when no line was a result,
+   * the reader may read it as one JSON object (an older harness, or output over several lines).
+   */
+  facts(tail: string): ResultFacts;
 }
 
 /**
@@ -158,7 +193,8 @@ export interface HarnessAdapter {
   denyOutput(reason: string, isHeld: boolean): DenyOutput;
   /** A payload the preflight feeds to the gate; any well-formed call will do. */
   preflightPayload: string;
-  parseResult(stdout: string): ResultFacts;
+  /** A new reader for the stdout of one headless launch. */
+  outputReader(): OutputReader;
   /** True when this host still has the session, so `sessionId` can resume it. */
   canResume(sessionId: string): boolean;
   /**
