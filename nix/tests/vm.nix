@@ -107,6 +107,7 @@ let
       ../../skills
       ../../src
       ../../systemd
+      ../../vendor
       ../../package.json
     ];
   };

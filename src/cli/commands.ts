@@ -17,6 +17,7 @@ import { dueCommand } from "./due.ts";
 import { emailCommand } from "./email.ts";
 import { findingCommand } from "./finding.ts";
 import { candleCommand } from "./candle.ts";
+import { collieCommand } from "./collie.ts";
 import { harnessCommand } from "./harness.ts";
 import { importCommand } from "./import.ts";
 import { initCommand } from "./init.ts";
@@ -55,6 +56,7 @@ const COMMANDS: readonly Command[] = [
   emailCommand,
   findingCommand,
   candleCommand,
+  collieCommand,
   harnessCommand,
   importCommand,
   initCommand,

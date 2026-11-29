@@ -23,19 +23,22 @@
  * passes them, so tests drive it with a fixed clock.
  */
 
-import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 
-import { maskSecrets } from "../core/mask-secrets.ts";
-import type { JsonValue } from "../core/model.ts";
 import type { ResultSummary } from "../core/result.ts";
 import { signoffBanner } from "../core/signoff.ts";
+import { readNewLines, type Tail } from "../core/tail.ts";
+import { commandSummary, parseGateLine, parseTranscriptLine, safeText, toolSummary, VIEWER_SUMMARY_CHARS } from "../core/transcript.ts";
 import { clean } from "../tui/text.ts";
+
+export { clipText, safeText } from "../core/transcript.ts";
+export { fileSize, readNewLines, type Tail } from "../core/tail.ts";
 
 /** Longest assistant text block the viewer prints, in characters. */
 export const CLIP_TEXT = 600;
 /** Longest command or input of a tool call line, in characters. */
-export const CLIP_INPUT = 160;
+export const CLIP_INPUT = VIEWER_SUMMARY_CHARS;
 /** How long the viewer waits for the predicted transcript file before it looks for it by session id. */
 export const TRANSCRIPT_WAIT_MS = 10_000;
 /** How often it looks again after that. */
@@ -44,9 +47,6 @@ const LOCATE_EVERY_MS = 5_000;
 export const TIMEOUT_GRACE_MS = 2 * 60_000;
 /** The one line a person gets when they type into the view. */
 export const NO_INPUT_LINE = "This view takes no input. Answer a held run with darius or in the web app.";
-/** The most bytes of a growing file one poll reads. A line longer than this is skipped. */
-const READ_CAP = 8 * 1024 * 1024;
-
 /** The app word of the OSC 7501 report. Not `claude-code`: the viewer is not Claude Code. */
 export const OSC_APP = "darius";
 
@@ -77,114 +77,33 @@ export function oscReport(input: { state: OscState; title?: string; msg?: string
 
 // --- rendering a transcript ------------------------------------------------------------------
 
-type JsonRecord = { readonly [key: string]: JsonValue };
-
-function isRecord(value: JsonValue | undefined): value is JsonRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isText(value: JsonValue | undefined): value is string {
-  return typeof value === "string";
-}
-
-/** `text` cut to `max` characters, with `...` when it was cut. */
-export function clipText(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, max - 3)}...`;
-}
-
 /**
- * Text of a transcript, a log, the ledger or the marker made safe to print on a terminal: control
- * characters go first (ESC, BEL, the other C0 controls but newline, DEL, the C1 range and bidi
- * controls: a forged OSC 7501 report or an OSC 52 clipboard write cannot reach the PTY), then secrets
- * are masked, and only then is the text clipped, so a cut cannot split a key the mask would match.
- */
-export function safeText(text: string, max: number): string {
-  return clipText(maskSecrets(clean(text)), max);
-}
-
-/** The text of a tool call's input: its command when it has one, else its JSON, on one line. */
-function inputWords(input: JsonValue | undefined): string {
-  if (isRecord(input) && isText(input.command)) return input.command.replaceAll(/\s+/gu, " ").trim();
-  if (input === undefined) return "";
-  return JSON.stringify(input).replaceAll(/\s+/gu, " ").trim();
-}
-
-function parseJson(line: string): JsonValue | undefined {
-  try {
-    const parsed: JsonValue = JSON.parse(line);
-    return parsed;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * The lines to print for one line of the transcript. Only an `assistant` entry prints anything:
- * each text block, and each tool call as `tool <name>: <input>`. A tool result sits in a `user`
- * entry and is never printed, nor is a thinking block. A line that is not JSON prints nothing.
+ * The lines to print for one line of the transcript (src/core/transcript.ts parses it). Only an
+ * `assistant` entry prints anything: each text block, and each tool call as `tool <name>: <input>`. A
+ * tool result is never printed, nor is a thinking block. A line that is not JSON prints nothing.
  */
 export function renderTranscriptLine(line: string): string[] {
-  const entry = parseJson(line);
-  if (!isRecord(entry) || entry.type !== "assistant" || !isRecord(entry.message) || !Array.isArray(entry.message.content)) return [];
-  const lines: string[] = [];
-  for (const block of entry.message.content) {
-    if (!isRecord(block)) continue;
-    if (block.type === "text" && isText(block.text) && block.text.trim() !== "") lines.push(safeText(block.text.trim(), CLIP_TEXT));
-    if (block.type === "tool_use" && isText(block.name)) lines.push(`tool ${safeText(block.name, CLIP_INPUT)}: ${safeText(inputWords(block.input), CLIP_INPUT)}`);
-  }
-  return lines;
-}
-
-// --- tailing a growing file -------------------------------------------------------------------
-
-/** How far into a file the viewer has read. Only whole lines count. */
-export interface Tail {
-  file: string;
-  offset: number;
-}
-
-/**
- * The whole lines appended to `tail.file` since its offset; moves the offset past them. A file
- * that does not exist yet gives none, and a file cut shorter starts again from its start. An
- * unfinished last line stays unread until its newline arrives.
- */
-export function readNewLines(tail: Tail): string[] {
-  if (!existsSync(tail.file)) return [];
-  const size = statSync(tail.file).size;
-  if (size < tail.offset) tail.offset = 0;
-  const length = Math.min(size - tail.offset, READ_CAP);
-  if (length <= 0) return [];
-  const buffer = Buffer.alloc(length);
-  const fd = openSync(tail.file, "r");
-  try {
-    readSync(fd, buffer, 0, length, tail.offset);
-  } finally {
-    closeSync(fd);
-  }
-  const end = buffer.lastIndexOf(0x0a);
-  if (end === -1) {
-    // A line longer than the cap can never complete in one read: skip it.
-    if (length === READ_CAP) tail.offset += length;
+  return parseTranscriptLine(line).flatMap((event) => {
+    if (event.kind === "text") return [safeText(event.text, CLIP_TEXT)];
+    if (event.kind === "tool-call") {
+      const name = safeText(event.name, CLIP_INPUT);
+      const summary = toolSummary(event.input, CLIP_INPUT);
+      return [summary === "" ? `tool ${name}` : `tool ${name}: ${summary}`];
+    }
     return [];
-  }
-  tail.offset += end + 1;
-  return buffer.subarray(0, end).toString("utf8").split("\n").filter((line) => line.trim() !== "");
-}
-
-/** The size of a file now, or 0 when it does not exist: where a viewer of a resumed run starts. */
-export function fileSize(file: string): number {
-  return existsSync(file) ? statSync(file).size : 0;
+  });
 }
 
 // --- darius's own lines -----------------------------------------------------------------------
 
 /** One gate decision as a line, or null when the viewer does not print it. `hasTranscript`: an allow is already a tool call line. */
 export function renderGateLine(line: string, hasTranscript: boolean): string | null {
-  const entry = parseJson(line);
-  if (!isRecord(entry) || !isText(entry.verdict) || !isText(entry.tool)) return null;
-  if (entry.verdict === "allow" && hasTranscript) return null;
-  const detail = isText(entry.verdict) && entry.verdict !== "allow" && isText(entry.reason) ? entry.reason : isText(entry.command) ? entry.command : "";
-  return `gate ${safeText(entry.verdict, 20)} ${safeText(entry.tool, CLIP_INPUT)}: ${safeText(detail.replaceAll(/\s+/gu, " ").trim(), CLIP_INPUT)}`;
+  const gate = parseGateLine(line);
+  if (gate === undefined) return null;
+  if (gate.verdict === "allow" && hasTranscript) return null;
+  // A reason is darius's own sentence; a command is cut at its first line, as in a tool line.
+  const detail = gate.verdict !== "allow" && gate.reason !== undefined ? safeText(gate.reason.replaceAll(/\s+/gu, " ").trim(), CLIP_INPUT) : commandSummary(gate.command ?? "", CLIP_INPUT);
+  return `gate ${safeText(gate.verdict, 20)} ${safeText(gate.tool, CLIP_INPUT)}: ${detail}`;
 }
 
 // --- the run, as the ledger shows it ----------------------------------------------------------

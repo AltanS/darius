@@ -21,6 +21,7 @@
     "node_modules/**",
     "web/node_modules/**",
     "web/build/**",
+    "vendor/**",
     "web/.react-router/**",
     "tools/oxlint/anti-slop/**",
     "bin/**",

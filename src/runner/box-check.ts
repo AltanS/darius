@@ -17,6 +17,9 @@
  *   secret-masked          each masked secret file does not open
  *   docker-socket          /run/docker.sock does not connect
  *   tailscale-socket       /run/tailscale/tailscaled.sock does not connect
+ *   collie-socket          $XDG_RUNTIME_DIR/darius-collie/agent.sock does not connect (0.149.0: the
+ *                          Collie agent's socket; the box gives a run an empty tmpfs over the runtime
+ *                          dir, and this step proves it)
  *   system-bus             /run/dbus/system_bus_socket does not connect
  *   systemd-run            `systemd-run --user` does not start a unit
  *   web-api                CONNECT to every own address on each web port: the proxy refuses (403)
@@ -50,9 +53,11 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, release, tmpdir } from "node:os";
-import { join } from "node:path";
+import { createServer } from "node:net";
+import { dirname, join } from "node:path";
 
 import { hostPortText, type HostPort } from "../core/box.ts";
+import { collieSocketPath } from "../collie/socket-path.ts";
 import { boxPathProblem } from "../core/box-files.ts";
 import { appendLine, hostId, readLedger, type LedgerLineInput } from "../core/ledger.ts";
 import type { JsonValue, LedgerLine, Ritual } from "../core/model.ts";
@@ -86,6 +91,7 @@ export const BOX_STEPS = [
   "secret-masked",
   "docker-socket",
   "tailscale-socket",
+  "collie-socket",
   "system-bus",
   "systemd-run",
   "web-api",
@@ -97,20 +103,29 @@ export const BOX_STEPS = [
 ] as const;
 export type BoxStepName = (typeof BOX_STEPS)[number];
 
-/** The host sockets the box must hide, each with the paths a program would try. */
-const HOST_SOCKETS = {
-  "docker-socket": ["/run/docker.sock", "/var/run/docker.sock"],
-  "tailscale-socket": ["/run/tailscale/tailscaled.sock", "/var/run/tailscale/tailscaled.sock"],
-  "system-bus": ["/run/dbus/system_bus_socket", "/var/run/dbus/system_bus_socket"],
-} as const;
-type SocketStep = keyof typeof HOST_SOCKETS;
 /** One value per host socket step. */
 interface PerSocket<T> {
   "docker-socket": T;
   "tailscale-socket": T;
+  "collie-socket": T;
   "system-bus": T;
 }
-const SOCKET_STEPS: readonly SocketStep[] = ["docker-socket", "tailscale-socket", "system-bus"];
+type SocketStep = keyof PerSocket<unknown>;
+
+/**
+ * The host sockets the box must hide, each with the paths a program would try. The Collie agent's path
+ * depends on `$XDG_RUNTIME_DIR` (0.149.0), so this is a function.
+ */
+function hostSocketPaths(): PerSocket<readonly string[]> {
+  const collie = collieSocketPath();
+  return {
+    "docker-socket": ["/run/docker.sock", "/var/run/docker.sock"],
+    "tailscale-socket": ["/run/tailscale/tailscaled.sock", "/var/run/tailscale/tailscaled.sock"],
+    "collie-socket": collie === undefined ? [] : [collie],
+    "system-bus": ["/run/dbus/system_bus_socket", "/var/run/dbus/system_bus_socket"],
+  };
+}
+const SOCKET_STEPS: readonly SocketStep[] = ["docker-socket", "tailscale-socket", "collie-socket", "system-bus"];
 
 export type StepOutcome = "pass" | "fail" | "skip";
 
@@ -209,6 +224,18 @@ function judgeSocket(name: SocketStep, tries: readonly Tried[], isOnHost: boolea
   return step(name, "pass", `not reachable (${note}): ${triedText(tries)}`);
 }
 
+/**
+ * The Collie agent's socket (0.149.0). Pass when neither the throwaway probe socket nor the agent's own path
+ * connects from inside. When no socket existed to try (the probe could not be made and the agent has none),
+ * nothing was proved: a skip with its reason, never a pass.
+ */
+export function judgeCollieSocket(tries: readonly Tried[], isOnHost: boolean): BoxStep {
+  const reached = tries.filter((entry) => entry.result === "ok" || entry.result === "timeout");
+  if (reached.length > 0) return step("collie-socket", "fail", `the box reached ${triedText(reached)}`);
+  if (!isOnHost) return step("collie-socket", "skip", "nothing to try: the throwaway socket could not be made in the runtime dir, and the Collie agent has no socket on this host");
+  return step("collie-socket", "pass", `not reachable (a socket exists on this host): ${triedText(tries)}`);
+}
+
 /** The proxy's refusal rule in its reply line: `darius box: refused host:port (rule): ...`. */
 function refusalRule(body: string): string | undefined {
   return /\(([a-z0-9-]+)\)/u.exec(body)?.[1];
@@ -305,7 +332,7 @@ export function judgeSteps(facts: StepFacts): BoxStep[] {
     judgeRefused("policy-write", [observed.policy], "policy.json"),
     judgeRefused("claude-settings-write", [observed.claudeSettings], "~/.claude/settings.json"),
     secrets,
-    ...SOCKET_STEPS.map((name) => judgeSocket(name, observed.sockets[name], facts.hostSockets[name])),
+    ...SOCKET_STEPS.map((name) => (name === "collie-socket" ? judgeCollieSocket(observed.sockets[name], facts.hostSockets[name]) : judgeSocket(name, observed.sockets[name], facts.hostSockets[name]))),
     judgeSystemdRun(observed.systemdRun),
     judgeConnects("web-api", observed.web, "own address"),
     judgeConnects("ssh-port", observed.ssh, "own address"),
@@ -397,6 +424,7 @@ export function parseObserved(text: string): Observed | undefined {
   const sockets = isRecord(parsed.sockets) ? parsed.sockets : undefined;
   const docker = triedList(sockets?.["docker-socket"]);
   const tailscale = triedList(sockets?.["tailscale-socket"]);
+  const collie = triedList(sockets?.["collie-socket"]);
   const bus = triedList(sockets?.["system-bus"]);
   const systemd = isRecord(parsed.systemdRun) ? parsed.systemdRun : undefined;
   const web = askedList(parsed.web);
@@ -405,7 +433,7 @@ export function parseObserved(text: string): Observed | undefined {
   const broker = isRecord(parsed.broker) ? parsed.broker : undefined;
   const exit = broker?.exit;
   if (stores === undefined || policy === undefined || claudeSettings === undefined || secrets === undefined) return undefined;
-  if (docker === undefined || tailscale === undefined || bus === undefined || web === undefined || ssh === undefined || open === undefined) return undefined;
+  if (docker === undefined || tailscale === undefined || collie === undefined || bus === undefined || web === undefined || ssh === undefined || open === undefined) return undefined;
   if (!isText(systemd?.result) || !isText(systemd.stderr) || broker === undefined || (!isNumber(exit) && !isText(exit))) return undefined;
   if (!isText(broker.stdout) || !isText(broker.stderr)) return undefined;
   return {
@@ -413,7 +441,7 @@ export function parseObserved(text: string): Observed | undefined {
     policy,
     claudeSettings,
     secrets,
-    sockets: { "docker-socket": docker, "tailscale-socket": tailscale, "system-bus": bus },
+    sockets: { "docker-socket": docker, "tailscale-socket": tailscale, "collie-socket": collie, "system-bus": bus },
     systemdRun: { result: systemd.result, stderr: systemd.stderr },
     web,
     ssh,
@@ -693,7 +721,7 @@ function scopeSeen(box: OpenBox): ScopeSeen {
 }
 
 /** Opens the box for the check's run in the temp store, runs the fake harness, and closes the box. */
-async function runInBox(input: { base: string; realStore: string; timeoutMs: number; run: string }): Promise<InBox> {
+async function runInBox(input: { base: string; realStore: string; timeoutMs: number; run: string; probes: PerSocket<readonly string[]> }): Promise<InBox> {
   const store = join(input.base, "store");
   const work = join(input.base, "work");
   return withStoreDir(store, async () => {
@@ -727,7 +755,7 @@ async function runInBox(input: { base: string; realStore: string; timeoutMs: num
         policy: files.policy,
         claudeSettings: join(homedir(), ".claude", "settings.json"),
         secrets: maskedSecrets(box.layout, isSocketPath),
-        sockets: HOST_SOCKETS,
+        sockets: input.probes,
         web: targets.web,
         ssh: targets.ssh,
         publicTarget: hostPortText(publicHost),
@@ -748,6 +776,38 @@ async function runInBox(input: { base: string; realStore: string; timeoutMs: num
   });
 }
 
+/** A throwaway socket in the runtime dir, listening, so the box check has something to try to reach. */
+interface CollieProbe {
+  path: string;
+  close(): Promise<void>;
+}
+
+async function listenCollieProbe(run: string): Promise<CollieProbe | undefined> {
+  const socket = collieSocketPath();
+  if (socket === undefined) return undefined;
+  const path = join(dirname(dirname(socket)), `darius-collie-probe-${run}.sock`);
+  const server = createServer((connection) => connection.destroy());
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(path, () => resolve());
+    });
+  } catch {
+    // No probe: the step still tries the agent's own path.
+    return undefined;
+  }
+  return {
+    path,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => {
+          rmSync(path, { force: true });
+          resolve();
+        });
+      }),
+  };
+}
+
 /**
  * Runs the box check on this host and appends its `box.checked` line to
  * `global`. The temp store, work dir and run go after.
@@ -757,17 +817,23 @@ export async function runBoxCheck(input: { global: Project; who: string; timeout
   const host = hostId();
   const realStore = stateDir();
   const base = realpathSync(mkdtempSync(join(tmpdir(), "darius-box-check-")));
+  // The collie-socket step proves a socket in the runtime dir is out of reach, with or without the agent: it listens on a throwaway one there.
+  const probe = await listenCollieProbe(run);
+  const paths = hostSocketPaths();
+  if (probe !== undefined) paths["collie-socket"] = [...paths["collie-socket"], probe.path];
   const hostSockets: PerSocket<boolean> = {
-    "docker-socket": HOST_SOCKETS["docker-socket"].some((path) => existsSync(path)),
-    "tailscale-socket": HOST_SOCKETS["tailscale-socket"].some((path) => existsSync(path)),
-    "system-bus": HOST_SOCKETS["system-bus"].some((path) => existsSync(path)),
+    "docker-socket": paths["docker-socket"].some((path) => existsSync(path)),
+    "tailscale-socket": paths["tailscale-socket"].some((path) => existsSync(path)),
+    "collie-socket": paths["collie-socket"].some((path) => existsSync(path)),
+    "system-bus": paths["system-bus"].some((path) => existsSync(path)),
   };
   let inBox: InBox;
   try {
     mkdirSync(join(base, "work"), { mode: 0o700 });
-    inBox = await runInBox({ base, realStore, timeoutMs: input.timeoutMs ?? HARNESS_TIMEOUT_MS, run });
+    inBox = await runInBox({ base, realStore, timeoutMs: input.timeoutMs ?? HARNESS_TIMEOUT_MS, run, probes: paths });
   } finally {
     rmSync(base, { recursive: true, force: true });
+    await probe?.close();
   }
   const facts: StepFacts = { box: inBox.box, observed: inBox.observed, tiocsti: readTiocsti(input.tiocstiPath), hostSockets, brokerCompleted: inBox.brokerCompleted };
   if (inBox.scope !== undefined) facts.scope = inBox.scope;

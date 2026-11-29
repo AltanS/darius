@@ -12,6 +12,7 @@ import { secretPaths } from "../harness/gate.ts";
 import { scanWork } from "./box-work.ts";
 import { BoxError, hiddenHomeDirs, type BoxEntry, type BoxEnv, type BoxFacts, type BoxPlan, type SocketScan } from "./box.ts";
 import { loadConfigIfPresent } from "./config.ts";
+import { withoutMultiplexerMarkers } from "./multiplexer-env.ts";
 import { appDir, configDir, stateDir } from "./paths.ts";
 import { maskedPaths } from "./sandbox.ts";
 
@@ -37,7 +38,7 @@ export function boxEntry(path: string): BoxEntry | undefined {
 /** The runner's environment as plain strings. */
 function plainEnv(): BoxEnv {
   const env: BoxEnv = {};
-  for (const [name, value] of Object.entries(process.env)) if (value !== undefined) env[name] = value;
+  for (const [name, value] of Object.entries(withoutMultiplexerMarkers(process.env))) if (value !== undefined) env[name] = value;
   return env;
 }
 

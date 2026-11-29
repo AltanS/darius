@@ -84,6 +84,11 @@ function resultLine(input: SignoffInput): string {
   return parts.join(" | ");
 }
 
+/** The result line of a run that ended: `result: ok | 2 fixed`, or `outcome: failed`. The sign-off and the Collie agent say it alike. */
+export function resultLineOf(input: { outcome?: "complete" | "failed" | "abandoned"; summary?: ResultSummary }): string {
+  return resultLine({ kind: "complete", ritual: "", run: "", project: "", ...input });
+}
+
 function endedLine(input: SignoffInput): string {
   const now = input.now ?? new Date();
   const time = `${two(now.getUTCHours())}:${two(now.getUTCMinutes())} UTC`;

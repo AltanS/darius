@@ -742,9 +742,9 @@ test("transcript: each assistant text block (clipped) and each tool call as one 
   const text = renderTranscriptLine(jsonLine({ type: "assistant", message: { role: "assistant", content: [{ type: "thinking", thinking: "secret plan" }, { type: "text", text: "I will check the date." }] } }));
   assert.deepEqual(text, ["I will check the date."]);
   const tool = renderTranscriptLine(jsonLine({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "date\n  --utc", description: "x" } }] } }));
-  assert.deepEqual(tool, ["tool Bash: date --utc"]);
+  assert.deepEqual(tool, ["tool Bash: date …"], "a command is cut at its first line break");
   const other = renderTranscriptLine(jsonLine({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: "/srv/acme-web/README.md" } }] } }));
-  assert.deepEqual(other, ['tool Read: {"file_path":"/srv/acme-web/README.md"}']);
+  assert.deepEqual(other, ["tool Read: file_path: /srv/acme-web/README.md"]);
   assert.deepEqual(renderTranscriptLine(jsonLine({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "Sat Nov 29 12:00:00 UTC 2026" }] } })), []);
   assert.deepEqual(renderTranscriptLine(jsonLine({ type: "api-request-blob", message: { content: [{ type: "text", text: "no" }] } })), []);
   assert.deepEqual(renderTranscriptLine("not json"), []);

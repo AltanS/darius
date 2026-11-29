@@ -432,15 +432,19 @@ const SIGNAL_EXIT_FLOOR = 128;
 /**
  * Why a check that ran and did not pass failed.
  *
- * With a `Pending:` clause the clause decides: a result that matches it is
- * `pending`, any other is `broken`. Without one, a signal, exit 124, 126, 127
- * or 128 and above is `broken`; anything else is `unknown`. A `Pending:` value
- * the grammar rejects counts as no clause. A timeout is `broken` in `runCheck`.
+ * The `Pending:` clause only decides `pending`: a result that matches it is
+ * `pending`. A result that does not match it (or a check with no clause, or a
+ * clause the grammar rejects) goes on to the same rule: a signal, exit null,
+ * 124, 126, 127 or 128 and above is `broken`; anything else is `unknown`, a true
+ * failure, which the app words as "A check failed". A check that ends with exit
+ * 3 for too little data (`Pending: exit 3`), 0 under a cap and 1 over it is
+ * `unknown` at exit 1, not `broken` (0.149.0; before, every result that missed
+ * the clause was `broken`). A timeout is `broken` in `runCheck`.
  */
 export function classifyFail(input: { exit: number | null; pending?: string; combined: string; cwd: string }): FailKind {
   const parsed = input.pending === undefined ? null : parseExpectation(input.pending);
   if (parsed !== null && !("error" in parsed)) {
-    return evaluate({ expectation: parsed, combined: input.combined, cwd: input.cwd, exit: input.exit }) ? "pending" : "broken";
+    if (evaluate({ expectation: parsed, combined: input.combined, cwd: input.cwd, exit: input.exit })) return "pending";
   }
   if (input.exit === null || BROKEN_EXITS.has(input.exit) || input.exit >= SIGNAL_EXIT_FLOOR) return "broken";
   return "unknown";

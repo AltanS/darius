@@ -246,15 +246,23 @@ test("runCheck refuses a check that is not executable", async () => {
   );
 });
 
-test("classifyFail: Pending decides when present, the exit code decides when not", () => {
+test("classifyFail: a Pending clause only decides pending; any other result follows the exit-code rule", () => {
   const cwd = scratchDir();
   const rows: { exit: number | null; pending?: string; combined?: string; want: string }[] = [
     { exit: 1, pending: "exit 1", want: "pending" },
-    { exit: 2, pending: "exit 1", want: "broken" },
+    { exit: 2, pending: "exit 1", want: "unknown" },
     { exit: 127, pending: "exit 127", want: "pending" },
     { exit: null, pending: "exit 1", want: "broken" },
     { exit: 0, pending: "stdout contains waiting", combined: "still waiting\n", want: "pending" },
-    { exit: 0, pending: "stdout contains waiting", combined: "error\n", want: "broken" },
+    { exit: 0, pending: "stdout contains waiting", combined: "error\n", want: "unknown" },
+    // Pending: exit 3, as a check that ends in awk with 3 for too little data, 0 under a cap and 1 over it.
+    { exit: 3, pending: "exit 3", want: "pending" },
+    { exit: 1, pending: "exit 3", want: "unknown" },
+    { exit: 127, pending: "exit 3", want: "broken" },
+    { exit: 126, pending: "exit 3", want: "broken" },
+    { exit: 124, pending: "exit 3", want: "broken" },
+    { exit: 137, pending: "exit 3", want: "broken" },
+    { exit: null, pending: "exit 3", want: "broken" },
     { exit: 1, pending: "looks like prose", want: "unknown" },
     { exit: 1, want: "unknown" },
     { exit: 2, want: "unknown" },
@@ -274,7 +282,8 @@ test("runCheck sets failKind on a fail or a timeout and none on a pass", async (
   const kind = async (command: string, pending?: string) => (await runCheck({ ...check(command, "exit 0"), pending }, options)).failKind;
   assert.equal(await kind("exit 1"), "unknown");
   assert.equal(await kind("exit 1", "exit 1"), "pending");
-  assert.equal(await kind("exit 2", "exit 1"), "broken");
+  assert.equal(await kind("exit 2", "exit 1"), "unknown", "a result that misses the Pending clause is a true failure");
+  assert.equal(await kind("exit 127", "exit 1"), "broken", "unless the check could not run");
   assert.equal(await kind("no-such-tool-darius-probe"), "broken");
   assert.equal(await kind("true"), undefined);
   const timeout = await runCheck(check("sleep 30", "exit 0"), { cwd: scratchDir(), timeoutMs: 300 });

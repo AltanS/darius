@@ -53,6 +53,7 @@ import type { HarnessAdapter, ResolvedProfile } from "../harness/contract.ts";
 import { errorMessage } from "../runtime.ts";
 import { launchHeadless, type LaunchResult } from "../surface/headless.ts";
 import { withRunSandbox, type RunSandbox, type SandboxRequest } from "./box-launch.ts";
+import { withoutMultiplexerMarkers } from "../core/multiplexer-env.ts";
 import { classifyFailure } from "./failure.ts";
 import { buildEnv, gateCommand, preflightGate, writeRunFiles } from "./launch.ts";
 import { boxLogin, boxSecretInput, decideLogin, harnessEnv, settleLogin, HARNESS_PROVIDER, loginKey, recordLoginFailure, type RunLogin } from "./login.ts";
@@ -86,7 +87,7 @@ export type Readiness = { ready: true; version: string; subagents: boolean; pend
 
 /** The installed version of `bin`, read with the adapter's version arguments. */
 export function readVersion(harness: HarnessAdapter, bin: string): { version: string } | { error: string } {
-  const result = spawnSync(bin, [...harness.versionArgs], { encoding: "utf8", timeout: VERSION_TIMEOUT_MS });
+  const result = spawnSync(bin, [...harness.versionArgs], { encoding: "utf8", timeout: VERSION_TIMEOUT_MS, env: withoutMultiplexerMarkers(process.env) });
   if (result.error !== undefined) return { error: `${bin} did not run: ${errorMessage(result.error)}` };
   const version = harness.parseVersion(result.stdout);
   if (result.status !== 0 || version === undefined) {

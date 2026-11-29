@@ -412,7 +412,8 @@ async function listedVigil(slug: string): Promise<{ flagged: boolean; failKind: 
 test("a failed sweep records fail_kind: pending, broken or unknown, and list and show report it", async () => {
   const rows: [string, string, string | undefined, string][] = [
     ["kind-pending", "exit 1", "exit 1", "pending"],
-    ["kind-wrong-pending", "exit 2", "exit 1", "broken"],
+    ["kind-wrong-pending", "exit 2", "exit 1", "unknown"],
+    ["kind-pending-missing-tool", "no-such-tool-darius-probe", "exit 1", "broken"],
     ["kind-missing-tool", "no-such-tool-darius-probe", undefined, "broken"],
     ["kind-unknown", "exit 1", undefined, "unknown"],
   ];

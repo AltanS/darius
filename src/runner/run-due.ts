@@ -108,6 +108,7 @@ import type { Alert } from "../core/alerts.ts";
 import { createS3, type S3 } from "../core/s3.ts";
 import { GLOBAL_PROJECT, itemRef, listProjects, openProject, putBlob, sha256Hex, type Project } from "../core/store.ts";
 import { readSummary, type ResultSummary } from "../core/result.ts";
+import { isCollieOn } from "../collie/switch.ts";
 import { chooseWatch, decideWatch, readWatchDefaults, type WatchDecision } from "../core/watch-default.ts";
 import { addCost, costLine, RUN_COST, type CostFacts, type RunCost } from "../core/run-cost.ts";
 import { isPartialMirror } from "../core/mirror.ts";
@@ -133,7 +134,7 @@ import { withRunSandbox, type RunSandbox, type SandboxRequest } from "./box-laun
 import { buildEnv, followUpRitual, gateCommand, preflightGate, writeRunFiles, type PromptInput } from "./launch.ts";
 import { readSessionNote, resumeMessage, writeSessionNote } from "./resume.ts";
 import { missingTools } from "./tools.ts";
-import { beginWatch, endWatch } from "./watch.ts";
+import { beginWatch, endWatch, noteSession, recordRunInfo, type WatchLaunch } from "./watch.ts";
 import { FAILING_SKIPS, type BatchReport, type ProjectEntry, type RitualEntry, type RunEnd, type SkipReason } from "./report.ts";
 
 export const DEFAULT_RUN_TIMEOUT_MS = 20 * 60_000;
@@ -835,6 +836,13 @@ interface RunTarget {
   passedOver: PassedOver[];
   /** Whether a viewer runs next to the run, and where that comes from (0.148.0, src/core/watch-default.ts). */
   watch: WatchDecision;
+  /** The Collie agent is on for this host (0.149.0, src/collie/switch.ts): a headless run's transcript must be known. */
+  collie: boolean;
+}
+
+/** True when the run's transcript must be known (0.149.0): a viewer is on, or the Collie agent is on and the run is headless. */
+function wantsTranscript(target: Pick<RunTarget, "watch" | "collie" | "surface">): boolean {
+  return target.watch.isOn || (target.collie && target.surface.surface === "headless");
 }
 
 /** A run ready to launch on either surface, once its sandbox is open. */
@@ -960,8 +968,8 @@ function prepareRun(ctx: ProjectContext, target: RunTarget): PreparedRun {
   // 0.146.0: every key run gets a spend limit (src/runner/login.ts); a plan run only its profile's max_usd.
   const limitUsd = runLimitUsd(target.login, profile.maxUsd);
   const limited = limitUsd === undefined ? profile : { ...profile, maxUsd: limitUsd };
-  // 0.148.0: a watched run starts a new session with an id darius picked; a resume goes on with the one it has.
-  const newSessionId = target.watch.isOn && resume?.sessionId === undefined ? randomUUID() : undefined;
+  // 0.148.0: a watched run (0.149.0: and a run the Collie agent follows) starts a new session with an id darius picked; a resume goes on with the one it has.
+  const newSessionId = wantsTranscript(target) && resume?.sessionId === undefined ? randomUUID() : undefined;
   const plan: PlanInput = { ritual: doc.header, run, files, profile: limited, scope, gate, ...message, ...resume };
   if (newSessionId !== undefined) plan.newSessionId = newSessionId;
   const launch = harness.prepare(plan);
@@ -1124,26 +1132,29 @@ async function launchRun(ctx: ProjectContext, target: RunTarget, prepared: Prepa
   const { doc, run, resolution, login } = target;
   // 0.148.0: the viewer starts next to the run and the spawn does not wait for it; the answer is read after the run.
   const sessionId = prepared.newSessionId ?? prepared.sessionId;
-  const watching = target.watch.isOn
-    ? beginWatch({
-        harness: resolution.harness,
-        project: ctx.project.name,
-        slug: doc.header.slug,
-        run,
-        cwd: target.cwd,
-        runDir: prepared.files.dir,
-        env: prepared.env,
-        timeoutMs: target.timeoutMs,
-        login: login.kind === "key" ? { kind: "key", fingerprint: login.record.fingerprint } : { kind: "plan" },
-        sessionId,
-        isBox: sandbox.isBox,
-        isResume: ctx.options.resume !== undefined,
-        limitMs: watchLimit(envNumber("DARIUS_WATCH_LIMIT_MS", WATCH_LIMIT_MS)),
-      })
-    : undefined;
+  const launchOf = (): WatchLaunch => ({
+    harness: resolution.harness,
+    project: ctx.project.name,
+    slug: doc.header.slug,
+    run,
+    cwd: target.cwd,
+    runDir: prepared.files.dir,
+    env: prepared.env,
+    timeoutMs: target.timeoutMs,
+    login: login.kind === "key" ? { kind: "key", fingerprint: login.record.fingerprint } : { kind: "plan" },
+    model: resolution.profile.model,
+    sessionId,
+    isBox: sandbox.isBox,
+    isResume: ctx.options.resume !== undefined,
+    limitMs: watchLimit(envNumber("DARIUS_WATCH_LIMIT_MS", WATCH_LIMIT_MS)),
+  });
+  const watching = target.watch.isOn ? beginWatch(launchOf()) : undefined;
+  // 0.149.0: a run only the Collie agent follows has no terminal, but the same file for the agent to find its transcript.
+  const infoNote = watching === undefined && wantsTranscript(target) ? recordInfoOnly(launchOf()) : undefined;
   const launch = await launchOnSurface(ctx, target, prepared, sandbox);
   const facts = resolution.harness.parseResult(launch.stdout);
-  const watchNote = watching === undefined ? undefined : await endWatch(watching, { runDir: prepared.files.dir, passed: prepared.newSessionId, reported: facts.sessionId });
+  const watchNote = watching === undefined ? infoNote : await endWatch(watching, { runDir: prepared.files.dir, passed: prepared.newSessionId, reported: facts.sessionId });
+  if (watching === undefined) noteSession({ runDir: prepared.files.dir, passed: prepared.newSessionId, reported: facts.sessionId });
   if (facts.sessionId !== undefined) writeSessionNote(prepared.files.dir, { harness: resolution.harness.id, session_id: facts.sessionId });
   const { surface } = target.surface;
   const isClean = launch.boxBroken === undefined && launch.spawnError === undefined;
@@ -1245,6 +1256,17 @@ function withSubagentProof(doc: Document<Ritual>, ready: { subagents: boolean; v
   const may = policy.may.filter((rule) => rule !== "Agent");
   const warning = `subagents off: the gate check of ${harness.id} ${ready.version} on this host did not prove them; run darius harness check ${harness.id}`;
   return { doc: { ...doc, header: { ...doc.header, policy: { ...policy, may } } }, warnings: [warning] };
+}
+
+/** Writes the run info for the Collie agent only. A failure is one warning for the report, never a failed run. */
+function recordInfoOnly(launch: WatchLaunch): string | undefined {
+  try {
+    recordRunInfo(launch);
+    return undefined;
+  } catch (cause) {
+    appendRunLog(launch.runDir, `collie: cannot write watch-run.json: ${errorMessage(cause)}`);
+    return `collie-agent: cannot write the run info: ${errorMessage(cause)}; the agent may not find this run's transcript`;
+  }
 }
 
 /** Leases, starts (or resumes) and runs one ritual. */
@@ -1469,7 +1491,7 @@ async function handleRitual(ctx: ProjectContext, slug: string): Promise<RitualEn
       const retry = `darius harness check ${resolution.harness.id}`;
       return skipped(slug, "subagents-unproven", `an act ritual with subagents needs the gate check of ${resolution.harness.id} ${ready.version} to prove them on this host; run ${retry}`);
     }
-    return await runRitual(ctx, { doc: proven.doc, cwd: where.dir, resolution, surface, warnings: [...markerWarnings, ...proven.warnings], timeoutMs, box: boxKeys(repoRitual), login, loginFrom: decided.from, passedOver: decided.passedOver, watch });
+    return await runRitual(ctx, { doc: proven.doc, cwd: where.dir, resolution, surface, warnings: [...markerWarnings, ...proven.warnings], timeoutMs, box: boxKeys(repoRitual), login, loginFrom: decided.from, passedOver: decided.passedOver, watch, collie: isCollieOn(ctx.host) });
   } catch (cause) {
     return skipped(slug, "error", errorMessage(cause));
   }

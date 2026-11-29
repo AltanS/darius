@@ -79,6 +79,7 @@ const BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "no-check",
   "replace-broken",
   "secret-stdin",
+  "all-hosts",
 ]);
 
 /** Flags every command accepts: `src/cli.ts` reads them before the command runs. */

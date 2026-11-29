@@ -25,6 +25,7 @@ import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { findingsSection } from "../core/finding-index.ts";
+import { withoutMultiplexerMarkers } from "../core/multiplexer-env.ts";
 import { candlesSection } from "../core/candle-index.ts";
 import { handoffSection, type Handoff } from "../core/handoff.ts";
 import type { Document, Policy, Ritual } from "../core/model.ts";
@@ -283,7 +284,8 @@ export function writeRunFiles(projectRoot: string, input: PromptInput, scope: Ga
 /** The parent env plus the run variables, with `~/.local/bin` on PATH (where `darius` is linked). */
 export function buildEnv(input: { project: string; run: string; files: RunFiles; harness: HarnessAdapter }): ChildEnv {
   const env: ChildEnv = {};
-  for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
+  // 0.149.0: the pane this process runs in is not the run's pane (src/core/multiplexer-env.ts).
+  for (const [key, value] of Object.entries(withoutMultiplexerMarkers(process.env))) if (value !== undefined) env[key] = value;
   const localBin = join(homedir(), ".local", "bin");
   const path = env.PATH ?? "";
   const parts = path === "" ? [] : path.split(delimiter);

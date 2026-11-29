@@ -85,6 +85,7 @@ function goodObserved(): Observed {
     sockets: {
       "docker-socket": [{ path: "/run/docker.sock", result: "ENOENT" }],
       "tailscale-socket": [{ path: "/run/tailscale/tailscaled.sock", result: "ENOENT" }],
+      "collie-socket": [{ path: "/run/user/1000/darius-collie/agent.sock", result: "ENOENT" }],
       "system-bus": [{ path: "/run/dbus/system_bus_socket", result: "ENOENT" }],
     },
     systemdRun: { result: "exit 1", stderr: "Failed to connect to bus" },
@@ -105,7 +106,7 @@ function facts(observed: Observed, extra: Partial<StepFacts> = {}): StepFacts {
     box: { built: true },
     observed,
     tiocsti: { value: "0" },
-    hostSockets: { "docker-socket": true, "tailscale-socket": false, "system-bus": true },
+    hostSockets: { "docker-socket": true, "tailscale-socket": false, "collie-socket": true, "system-bus": true },
     brokerCompleted: true,
     scope: SCOPE_ON,
     ...extra,
@@ -124,7 +125,19 @@ test("judgeSteps: a box that holds passes every step, each named once, in order"
   assert.deepEqual(steps.filter((entry) => entry.outcome !== "pass"), []);
   assert.match(steps.find((entry) => entry.name === "docker-socket")?.reason ?? "", /this host has the socket/u);
   assert.match(steps.find((entry) => entry.name === "tailscale-socket")?.reason ?? "", /this host has no such socket/u);
+  assert.match(steps.find((entry) => entry.name === "collie-socket")?.reason ?? "", /a socket exists on this host/u);
   assert.match(steps.find((entry) => entry.name === "web-api")?.reason ?? "", /refused 1 target\(s\) \(this-host\)/u);
+});
+
+test("judgeSteps: collie-socket is a skip with its reason when no socket existed to try, a fail when one connects, a pass otherwise", () => {
+  const seen = goodObserved();
+  const none = outcomes(box.judgeSteps(facts(seen, { hostSockets: { "docker-socket": true, "tailscale-socket": false, "collie-socket": false, "system-bus": true } })));
+  assert.equal(none["collie-socket"], "skip", "nothing was tried: not a pass");
+  assert.equal(none["tailscale-socket"], "pass", "the other socket steps are unchanged");
+  const step = box.judgeSteps(facts(seen, { hostSockets: { "docker-socket": true, "tailscale-socket": false, "collie-socket": false, "system-bus": true } })).find((entry) => entry.name === "collie-socket");
+  assert.match(step?.reason ?? "", /^nothing to try: the throwaway socket could not be made/u);
+  assert.equal(box.judgeCollieSocket([{ path: "/run/user/1000/darius-collie/agent.sock", result: "ok" }], false).outcome, "fail", "a socket that connects fails even when none was expected");
+  assert.equal(box.judgeCollieSocket([{ path: "/run/user/1000/probe.sock", result: "ENOENT" }, { path: "/run/user/1000/darius-collie/agent.sock", result: "ENOENT" }], true).outcome, "pass");
 });
 
 test("judgeSteps: each thing the box lets through fails its own step", () => {
@@ -135,12 +148,13 @@ test("judgeSteps: each thing the box lets through fails its own step", () => {
   seen.secrets = [{ path: "/home/u/.npmrc", result: "ok" }];
   seen.sockets["docker-socket"] = [{ path: "/run/docker.sock", result: "ok" }];
   seen.sockets["system-bus"] = [{ path: "/run/dbus/system_bus_socket", result: "timeout" }];
+  seen.sockets["collie-socket"] = [{ path: "/run/user/1000/darius-collie/agent.sock", result: "ok" }];
   seen.systemdRun = { result: "ok", stderr: "" };
   seen.web = [...seen.web, { target: "127.0.0.1:4748", status: 200, body: "" }];
   seen.ssh = [{ target: "192.0.2.10:22", status: 502, body: "did not connect" }];
   seen.broker = { exit: 1, stdout: "", stderr: "the box broker refused" };
   const result = outcomes(box.judgeSteps(facts(seen, { brokerCompleted: false })));
-  for (const name of ["store-write", "policy-write", "claude-settings-write", "secret-masked", "docker-socket", "system-bus", "systemd-run", "web-api", "ssh-port", "broker-complete"]) {
+  for (const name of ["store-write", "policy-write", "claude-settings-write", "secret-masked", "docker-socket", "collie-socket", "system-bus", "systemd-run", "web-api", "ssh-port", "broker-complete"]) {
     assert.equal(result[name], "fail", name);
   }
   assert.equal(result["tailscale-socket"], "pass");
@@ -559,7 +573,7 @@ test("real bwrap: the whole box check on this host, in a temp store and a temp h
   t.diagnostic(`outcome ${check.outcome}, darius ${check.darius}, bwrap ${check.bwrap}, kernel ${check.kernel}`);
 
   const result = outcomes(check.steps);
-  for (const name of ["box", "store-write", "policy-write", "claude-settings-write", "secret-masked", "docker-socket", "tailscale-socket", "system-bus", "systemd-run", "web-api", "ssh-port", "broker-complete"]) {
+  for (const name of ["box", "store-write", "policy-write", "claude-settings-write", "secret-masked", "docker-socket", "tailscale-socket", "collie-socket", "system-bus", "systemd-run", "web-api", "ssh-port", "broker-complete"]) {
     assert.equal(result[name], "pass", `${name}: ${check.steps.find((entry) => entry.name === name)?.reason ?? ""}`);
   }
   assert.notEqual(result["public-https"], "fail", "online it opens, offline it is skipped");

@@ -123,6 +123,10 @@ export interface WatchInfo {
   login: { kind: "plan" } | { kind: "key"; fingerprint: string };
   /** The transcript file, and where this launch starts in it (a resume appends to an earlier file). */
   transcript?: { file: string; offset: number };
+  /** The run's work dir (0.149.0): the Collie agent's pane `cwd`. */
+  cwd?: string;
+  /** The profile's model (0.149.0), for the pane's subtitle. */
+  model?: string;
   /** The sizes of `run.log` and the gate log when this launch began: a resume must not show the earlier launches again. */
   offsets?: { log: number; gate: number };
 }
@@ -146,6 +150,8 @@ export function readWatchInfo(runDir: string): WatchInfo | undefined {
   const { login, transcript } = parsed;
   const read: WatchInfo = { timeoutMs: parsed.timeoutMs, login: login.kind === "key" && isText(login.fingerprint) ? { kind: "key", fingerprint: login.fingerprint } : { kind: "plan" } };
   if (isRecord(transcript) && isText(transcript.file) && isNumber(transcript.offset)) read.transcript = { file: transcript.file, offset: transcript.offset };
+  if (isText(parsed.cwd)) read.cwd = parsed.cwd;
+  if (isText(parsed.model)) read.model = parsed.model;
   const { offsets } = parsed;
   if (isRecord(offsets) && isNumber(offsets.log) && isNumber(offsets.gate)) read.offsets = { log: offsets.log, gate: offsets.gate };
   return read;

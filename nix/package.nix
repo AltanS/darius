@@ -43,6 +43,8 @@ stdenvNoCC.mkDerivation {
       ../skills
       ../src
       ../systemd
+      # The vendored copy of Collie's durable agent SDK (0.149.0): only src/collie/ imports it.
+      ../vendor
       # The web app's committed build: hosts never build it (docs/concept.md,
       # "Web status page" > "Build").
       ../web/build
@@ -62,7 +64,7 @@ stdenvNoCC.mkDerivation {
     runHook preInstall
 
     mkdir -p $out/share/darius $out/bin
-    cp -r bin scripts skills src systemd package.json $out/share/darius/
+    cp -r bin scripts skills src systemd vendor package.json $out/share/darius/
     mkdir -p $out/share/darius/web
     cp -r web/build $out/share/darius/web/
     install -Dm644 LICENSE $out/share/licenses/darius/LICENSE
@@ -92,6 +94,7 @@ stdenvNoCC.mkDerivation {
     runHook preInstallCheck
     HOME="$TMPDIR" PATH= $out/bin/darius --version | grep -Fx "darius ${packageJson.version} (${runtime})"
     test -f $out/share/darius/web/build/server/index.js
+    test -f $out/share/darius/vendor/collie-durable-sdk/VERSION
     runHook postInstallCheck
   '';
 

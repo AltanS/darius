@@ -83,6 +83,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { gzipSync } from "node:zlib";
 
+import { launchCollie } from "../collie/launcher.ts";
 import { clearLedgerCache, useLedgerCache } from "../core/ledger.ts";
 import { ANY_ADDRESS, splitWebBind } from "../core/web-bind.ts";
 import { errorMessage } from "../runtime.ts";
@@ -597,6 +598,8 @@ export const serveCommand: Command = {
     }
     const publicUrl = process.env.DARIUS_WEB_URL?.trim();
     if (publicUrl) console.log(`  opened as ${publicUrl}`);
+    // 0.149.0: the Collie agent, when it is on for this host (src/collie/launcher.ts loads it then, and not before). It never stops the page.
+    const collie = launchCollie();
     return new Promise((resolve) => {
       const stop = (): void => {
         stopRetry();
@@ -604,9 +607,13 @@ export const serveCommand: Command = {
         useLedgerCache(false);
         enablePeerProbe(null);
         const code = app.restart ? 75 : 0;
-        let open = servers.length;
-        if (open === 0) resolve(code);
-        for (const server of servers) server.close(() => (open -= 1) === 0 && resolve(code));
+        let open = servers.length + 1;
+        const done = (): void => {
+          open -= 1;
+          if (open === 0) resolve(code);
+        };
+        void collie.stop().finally(done);
+        for (const server of servers) server.close(done);
         for (const server of servers) server.closeIdleConnections();
       };
       process.once("SIGTERM", stop);

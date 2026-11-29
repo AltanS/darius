@@ -16,6 +16,7 @@ import { spawnSync } from "node:child_process";
 import { loadConfigIfPresent } from "../core/config.ts";
 import { readLoginDefaults } from "../core/login-default.ts";
 import { findMarker } from "../core/marker.ts";
+import { withoutMultiplexerMarkers } from "../core/multiplexer-env.ts";
 import { loginOrderOf, type JsonValue } from "../core/model.ts";
 import { harnessById } from "../harness/registry.ts";
 
@@ -76,7 +77,7 @@ export function readPlanLogin(input: { bin?: string; timeoutMs?: number } = {}):
   } catch {
     return PLAN_LOGIN_UNKNOWN;
   }
-  const env = { ...process.env };
+  const env = withoutMultiplexerMarkers(process.env);
   delete env.ANTHROPIC_API_KEY;
   delete env.ANTHROPIC_AUTH_TOKEN;
   const ran = spawnSync(bin, ["auth", "status", "--json"], { encoding: "utf8", timeout: input.timeoutMs ?? PLAN_LOGIN_TIMEOUT_MS, env, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 });

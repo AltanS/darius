@@ -2,6 +2,28 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.149.0] - 2026-11-29
+
+### Added
+
+- **darius in Collie as a durable agent, read only.** The phone app Collie can show each unattended run as one conversation. darius implements Collie's durable agent SDK (`@colliepwa/durable-sdk` 0.2.0, MIT). One workspace `darius`, one tab per project (`djinn <project>`), one pane per run that this host started, with the ritual's title. A running run is `working` with its login and model as the subtitle. A held run is `waiting` with the badge `held` and a notice with the questions. A failed run is `idle` with the badge `failed` and the reason, and keeps its pane until it is acknowledged, a newer run starts or 48 hours pass. A complete run shows its result line, and its pane closes 60 seconds after the end. Collie also lists the runs of the last 14 days and opens any of them.
+- **Chat items from the run's transcript.** Each assistant text block is a reply. Each tool call is one tool item (running, then done, failed or denied by the gate). Only the `is_error` flag of a tool result is read: no tool output is ever sent. The summary of a call comes from an allow-list of input fields only (`command`, `file_path`, `path`, `notebook_path`, `pattern`, `glob`, `url`, `query`, `skill`, `subagent_type`, `description`): a Write's content, an Edit's old and new text and a Task's prompt never leave the host. Of a command only the first line is sent, with ` …` after it when more lines followed, so a heredoc's file content stays too. The end is one markdown item with the result line and the findings. Item ids come from the transcript's own ids, so a rebuilt pane replaces its items in place.
+- **`darius collie status|on|off|unset [--all-hosts]`.** The agent is off by default. The switch is a `collie.agent` line in `_global` (a host, or `*` for all hosts; a host's own line wins), so it syncs. `status` says on or off and where that comes from, the socket path, whether the web service serves it (the wire's hello, 2 s), how many panes are open, and the one command you run to attach it: `collie durable attach darius --socket <path> --restart`. darius never runs that command itself. `on`, `off` and `unset` refuse inside a run, and the run gate denies the line.
+- **The agent runs in the web service.** `darius serve` reads the switch at start and every 60 s, opens the private socket `$XDG_RUNTIME_DIR/darius-collie/agent.sock`, discovers new runs at most every 10 s and reads the files of open runs at most every 2 s, from the ledger cache the service already keeps. The SDK is loaded only when the switch is on. A failure to open is one journal line (and the SDK is closed again), and the web app works as before. `darius doctor` warns when the agent is on and the web service does not serve the socket.
+- **A box check step, `collie-socket`.** It listens on a throwaway socket in the runtime dir and proves that neither it nor the agent's socket can be reached from inside a box. It is a skip, not a pass, when no socket existed to try.
+- **A run's transcript is known when the agent is on for its host** (as when watch is on): a new headless session gets `--session-id <uuid>`, and `watch-run.json` in the run dir also records the work dir and the model.
+- **The SDK is vendored** in `vendor/collie-durable-sdk/` (the published `dist` of the root, `./bun`, `./node` and `./core` entries, the license, `VERSION` and a checksum manifest). `scripts/vendor-collie-sdk.sh <version>` fetches a version with `npm pack`, checks it against the registry's integrity and rewrites the folder. Only `src/collie/` imports it. The Nix package ships the folder.
+
+### Changed
+
+- **The viewer of a run prints the same allow-listed tool summary** (160 characters). It no longer prints a tool's whole input as JSON: a Write's content or an Edit's text was on its screen, which is relayed to the phone.
+- **The transcript and file-tail readers moved** from `src/surface/watch-view.ts` to `src/core/transcript.ts` and `src/core/tail.ts`, so the viewer of a run and the Collie agent share one parser. The viewer behaves as before.
+
+### Fixed
+
+- **A vigil check that failed for real was reported as "broken".** A `Pending:` clause now only decides `pending`. A result that does not match it falls through to the rule a check without a clause already had: a signal, no exit code, exit 124, 126, 127 or 128 and above (and a timeout) is `broken`; anything else is `unknown`, which the app words as "A check failed". A check that ends in `awk` with exit 3 for too little data (`Pending: exit 3`), 0 under a cap and 1 over it was `broken` at exit 1 and lit a candle that said "A check could not run". Exit 1 is now a failure, exit 3 stays pending, and exit 127 stays broken.
+- **A run started from a terminal pane took over that pane's session in the terminal manager.** `darius run now`, typed in a pane, handed the pane's markers (herdr, tmux, zellij, hc, tern and rex pane and socket names) to the headless `claude` child, and the manager's session hook then reported the child's session for that pane: the phone showed the run in place of the real session. The headless launch, the harness check, the box and the login probe now take the parent's environment through one list (`src/core/multiplexer-env.ts`) that drops those names. `HERDR_BIN_PATH` stays. The herdr and hc surfaces already hand the manager only the run's own variables, so a new pane keeps the markers the manager sets for it.
+
 ## [0.148.0] - 2026-11-29
 
 ### Added

@@ -191,7 +191,9 @@ armed. The web app says "open" (it was "armed"). A closed vigil has a verdict.
 - Do not say: armed (web), active.
 
 **Flagged.** A vigil whose check failed and needs a look. It stays open. The web app adds why:
-"Pending" when the failure is the expected one, "Check broken" when the check itself broke.
+"Pending" when the failure is the expected one (it matches the check's `Pending:` clause), "Check broken"
+when the check itself could not run (a timeout, a signal, exit 124, 126, 127 or 128 and above), and "A check failed"
+for any other failure.
 - Do not say: failing (that is a health word), red.
 
 **Verdict.** How a vigil closed: `held` (the check passed) or `failed`. A sweep closes a vigil as
@@ -340,6 +342,10 @@ its session shows: headless, or in a herdr pane.
 **Watch** (CLI, the profile key `watch`). A viewer of a headless run in an hc terminal. The run itself
 stays headless, with its cost, limits and failure classes. Set it with `watch = "hc"` in a profile or
 `darius watch set hc`. The viewer is `darius run watch <run>`.
+
+**Collie agent** (CLI, `darius collie`). darius as a durable agent of the Collie phone app: it shows each
+unattended run as one conversation (a pane with chat items), read only. It lives in the web service, is off
+by default, and is switched with `darius collie on|off`. You attach it to Collie yourself. See `docs/collie.md`.
 
 **Timer.** A systemd timer that darius installs. `run-due` every 15 minutes (at :05, :20, :35
 and :50), `sync` every 15 minutes (at :00, :15, :30 and :45), the vigil sweep daily at 06:30, the

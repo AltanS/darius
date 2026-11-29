@@ -38,6 +38,8 @@ export interface WatchLaunch {
   sessionId: string | undefined;
   /** The run is in the box: its home and config dir are the fixed ones. */
   isBox: boolean;
+  /** The profile's model, for a viewer's subtitle (the Collie agent shows it). */
+  model?: string | undefined;
   /** The launch goes on with a held run: the viewer must not show the lines of the earlier launches. */
   isResume?: boolean;
   target?: HcTarget;
@@ -60,14 +62,25 @@ function transcriptOf(launch: WatchLaunch): { file: string; offset: number } | u
   return file === undefined ? undefined : { file, offset: fileSize(file) };
 }
 
+/**
+ * Writes `watch-run.json` in the run dir (0.149.0: also for a run only the Collie agent follows): the
+ * run's timeout, login, model, work dir and transcript, which a viewer or the agent cannot read from the
+ * ledger. Throws when the file cannot be written; `beginWatch` catches that. Returns the transcript.
+ */
+export function recordRunInfo(launch: WatchLaunch): { file: string; offset: number } | undefined {
+  const transcript = transcriptOf(launch);
+  const info: WatchInfo = { timeoutMs: launch.timeoutMs, login: launch.login, cwd: launch.cwd };
+  if (launch.model !== undefined) info.model = launch.model;
+  if (transcript !== undefined) info.transcript = transcript;
+  if (launch.isResume === true) info.offsets = { log: fileSize(join(launch.runDir, "run.log")), gate: fileSize(join(launch.runDir, "gate.jsonl")) };
+  writeWatchInfo(launch.runDir, info);
+  return transcript;
+}
+
 /** Starts the viewer. Never throws; any failure is in the answer of `start`. */
 export function beginWatch(launch: WatchLaunch): Watching {
   try {
-    const transcript = transcriptOf(launch);
-    const info: WatchInfo = { timeoutMs: launch.timeoutMs, login: launch.login };
-    if (transcript !== undefined) info.transcript = transcript;
-    if (launch.isResume === true) info.offsets = { log: fileSize(join(launch.runDir, "run.log")), gate: fileSize(join(launch.runDir, "gate.jsonl")) };
-    writeWatchInfo(launch.runDir, info);
+    const transcript = recordRunInfo(launch);
     const plan: WatchPlan = {
       target: launch.target ?? hcTarget(),
       dariusBin: launch.dariusBin ?? dariusBin(),
@@ -86,6 +99,12 @@ export function beginWatch(launch: WatchLaunch): Watching {
   }
 }
 
+/** Writes one `run.log` line when the result's session id is not the one darius passed; a viewer or the agent may then follow another transcript. Never fails a run. */
+export function noteSession(input: { runDir: string; passed: string | undefined; reported: string | undefined }): void {
+  if (input.passed === undefined || input.reported === undefined || input.reported === input.passed) return;
+  appendRunLog(input.runDir, `watch: the result's session_id ${input.reported} is not the session id darius passed (${input.passed}); the viewer may follow another transcript`);
+}
+
 /**
  * Settles the viewer after the harness exited: waits for the answer the limit still allows, logs it,
  * and returns the warning for the batch report, or undefined when all went well. `reported` is the
@@ -93,9 +112,7 @@ export function beginWatch(launch: WatchLaunch): Watching {
  */
 export async function endWatch(watching: Watching, input: { runDir: string; passed: string | undefined; reported: string | undefined }): Promise<string | undefined> {
   const started = await watching.start;
-  if (input.passed !== undefined && input.reported !== undefined && input.reported !== input.passed) {
-    appendRunLog(input.runDir, `watch: the result's session_id ${input.reported} is not the session id darius passed (${input.passed}); the viewer may follow another transcript`);
-  }
+  noteSession(input);
   if (started.isStarted) return undefined;
   appendRunLog(input.runDir, `watch: no viewer started: ${started.why}`);
   return `watch-fallback: no viewer in hc: ${started.why}; the run went on without one`;

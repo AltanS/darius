@@ -71,6 +71,8 @@ stdenvNoCC.mkDerivation {
       (src + "/src")
       (src + "/systemd")
       (src + "/test")
+      # The vendored Collie durable agent SDK (0.149.0): src/collie/ imports it, and the CLI loads src/collie/.
+      (src + "/vendor")
       # The committed web build and its inputs: test/web-build.test.ts hashes
       # the inputs, test/web-app.test.ts renders the build.
       (src + "/web")
