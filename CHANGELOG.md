@@ -2,6 +2,12 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.146.1] - 2026-11-29
+
+### Fixed
+
+- **A ledger read could fail with "no such file".** A command that read the ledgers (`darius key list`, the web app, `darius due --all-projects`) while another process closed the open ledger file could fail with "no such file or directory". The reader now lists the files and reads again, up to three attempts in all.
+
 ## [0.146.0] - 2026-11-28
 
 ### Added

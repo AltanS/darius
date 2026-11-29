@@ -320,22 +320,71 @@ export function readLedger(project: Project): LedgerLine[] {
  * (a WeakMap): a changed ledger is a new array. With the cache off every call parses again.
  */
 export function readLedgerShared(project: Project): readonly LedgerLine[] {
-  const paths = ledgerPaths(project);
-  if (!ledgerCacheOn) return parseLedgerFiles(paths);
-  const key = ledgerRoot(project);
-  const signature = ledgerSignature(paths);
-  const cached = ledgerCache.get(key);
-  if (signature !== null && cached?.signature === signature) return cached.lines;
-  const lines = parseLedgerFiles(paths);
-  if (signature === null) ledgerCache.delete(key);
-  else ledgerCache.set(key, { signature, lines });
-  return lines;
+  return readSnapshot(() => {
+    const paths = ledgerPaths(project);
+    if (!ledgerCacheOn) return parseLedgerFiles(paths);
+    const key = ledgerRoot(project);
+    const signature = ledgerSignature(paths);
+    const cached = ledgerCache.get(key);
+    if (signature !== null && cached?.signature === signature) return cached.lines;
+    // A read that throws never reaches the store below: a retry never caches a half-read result.
+    const lines = parseLedgerFiles(paths);
+    if (signature === null) ledgerCache.delete(key);
+    else ledgerCache.set(key, { signature, lines });
+    return lines;
+  });
+}
+
+const READ_ATTEMPTS = 3;
+let afterListing: ((paths: readonly string[]) => void) | null = null;
+
+/**
+ * Test seam: runs `hook` after a reader listed the ledger files and before it reads the first one,
+ * once per attempt. This is the window in which another process renames `open.jsonl`.
+ */
+export function onLedgerListed(hook: ((paths: readonly string[]) => void) | null): void {
+  afterListing = hook;
+}
+
+function missingFile(error: Error): boolean {
+  return "code" in error && error.code === "ENOENT";
+}
+
+/**
+ * Runs a read that lists the ledger files and then reads them. Another process may rename the
+ * open file to a chunk between the two steps (`closeOpenChunk`), so a file that is gone (ENOENT)
+ * is not an error yet: the whole read, listing included, starts again, at most three attempts in
+ * total. The lines of the vanished file are in a file the new listing has. Any other error throws at once.
+ * A file that stays gone for all three attempts throws the first ENOENT.
+ */
+function readSnapshot<T>(read: () => T): T {
+  let first: Error | null = null;
+  for (let attempt = 1; attempt < READ_ATTEMPTS; attempt += 1) {
+    try {
+      return read();
+    } catch (error) {
+      if (!(error instanceof Error) || !missingFile(error)) throw error;
+      first ??= error;
+    }
+  }
+  try {
+    return read();
+  } catch (error) {
+    if (!(error instanceof Error) || !missingFile(error)) throw error;
+    throw first ?? error;
+  }
+}
+
+/** The one place that reads listed ledger files: each file's lines, in the order of `paths`. */
+function readListedFiles(paths: readonly string[]): { readonly path: string; readonly lines: LedgerLine[] }[] {
+  afterListing?.(paths);
+  return paths.map((path) => ({ path, lines: parseLedgerText(readFileSync(path, "utf8"), path) }));
 }
 
 function parseLedgerFiles(paths: readonly string[]): LedgerLine[] {
   const byId = new Map<string, { readonly line: LedgerLine; readonly text: string; readonly where: string }>();
-  for (const path of paths) {
-    for (const line of parseLedgerText(readFileSync(path, "utf8"), path)) {
+  for (const { path, lines } of readListedFiles(paths)) {
+    for (const line of lines) {
       const text = JSON.stringify(line);
       const seen = byId.get(line.id);
       if (seen === undefined) {
@@ -358,8 +407,10 @@ function parseLedgerFiles(paths: readonly string[]): LedgerLine[] {
 export function readHostLines(project: Project, host: string): LedgerLine[] {
   assertHost(host, "readHostLines");
   const dir = join(ledgerRoot(project), host);
-  if (!existsSync(dir)) return [];
-  return ledgerFiles(dir).flatMap((file) => parseLedgerText(readFileSync(join(dir, file), "utf8"), join(dir, file)));
+  return readSnapshot(() => {
+    if (!existsSync(dir)) return [];
+    return readListedFiles(ledgerFiles(dir).map((file) => join(dir, file))).flatMap((entry) => entry.lines);
+  });
 }
 
 function compareById(a: LedgerLine, b: LedgerLine): number {

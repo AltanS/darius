@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -17,8 +17,11 @@ import {
   closeOpenChunk,
   hostId,
   listChunks,
+  onLedgerListed,
   parseLedgerText,
+  readHostLines,
   readLedger,
+  useLedgerCache,
   writeRemoteChunk,
 } from "../src/core/ledger.ts";
 import { openProject } from "../src/core/store.ts";
@@ -125,6 +128,110 @@ test("the same chunk under two host dirs reads back once, sorted by id", () => {
     [0, 1, 2, 3, 4, 5],
   );
   assert.equal(listChunks(project).length, 2);
+});
+
+test("a reader whose open.jsonl is closed between the listing and the read reads again: every line once", () => {
+  const project = openProject("vanish-open", { create: true });
+  for (let n = 0; n < 4; n += 1) appendLine(project, { who: "test", type: "test.vanish", n });
+  let listed = 0;
+  onLedgerListed(() => {
+    listed += 1;
+    if (listed === 1) assert.ok(closeOpenChunk(project) !== null);
+  });
+  try {
+    const lines = readLedger(project);
+    assert.deepEqual(
+      lines.map((line) => line.n),
+      [0, 1, 2, 3],
+    );
+    assert.equal(listed, 2);
+    assert.equal(existsSync(join(project.root, "ledger", SHORT_HOST, "open.jsonl")), false);
+  } finally {
+    onLedgerListed(null);
+  }
+});
+
+test("the retry reads the same snapshot with the read cache on, and caches the full result", () => {
+  const project = openProject("vanish-cache", { create: true });
+  for (let n = 0; n < 3; n += 1) appendLine(project, { who: "test", type: "test.vanish", n });
+  useLedgerCache(true);
+  let listed = 0;
+  onLedgerListed(() => {
+    listed += 1;
+    if (listed === 1) assert.ok(closeOpenChunk(project) !== null);
+  });
+  try {
+    const first = readLedger(project);
+    assert.deepEqual(
+      first.map((line) => line.n),
+      [0, 1, 2],
+    );
+    onLedgerListed(null);
+    assert.deepEqual(readLedger(project), first);
+    appendLine(project, { who: "test", type: "test.vanish", n: 3 });
+    assert.deepEqual(
+      readLedger(project).map((line) => line.n),
+      [0, 1, 2, 3],
+    );
+  } finally {
+    onLedgerListed(null);
+    useLedgerCache(false);
+  }
+});
+
+test("readHostLines reads again when the open file of the host goes away after the listing", () => {
+  const project = openProject("vanish-host", { create: true });
+  for (let n = 0; n < 3; n += 1) appendLine(project, { who: "test", type: "test.vanish", n });
+  let listed = 0;
+  onLedgerListed(() => {
+    listed += 1;
+    if (listed === 1) assert.ok(closeOpenChunk(project) !== null);
+  });
+  try {
+    const lines = readHostLines(project, SHORT_HOST);
+    assert.deepEqual(
+      lines.map((line) => line.n),
+      [0, 1, 2],
+    );
+  } finally {
+    onLedgerListed(null);
+  }
+});
+
+test("a ledger file that stays missing for three attempts throws ENOENT", () => {
+  const project = openProject("vanish-stays", { create: true });
+  appendLine(project, { who: "test", type: "test.vanish" });
+  const dir = join(project.root, "ledger", "host-gone");
+  mkdirSync(dir, { recursive: true });
+  // A dangling link is listed like a chunk and fails to read, on every attempt.
+  symlinkSync(join(dir, "missing-target"), join(dir, "01ARZ3NDEKTSV4RRFFQ69G5FAV.jsonl"));
+  let listed = 0;
+  onLedgerListed(() => {
+    listed += 1;
+  });
+  try {
+    assert.throws(() => readLedger(project), { code: "ENOENT" });
+    assert.equal(listed, 3);
+  } finally {
+    onLedgerListed(null);
+  }
+});
+
+test("an error that is not ENOENT is not retried", () => {
+  const project = openProject("vanish-other", { create: true });
+  const dir = join(project.root, "ledger", "host-bad");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "open.jsonl"), "not json\n");
+  let listed = 0;
+  onLedgerListed(() => {
+    listed += 1;
+  });
+  try {
+    assert.throws(() => readLedger(project), (error: Error) => !("code" in error) && /open\.jsonl/u.test(error.message));
+    assert.equal(listed, 1);
+  } finally {
+    onLedgerListed(null);
+  }
 });
 
 test("closeOpenChunk returns null when nothing is open", () => {
