@@ -29,7 +29,7 @@ import type { Document, LedgerLine, Ritual } from "../core/model.ts";
 import { resolveProject, stateDir } from "../core/paths.ts";
 import { isInsideMask } from "../core/sandbox.ts";
 import { sshDarius, sshDariusLine, sshProgram } from "../core/ssh.ts";
-import { openProject, type Project } from "../core/store.ts";
+import { GLOBAL_PROJECT, openProject, type Project } from "../core/store.ts";
 import { MARKER_FILE, readMarker } from "../core/marker.ts";
 import { markerDirty } from "../core/reconcile.ts";
 import { checkoutDir, ritualHost } from "../core/workdir.ts";
@@ -136,6 +136,9 @@ async function alertBatch(report: BatchReport, command: string): Promise<void> {
       const alerts = skipAlerts(entry, report);
       if (alerts.length > 0) failures.push(...((await sendAlerts(openProject(entry.project), alerts))?.failed ?? []));
     }
+    // 0.146.0: a key at 80 percent of its budget, one alert per key and period; `alert.sent` in `_global` keeps it from repeating.
+    const keyAlerts = report.alerts ?? [];
+    if (keyAlerts.length > 0) failures.push(...((await sendAlerts(openProject(GLOBAL_PROJECT, { create: true }), keyAlerts))?.failed ?? []));
     failures.push(...((await flushAlerts())?.failed ?? []));
   } catch (cause) {
     failures.push(errorMessage(cause));

@@ -496,3 +496,30 @@ test("real bwrap: isInsideMask knows, from the file it sees; a process outside k
   const stat = spawnSync(realPrefix()[0] ?? "", [...realPrefix().slice(1), "stat", "-c", "%F", join(CONFIG, "push.json")], { encoding: "utf8" });
   assert.match(stat.stdout, /character special/u);
 });
+
+test("real bwrap: the mask hides the keys folder from a run also when a key is set from outside during the run", { skip: NO_BWRAP, timeout: 60_000 }, async () => {
+  seedSecrets();
+  const { GLOBAL_SCOPE, keysFile, setKey } = await import("../src/core/keys.ts");
+  const keys = join(CONFIG, "keys");
+  const work = mkdtempSync(join(SANDBOX, "mask-keys-"));
+  const probe = script(
+    "probe-keys",
+    [
+      `ls -A ${keys} > ${join(work, "before")}`,
+      `touch ${join(work, "listed")}`,
+      `n=0; while [ ! -e ${join(work, "go")} ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done`,
+      `ls -A ${keys} > ${join(work, "after")}`,
+      `cat ${join(keys, "keys.json")} > ${join(work, "read")} 2>/dev/null || echo unreadable > ${join(work, "read")}`,
+    ].join("\n"),
+  );
+  const launched = launchHeadless({ bin: probe, argv: [], cwd: SANDBOX, env: { PATH: process.env.PATH ?? "" }, timeoutMs: 30_000, sandbox: realPrefix() });
+  for (let tries = 0; tries < 200 && !existsSync(join(work, "listed")); tries += 1) await new Promise((done) => setTimeout(done, 50));
+  await setKey({ provider: "anthropic", scope: GLOBAL_SCOPE, secret: `sk-ant-test-${"a1".repeat(20)}` });
+  writeFileSync(join(work, "go"), "");
+  const result = await launched;
+  assert.equal(result.exitCode, 0, result.stderrTail);
+  assert.equal(readFileSync(join(work, "before"), "utf8"), "", "the folder is empty inside");
+  assert.equal(readFileSync(join(work, "after"), "utf8"), "", "and stays empty after a key is set from outside");
+  assert.equal(readFileSync(join(work, "read"), "utf8").trim(), "unreadable");
+  assert.ok(existsSync(keysFile()), "outside, the key file is there");
+});

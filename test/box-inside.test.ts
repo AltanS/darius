@@ -469,3 +469,46 @@ test("the relay of darius box enter reaches the proxy while the program runs", a
     echo.close();
   }
 });
+
+// --- the secret hand-over on stdin (0.146.0) ----------------------------------------------
+
+/** `darius box enter` with `input` on its stdin, then end of file, under one runtime. */
+function enterWithStdin(args: readonly string[], input: string, runtime: string): Promise<Ran> {
+  return new Promise((resolve) => {
+    const child = spawn(DARIUS, ["box", "enter", ...args], { env: { ...process.env, DARIUS_BOX_MARKER: marker(), DARIUS_RUNTIME: runtime }, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
+    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+    child.on("close", (code) => resolve({ code, stdout, stderr }));
+    child.stdin.end(input);
+  });
+}
+
+test("box enter --secret-stdin reads the key from stdin into the program's environment and gives the program an empty stdin, under both runtimes", async () => {
+  const key = `sk-ant-test-${"b2".repeat(20)}`;
+  const program = 'let got = ""; process.stdin.on("data", (c) => (got += c)); process.stdin.on("end", () => process.stdout.write(JSON.stringify({ key: process.env.ANTHROPIC_API_KEY ?? null, stdin: got })));';
+  for (const runtime of ["bun", "node"]) {
+    const relayPort = String(await freePort());
+    const ran = await enterWithStdin(["--relay-port", relayPort, "--secret-stdin", "--", process.execPath, "-e", program], JSON.stringify({ ANTHROPIC_API_KEY: key }), runtime);
+    assert.equal(ran.code, 0, `${runtime}: ${ran.stderr}`);
+    assert.deepEqual(JSON.parse(ran.stdout), { key, stdin: "" }, runtime);
+  }
+  const relayPort = String(await freePort());
+  const plain = await enterWithStdin(["--relay-port", relayPort, "--", process.execPath, "-e", program], "passed through", "bun");
+  assert.deepEqual(JSON.parse(plain.stdout), { key: null, stdin: "passed through" }, "without the flag, stdin is the program's");
+});
+
+test("box enter --secret-stdin refuses a text that is not a map of variables, and never quotes it", async () => {
+  for (const input of ["sk-ant-not-json-secret-value", JSON.stringify({ "bad name": "sk-ant-in-a-bad-entry" }), JSON.stringify(["sk-ant-in-a-list"])]) {
+    const relayPort = String(await freePort());
+    const ran = await enterWithStdin(["--relay-port", relayPort, "--secret-stdin", "--", process.execPath, "-e", "process.exit(0)"], input, "bun");
+    assert.notEqual(ran.code, 0, input);
+    assert.match(ran.stderr, /the secret on stdin/u);
+    assert.equal(ran.stderr.includes("sk-ant-"), false, "the error never quotes the text");
+  }
+  await assert.rejects(
+    enterBox({ relayPort: 0, proxySocket: join(DIR, "none.sock"), argv: [process.execPath, "-e", "0"], markerPath: marker(), stderr: new PassThrough(), isStdinTty: true, secretStdin: { readStdin: () => "{}" } }),
+    /needs the secret on a pipe, not on a terminal/u,
+  );
+});

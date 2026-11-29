@@ -54,7 +54,7 @@ function project(name: string, rituals: RitualRow[] = [], vigils: VigilRow[] = [
 }
 
 function status(projects: ProjectStatus[]): HostStatus {
-  return { host: "testhost", version: "9.9.9", generatedAt: `${TODAY}T09:00:00.000Z`, today: TODAY, utcOffset: 0, profiles: [], projects };
+  return { host: "testhost", version: "9.9.9", generatedAt: `${TODAY}T09:00:00.000Z`, today: TODAY, utcOffset: 0, profiles: [], projects, keys: [] };
 }
 
 const FLAGGED = (slug: string): VigilRow => vigil(slug, { flagged: true, lastOutcome: "failed", due: "2026-09-29" });
@@ -128,7 +128,7 @@ test("a late ritual with mode off adds nothing to the late count", () => {
 const RESULT = { status: "attention" as const, questions: 2, open: { critical: 0, high: 0, medium: 0, low: 0, info: 0 }, fixed: 0 };
 
 function run(id: string, item: string, startedAt: string, extra: Partial<RunRow> = {}): RunRow {
-  return { run: id, item, phase: "closed", outcome: "complete", startedAt, endedAt: startedAt, who: "timer", questions: [], findingsSha: null, result: RESULT, acknowledged: null, followUpOf: null, startedBy: "timer", ackKind: null, ...extra };
+  return { run: id, item, phase: "closed", outcome: "complete", startedAt, endedAt: startedAt, who: "timer", questions: [], findingsSha: null, result: RESULT, acknowledged: null, followUpOf: null, startedBy: "timer", ackKind: null, cost: null, login: null, key: null, failure: null, ...extra };
 }
 
 const REPORT = ritual("report", { mode: "report", skill: "report", nextDue: "2026-10-05" });

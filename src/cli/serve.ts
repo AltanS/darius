@@ -8,6 +8,10 @@
  *
  *   GET /healthz             "ok", without an access check
  *   GET /api/status.json     the status as JSON (always a fresh read)
+ *   GET /api/keys.json       the state of the API keys on this host and the keys
+ *                            other hosts report (0.146.0, src/web/keys.ts): the
+ *                            Keys page's model. Same access as a page. No key, no
+ *                            ciphertext, no path
  *   GET /api/host.json       this host's live facts (0.139.0, src/web/fleet.ts):
  *                            version, runtime, uptime, load, open runs, box
  *                            check, pinned rituals. No path, no env. The host
@@ -86,6 +90,8 @@ import { collectHostLive, markServeStarted } from "../web/fleet.ts";
 import { enablePeerProbe, HOST_JSON_PATH, PEER_REFRESH_MS } from "../web/peers.ts";
 import { plainPage, renderForbidden, renderWrongHost } from "../web/html.ts";
 import { MAX_BODY, PUSH_API_PREFIX, pushApi } from "../web/push-api.ts";
+import { KEY_API_PREFIX, keyApi } from "../web/key-api.ts";
+import { KEYS_JSON_PATH, keysJson } from "../web/keys.ts";
 import { SNAPSHOT_API_PREFIX, snapshotApi } from "../web/snapshot-api.ts";
 import { collectStatus } from "../web/status.ts";
 import { WORKSPACE_ICON_PREFIX, workspaceIconReply } from "../web/workspace-icon.ts";
@@ -296,6 +302,8 @@ export async function respond(method: string, url: URL, requestHeaders: Headers,
   const path = url.pathname;
   if (path === "/healthz") return reply(200, "text/plain", "ok\n");
   if (path === "/api/status.json") return reply(200, "application/json", `${JSON.stringify(collectStatus())}\n`, "default-src 'none'");
+  // Past the Host check and the identity check of `handle`, like every page: the keys JSON holds the state of the keys, never a key.
+  if (path === KEYS_JSON_PATH) return reply(200, "application/json", `${JSON.stringify(keysJson())}\n`, "default-src 'none'");
   if (path === HOST_JSON_PATH) return reply(200, "application/json", `${JSON.stringify(collectHostLive())}\n`, "default-src 'none'");
   // The path names the project only; the file comes from its marker (src/web/workspace-icon.ts).
   if (path.startsWith(WORKSPACE_ICON_PREFIX)) return workspaceIconReply(path, requestHeaders.get("if-none-match"));
@@ -468,6 +476,14 @@ async function handle(request: IncomingMessage, response: ServerResponse, gate: 
     if (url.pathname.startsWith(VIGIL_API_PREFIX)) {
       const body = await readBody(request);
       const answer = await vigilApi({ method: request.method ?? "GET", path: url.pathname, headers: headersOf(request), body }, { who: access.who, local: access.local === true });
+      afterWrite(request.method);
+      sendTo(reply(answer.status, "application/json", `${JSON.stringify(answer.body)}\n`, "default-src 'none'"));
+      return;
+    }
+    if (url.pathname.startsWith(KEY_API_PREFIX)) {
+      // The body of /api/key/set holds a key: it is read, handed to the CLI on stdin and dropped. Nothing here logs it.
+      const body = await readBody(request);
+      const answer = await keyApi({ method: request.method ?? "GET", path: url.pathname, headers: headersOf(request), body }, { who: access.who, local: access.local === true });
       afterWrite(request.method);
       sendTo(reply(answer.status, "application/json", `${JSON.stringify(answer.body)}\n`, "default-src 'none'"));
       return;

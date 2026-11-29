@@ -1,6 +1,6 @@
 /**
  * `<configDir>/links.toml`: which checkout on THIS host holds each project.
- * `darius link` writes it; run-due and the vigil sweep read it to know where
+ * `darius link` writes it and `darius unlink` removes an entry; run-due and the vigil sweep read it to know where
  * a project's claude sessions and vigil Commands run (src/core/workdir.ts).
  *
  *   [projects]
@@ -57,6 +57,20 @@ export function linkedDir(project: string): string | undefined {
 export function writeLink(project: string, dir: string): void {
   const links = readLinks();
   links.set(project, dir);
+  writeLinks(links);
+}
+
+/** Rewrites links.toml without `project` (`darius unlink`, 0.146.0). Returns the dir it held, or undefined when there was no entry and nothing was written. */
+export function removeLink(project: string): string | undefined {
+  const links = readLinks();
+  const dir = links.get(project);
+  if (dir === undefined) return undefined;
+  links.delete(project);
+  writeLinks(links);
+  return dir;
+}
+
+function writeLinks(links: ReadonlyMap<string, string>): void {
   const body = [...links.entries()]
     .toSorted(([a], [b]) => a.localeCompare(b))
     .map(([name, path]) => `${tomlKey(name)} = ${tomlString(path)}`);

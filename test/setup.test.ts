@@ -880,7 +880,7 @@ test("setupCommand --json prints exactly one JSON object with the expected steps
         assert.equal(parsed.ok, true);
         const whats = parsed.steps.map((step: Step) => step.what);
         // A fresh config.toml has no [run] sandbox key, so the box-by-default note is a step (0.132.0).
-        assert.deepEqual(whats, ["cli", "config", "state dir", "skill", "sandbox", "systemd", "remote"]);
+        assert.deepEqual(whats, ["cli", "config", "state dir", "skill", "sandbox", "systemd", "remote", "key"]);
         const sandbox = parsed.steps.find((step: Step) => step.what === "sandbox");
         assert.equal(sandbox.ok, true, "a note never fails setup, so update never rolls back over it");
         assert.equal(sandbox.skipped, true);
@@ -911,7 +911,7 @@ test("setupCommand without --json prints one ✓/·/! line per step", async () =
           console.log = originalLog;
         }
         assert.equal(exitCode, 0);
-        assert.equal(lines.length, 7);
+        assert.equal(lines.length, 8);
         assert.ok(lines.every((line) => /^[✓·!] /.test(line)));
         assert.ok(lines.some((line) => /^· sandbox +no \[run\] sandbox key: /u.test(line)), lines.join("\n"));
         assert.deepEqual(setupNotes(lines.join("\n")).map((note) => note.slice(0, 32)), ["sandbox: no [run] sandbox key: s"], "update reads the line back");

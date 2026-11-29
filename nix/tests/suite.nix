@@ -63,6 +63,8 @@ stdenvNoCC.mkDerivation {
       # does not: a mail only names its URL on GitHub, so nix/package.nix leaves it out.
       (src + "/assets/email")
       (src + "/bin")
+      # The glossary: test/web-look.test.ts holds the web app's terms to its entries.
+      (src + "/docs/glossary.md")
       (src + "/scripts")
       # The static skill text: test/skill*.test.ts install it.
       (src + "/skills")

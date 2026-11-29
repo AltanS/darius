@@ -49,10 +49,10 @@ export function listStore(root: string): StoreListing {
 
 // --- the secret scan ----------------------------------------------------------------
 
-const SECRET_NAMES = new Set(["credentials", "keys"]);
+const SECRET_NAMES = new Set(["credentials", "keys", "keys.json"]);
 const SECRET_SUFFIXES = [".pem", ".key", ".credentials"];
 
-/** True when one path segment looks like a secret: `credentials`, `keys`, `*.pem`, `*.key`, `*.credentials`. */
+/** True when one path segment looks like a secret: `credentials`, `keys`, `keys.json` (the API key file), `*.pem`, `*.key`, `*.credentials`. */
 function isSecretName(segment: string): boolean {
   const lower = segment.toLowerCase();
   return SECRET_NAMES.has(lower) || SECRET_SUFFIXES.some((suffix) => lower.endsWith(suffix));

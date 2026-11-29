@@ -41,7 +41,9 @@ import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
+import { OLD_HARNESS_ENV_PATH } from "../core/box-inside.ts";
 import { loadConfigIfPresent } from "../core/config.ts";
+import { PROVIDERS } from "../core/key-providers.ts";
 import type { Policy } from "../core/model.ts";
 import { claudeDir, configDir } from "../core/paths.ts";
 import type { ToolCall } from "./contract.ts";
@@ -670,6 +672,24 @@ export function writesEmail(command: string): boolean {
   return false;
 }
 
+/** The word `key`, not `key-providers.ts` or `keys.json`. */
+const KEY_WORD = /\bkey(?=[ ;&|()`<>]|$)/gu;
+
+/**
+ * True when the line calls `darius key` with any verb, reads included, under any prefix
+ * (docs/keys.md). Keys are for a person: a run gets its key from the runner, and must
+ * neither read the list of keys nor set, check, remove, budget or unblock one. Built as
+ * writesEmail: the word must come right after `darius` or the CLI entry, because "key" is a
+ * common word (`grep key src` passes). The CLI refuses inside a run as well (DARIUS_RUN).
+ */
+export function callsKey(command: string): boolean {
+  const plain = plainShell(command);
+  for (const match of plain.matchAll(KEY_WORD)) {
+    if (DARIUS_BEFORE.test(plain.slice(0, match.index))) return true;
+  }
+  return false;
+}
+
 /**
  * True when one command of the line forces a reconcile (`darius ritual
  * reconcile --force`, 0.129.0), under any prefix, as startsFollowUp reads a
@@ -706,6 +726,29 @@ const CLEARS_RUN_MARKER =
 /** True when the line clears the run's own markers (CLEARS_RUN_MARKER). */
 export function clearsRunMarker(command: string): boolean {
   return CLEARS_RUN_MARKER.test(plainShell(command));
+}
+
+// --- the key in the environment ---------------------------------------------------------
+
+const KEY_VARS = escapedAlternatives(PROVIDERS.map((entry) => entry.envVar));
+/** `$ANTHROPIC_API_KEY`, `${ANTHROPIC_API_KEY}`, `${ANTHROPIC_API_KEY:-x}`: an expansion of a key variable. */
+const EXPANDS_KEY = new RegExp(String.raw`\$\{?(?:${KEY_VARS})(?![\w])`, "u");
+const NAMES_KEY = new RegExp(String.raw`(?<![\w])(?:${KEY_VARS})(?![\w])`, "u");
+/** A program that prints the environment: `printenv`, `env`, `set`, `export -p`, `declare -p`/`-x`, or `/proc/<pid>/environ`. */
+const PRINTS_ENV = /(?<![\w./-])(?:printenv|env|set|export|declare|typeset|compgen)(?![\w.-])|\/proc\/[^\s/]+\/environ\b/u;
+
+/**
+ * True when the line reads an API key variable of the run's own environment (docs/keys.md):
+ * it expands `$ANTHROPIC_API_KEY` or `${ANTHROPIC_API_KEY}` (or another provider's
+ * variable), or it names the variable next to `printenv`, `env` and the like. A key run's
+ * harness holds its key in its environment, and a program it starts inherits it. Quotes and
+ * backslashes are dropped first. THIS IS A HEURISTIC FOR A CONFUSED RUN: python, a name built
+ * from parts, or a bare `env` pass it. A false match is only a deny.
+ */
+export function readsKeyVariable(command: string): boolean {
+  const text = command.replaceAll(/["'\\]/gu, "");
+  if (EXPANDS_KEY.test(text)) return true;
+  return NAMES_KEY.test(text) && PRINTS_ENV.test(text);
 }
 
 // --- secret paths ----------------------------------------------------------------------
@@ -758,6 +801,8 @@ export function secretPaths(): SecretPaths {
       join(claudeDir(home), ".credentials.json"),
       join(home, ".claude", ".credentials.json"),
       ...configHomes.map((dir) => join(dir, "gh", "hosts.yml")),
+      // The box's secret file of a build before the key went on box enter's stdin (src/core/box-inside.ts).
+      OLD_HARNESS_ENV_PATH,
     ],
     sshDir: join(home, ".ssh"),
     home,
@@ -912,6 +957,11 @@ const WEB_WRITE_PATHS: readonly string[] = [
   "/api/snapshots/credentials/clear",
   "/api/snapshots/check",
   "/api/snapshots/delete",
+  "/api/key/set",
+  "/api/key/check",
+  "/api/key/remove",
+  "/api/key/budget",
+  "/api/key/unblock",
 ];
 
 /** A write path, and not a longer one: `/api/run/follow-up/ready`, `/api/candles` and `/api/candle?key=` read. */
@@ -928,6 +978,18 @@ const WEB_WRITE = new RegExp(String.raw`(?:${escapedAlternatives(WEB_WRITE_PATHS
  */
 export function callsWebWrite(command: string): boolean {
   return WEB_WRITE.test(command.replaceAll(/["'\\]/gu, ""));
+}
+
+/**
+ * The read address of the key state (src/web/keys.ts, `GET /api/keys.json`). It holds no key, but
+ * a run has no use for the state of its own key, so the gate denies it as it denies `/api/key/`.
+ * `/api/keys.json` and a longer path under it name the address; `/api/keys` alone does not exist.
+ */
+const KEYS_READ = /\/api\/keys\.json(?![\w/-])/u;
+
+/** True when the line names `/api/keys.json`, with quotes and backslashes dropped. Same heuristic as callsWebWrite. */
+export function readsKeyState(command: string): boolean {
+  return KEYS_READ.test(command.replaceAll(/["'\\]/gu, ""));
 }
 
 // --- decision ------------------------------------------------------------------------
@@ -1160,7 +1222,7 @@ function hold(reason: string): GateDecision {
  * (isGranted) passes the hold list, `may` and the report-mode verbs; a run
  * that is held stays held (decide checks that first). A line that starts a
  * follow-up, writes a candle (0.107.0), writes or tests the email channel
- * (0.109.0), names a secret path or a web write path (0.114.0, both only
+ * (0.109.0), calls `darius key`, names a secret path or a web write path (0.114.0, both only
  * heuristics for a confused run) or clears the run's markers is denied in
  * every run, whatever `may` says (0.47.1).
  */
@@ -1177,8 +1239,11 @@ function decideShell(command: string, policy: RunPolicy, scope: GateScope, call:
   if (startsFollowUp(command)) return deny(`a run never starts a follow-up; a person does, outside the run: ${clip(command)}`);
   if (writesCandle(command)) return deny(`a run never lights or settles a candle by command; report it in the result block with "candle": true: ${clip(command)}`);
   if (writesEmail(command)) return deny(`a run never sends mail or changes the email channel: ${clip(command)}`);
+  if (callsKey(command)) return deny(`a run never uses darius key; API keys are for a person, outside the run: ${clip(command)}`);
+  if (readsKeyVariable(command)) return deny(`a run does not read its API key from the environment; the harness uses it, and the run needs nothing more: ${clip(command)}`);
   if (namesSecretPath(command, secrets)) return deny(`a run does not read secret paths; use a darius verb, or report what is missing in the result block: ${clip(command)}`);
   if (callsWebWrite(command)) return deny(`a run never writes through the web API; report it in the result block: ${clip(command)}`);
+  if (readsKeyState(command)) return deny(`a run never reads the state of its API keys through the web API; API keys are for a person, outside the run: ${clip(command)}`);
   if (forwardsRun(command)) return deny(`a run never forwards a run to another host: ${clip(command)}`);
   if (forcesReconcile(command)) return deny(`a run never forces a reconcile; a person does, outside the run: ${clip(command)}`);
   if (clearsRunMarker(command)) return deny(`a run keeps DARIUS_RUN and DARIUS_RUN_POLICY as they are: ${clip(command)}`);

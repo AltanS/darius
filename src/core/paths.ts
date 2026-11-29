@@ -8,8 +8,8 @@
  * command ever touching the operator's real store.
  */
 
-import { existsSync } from "node:fs";
-import { homedir } from "node:os";
+import { chmodSync, existsSync, lstatSync, mkdirSync } from "node:fs";
+import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 import { DEFAULT_KINDS, type OwnedKind } from "./kinds.ts";
@@ -27,6 +27,57 @@ function envDir(name: string): string | undefined {
 
 export function configDir(): string {
   return envDir("DARIUS_CONFIG_DIR") ?? join(homedir(), ".config", "darius");
+}
+
+/** The name of the folder in the config dir that holds the API key files (docs/keys.md). */
+export const KEYS_DIR_NAME = "keys";
+
+/** `<config>/keys`: `keys.json`, `master.key` and their lock. The box hides it as a whole. */
+export function keysDir(): string {
+  return join(configDir(), KEYS_DIR_NAME);
+}
+
+/**
+ * Makes `<config>/keys` with mode 0700 when it is missing, and sets 0700 on it. The
+ * runner calls it before it builds a box or a mask, so the folder is always there to
+ * hide: a key set during a run then lands in the real folder, under the box's tmpfs.
+ */
+export function ensureKeysDir(): string {
+  const dir = keysDir();
+  mkdirSync(configDir(), { recursive: true, mode: 0o700 });
+  assertKeysDir();
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  assertKeysDir();
+  chmodSync(dir, 0o700);
+  return dir;
+}
+
+/** This process's user id; the folder's own when the system has no user record for it (a build sandbox). */
+function currentUid(): number {
+  try {
+    return userInfo().uid;
+  } catch {
+    return lstatSync(configDir()).uid;
+  }
+}
+
+/**
+ * Refuses a keys folder that is not a real folder owned by this user: a symlink would let
+ * the key files land, and the box mask miss them, somewhere else. A missing folder passes.
+ */
+export function assertKeysDir(): void {
+  const dir = keysDir();
+  let stat;
+  try {
+    stat = lstatSync(dir);
+  } catch (cause) {
+    if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") return;
+    throw cause;
+  }
+  const fix = "Move it away, and darius makes a new folder the next time it stores a key";
+  if (stat.isSymbolicLink()) throw new Error(`${dir}: the keys folder is a symlink; darius keeps keys only in a real folder. ${fix}`);
+  if (!stat.isDirectory()) throw new Error(`${dir}: the keys folder is not a folder. ${fix}`);
+  if (stat.uid !== currentUid()) throw new Error(`${dir}: the keys folder belongs to another user (uid ${String(stat.uid)}). ${fix}`);
 }
 
 /** `~/.local/share/darius`, or `DARIUS_STATE_DIR` when set. */

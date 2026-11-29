@@ -16,6 +16,8 @@ import type { JsonValue } from "./model.ts";
 export interface DoctorParts {
   channels: string[];
   box: string[];
+  /** This host's API keys and the plan login block (0.146.0, src/core/key-doctor.ts). */
+  keys: string[];
   hosts: string[];
   checkout: string[];
   notes: string[];

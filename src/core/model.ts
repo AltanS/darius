@@ -154,6 +154,23 @@ export interface ProfileFields {
    * what reaches the box is in a reviewed commit.
    */
   env_pass?: string[];
+  /**
+   * `login` (0.146.0, docs/keys.md): how a run of the harness logs in. `key`: the API key
+   * darius stores for the run's project, and no run without one. `plan`: the harness's own
+   * login (the Claude plan), never a key. Absent: the key when one resolves, else the plan,
+   * with a warning.
+   */
+  login?: RunLoginKind;
+  /** `max_usd` (0.146.0): the most one headless run may spend; Claude Code stops there (`--max-budget-usd`). */
+  max_usd?: number;
+}
+
+/** The values of a profile's `login`. */
+export type RunLoginKind = "key" | "plan";
+
+/** True for `key` and `plan`. */
+export function isRunLoginKind(value: string): value is RunLoginKind {
+  return value === "key" || value === "plan";
 }
 
 export type Item = Ritual | Vigil | Profile;

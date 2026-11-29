@@ -47,14 +47,15 @@
  * box host: it runs as on an `off` host, with one run.log line that says so.
  */
 
-import { appendFileSync, existsSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { createConnection } from "node:net";
 import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
-import { BoxError, boxPlan, parseHostPort, type HostPort, type RitualBoxKeys, type WorkScan } from "../core/box.ts";
+import { BoxError, boxPlan, parseHostPort, type BoxEnv, type HostPort, type RitualBoxKeys, type WorkScan } from "../core/box.ts";
 import { BOX_RELAY_PORT, boxEnterPrefix, boxFiles, hostBoxFiles, writeBoxFiles } from "../core/box-files.ts";
 import { hostBoxFacts, prepareBox, removeBox } from "../core/box-host.ts";
+import { OLD_HARNESS_ENV_FILE, SECRET_STDIN_FLAG } from "../core/box-inside.ts";
 import { reapBox, REAP_WAIT_MS, type Reaped } from "../core/box-reap.ts";
 import { addTaint, taintReason, taintsOn } from "../core/box-taint.ts";
 import { isAlive, overlaps, readPending, removePending, selfProc, takeLock, writePending, type PendingBox, type WorkLock } from "../core/box-pending.ts";
@@ -107,12 +108,30 @@ export interface SandboxRequest {
   /** The profile's `env_pass`. */
   envPass: readonly string[];
   /**
+   * The run's login (0.146.0, src/runner/login.ts): the variables the box never passes in,
+   * and for a key run whether the key comes on `box enter`'s stdin (`--secret-stdin`), never
+   * through `--setenv` or a file. Absent: the environment as it is.
+   */
+  login?: BoxLogin;
+  /**
    * Called once after a post-run check that blocked a plant or left something
    * unresolved, so the caller can record it on the run. `owner` is the run
    * the check was for: this launch's, or a dead runner's whose pending record
    * this launch settled. A throw is caught.
    */
   onPlants?: (check: PlantCheck, owner: PlantOwner) => void;
+}
+
+/** What the box does for a run's login (src/runner/login.ts, boxLogin). */
+export interface BoxLogin {
+  /** Variables the box never passes in, whatever the harness or `env_pass` names. */
+  drop: readonly string[];
+  /**
+   * A key run: the harness's `box enter` reads the key from its stdin (SECRET_STDIN_FLAG),
+   * and the launch writes it there (src/runner/login.ts, boxSecretInput). The gate
+   * preflight's prefix never has the flag.
+   */
+  secretOnStdin?: boolean;
 }
 
 /** The run a post-run check was for. */
@@ -314,6 +333,8 @@ export async function openBox(request: SandboxRequest): Promise<OpenBox> {
   const facts = hostBoxFacts({ workDir: request.workDir });
   // In a tab the tab's shell gives the harness its own TERM when it runs the alias; hc has no shell, so its TERM is a literal.
   if (request.hasTty) facts.env = { ...facts.env, TERM: request.term ?? TAB_TERM };
+  // The login's variables never reach `--setenv`: a plan run sees no key, a key run gets its key on box enter's stdin.
+  if (request.login !== undefined) facts.env = withoutNames(facts.env, request.login.drop);
   const filesInput = hostBoxFiles({ run: request.run.id, dariusBin: dariusBin(), home: facts.home, runtimeDir: facts.runtimeDir, env: facts.env });
   const enter = boxEnterPrefix(filesInput.darius, BOX_RELAY_PORT);
   const plan = boxPlan({
@@ -351,6 +372,7 @@ export async function openBox(request: SandboxRequest): Promise<OpenBox> {
     if (isPrepared) removeBox(plan);
   };
   try {
+    sweepOldSecretFiles(dirname(plan.boxDir));
     await clearStaleBox(plan.boxDir);
     prepareBox(plan);
     isPrepared = true;
@@ -372,8 +394,11 @@ export async function openBox(request: SandboxRequest): Promise<OpenBox> {
     throw cause;
   }
   const run = request.run.id;
+  // A key run's harness gets `box enter --secret-stdin`; the gate preflight runs without it, so it never waits for a key.
+  const layout = plan.argv.slice(0, plan.argv.length - enter.length);
+  const harnessArgv = request.login?.secretOnStdin === true ? [...layout, ...withSecretStdin(enter)] : plan.argv;
   return {
-    prefix: launchPrefix(scope, run, plan.argv),
+    prefix: launchPrefix(scope, run, harnessArgv),
     gatePrefix: launchPrefix(scope, run, plan.argv),
     layout: plan.argv,
     scope,
@@ -384,6 +409,20 @@ export async function openBox(request: SandboxRequest): Promise<OpenBox> {
     boxDir: plan.boxDir,
     close,
   };
+}
+
+/** The environment without `names`. */
+function withoutNames(env: Readonly<BoxEnv>, names: readonly string[]): BoxEnv {
+  const out: BoxEnv = { ...env };
+  for (const name of names) delete out[name];
+  return out;
+}
+
+/** `box enter ... --` with SECRET_STDIN_FLAG before the `--` that ends its flags. */
+function withSecretStdin(enter: readonly string[]): string[] {
+  const end = enter.lastIndexOf("--");
+  if (end === -1) throw new BoxError("the box enter prefix has no -- before the harness command");
+  return [...enter.slice(0, end), SECRET_STDIN_FLAG, ...enter.slice(end)];
 }
 
 /** How long the walk of all writable extras may take, together. */
@@ -432,6 +471,31 @@ function isListening(path: string): Promise<boolean> {
     socket.once("error", () => done(false));
     socket.setTimeout(STALE_PROBE_TIMEOUT_MS, () => done(false));
   });
+}
+
+/** A box's `box enter` reads the old secret file within seconds of its start; an older file is a leftover. */
+const OLD_SECRET_FILE_AGE_MS = 60_000;
+
+/**
+ * Removes the secret file (`harness-env.json`) that a build before the stdin hand-over left in a
+ * box dir under `boxesDir`, when it is older than a minute: a runner killed with SIGKILL never
+ * removed its box dir. Best effort: a file that cannot be read or removed stays for the next start.
+ */
+export function sweepOldSecretFiles(boxesDir: string, now: number = Date.now()): void {
+  let runs: string[];
+  try {
+    runs = readdirSync(boxesDir);
+  } catch {
+    return;
+  }
+  for (const run of runs) {
+    const file = join(boxesDir, run, OLD_HARNESS_ENV_FILE);
+    try {
+      if (now - statSync(file).mtimeMs >= OLD_SECRET_FILE_AGE_MS) rmSync(file, { force: true });
+    } catch {
+      // No such file, or one this user cannot touch.
+    }
+  }
 }
 
 /**

@@ -399,6 +399,21 @@ export interface RunRow {
   ackKind: "answered" | "dismissed" | "note" | "follow-up" | null;
   /** The host the run ran on: the host of its newest start or resume (0.142.0). */
   host: string;
+  /** What the run cost (0.146.0): the sum of its `run.cost` lines; null when no line carries a figure. `source` is `harness` (billed to a key) or `notional` (a plan run, an API equivalent that nobody billed). */
+  cost: RunCostView | null;
+  /** How the run logged in, from its newest `run.cost` line: `key` or `plan`; null before the first line (0.146.0). */
+  login: "key" | "plan" | null;
+  /** The fingerprint of the key a key run used (12 hex characters, safe to show); null for any other run (0.146.0). */
+  key: string | null;
+  /** Why a failed run failed on its login or a limit: `key-rejected`, `no-credit`, `plan-limit` or `rate-limit`; null for any other run (0.146.0). */
+  failure: string | null;
+}
+
+/** The cost of one run as the pages show it (0.146.0). */
+export interface RunCostView {
+  usd: number;
+  /** `harness`, `notional` or `none`. */
+  source: string;
 }
 
 /** Why a sweep failed: a wait that is expected, a check that is broken, or neither known (0.82.0). */
@@ -585,6 +600,77 @@ export interface HostStatus {
   projects: ProjectStatus[];
   /** This host and every host that wrote a snapshot line, with its last backup. */
   hosts: HostBackupEntry[];
+  /** The API keys of this machine that need the operator: rejected, no credit, or budget used up (docs/keys.md). One entry per key. */
+  keys: KeyNeed[];
+}
+
+// --- API keys (docs/keys.md) -------------------------------------------------------------
+
+/** Why a key needs the operator: the provider refused it, it has no credit, or its monthly budget is used up. */
+export type KeyNeedReason = "rejected" | "no-credit" | "budget";
+
+/** One key of this machine that blocks runs. Holds no secret and no fingerprint. */
+export interface KeyNeed {
+  /** The provider id: `anthropic`, `openai`, `openrouter`, `google`. */
+  provider: string;
+  /** The provider as people say it: "Anthropic". */
+  providerLabel: string;
+  /** `global`, or the name of the workspace the key serves. */
+  workspace: string | null;
+  reason: KeyNeedReason;
+  /** For a budget block, the day it ends (YYYY-MM-DD); null otherwise. */
+  until: string | null;
+}
+
+/** The state of a key as the page says it. */
+export type KeyStateCode = "accepted" | "rejected" | "no-credit" | "budget" | "unreachable" | "not-checked";
+
+/** The budget of a key and what runs spent against it this month. */
+export interface KeyBudgetRow {
+  monthlyUsd: number;
+  resetDay: number;
+  /** What every run that used this key spent since the last reset, on any machine; null for a key of another machine. */
+  spendUsd: number | null;
+  /** The next reset, an ISO time. */
+  nextReset: string;
+}
+
+/** One key on one machine. Holds the fingerprint (safe to show), never the secret. */
+export interface KeyRow {
+  host: string;
+  /** The key is on the machine that serves this page. */
+  self: boolean;
+  provider: string;
+  providerLabel: string;
+  /** The workspace the key serves; null for a key for all workspaces. */
+  workspace: string | null;
+  label: string;
+  /** The first 12 hex characters of the SHA-256 of the key. */
+  fingerprint: string;
+  state: KeyStateCode;
+  /** The state in words, as `darius key list` says it: "accepted, credit unknown". */
+  words: string;
+  /** When this machine last checked the key; null when it never did. */
+  checkedAt: string | null;
+  /** When a budget block ends (YYYY-MM-DD); null otherwise. */
+  blockedUntil: string | null;
+  budget: KeyBudgetRow | null;
+}
+
+export interface KeyProvider {
+  id: string;
+  label: string;
+}
+
+/** The keys of every machine of the synced store, this machine first, for the Keys page and the machine pages. */
+export interface KeysStatus {
+  host: string;
+  providers: KeyProvider[];
+  /** The workspaces a key can serve, by name. */
+  workspaces: string[];
+  keys: KeyRow[];
+  /** Why the key store of this machine cannot be read; null when it can. The text holds no secret. */
+  unreadable: string | null;
 }
 
 // --- system status (0.44.0) ----------------------------------------------------------------
@@ -1470,6 +1556,8 @@ export interface WebContext {
   fleet(): FleetView;
   /** Every workspace of this host with its health and placement (0.140.0). Places, Workspaces and the machine pages read it once per request (0.141.0). */
   workspaces(): FleetWorkspaces;
+  /** The API keys of every machine (docs/keys.md): their state, last check and budget. Never a secret. */
+  keys(): KeysStatus;
   /**
    * Whether the viewer may write through the page (0.68.0): false for the
    * loopback viewer, whose POSTs the server refuses. The page hides the

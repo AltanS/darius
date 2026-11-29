@@ -7,7 +7,7 @@
  */
 
 import type { BoxHarnessPath, HostPort } from "../core/box.ts";
-import type { JsonValue, Ritual } from "../core/model.ts";
+import type { JsonValue, Ritual, RunLoginKind } from "../core/model.ts";
 import type { GateScope } from "./gate.ts";
 
 export type HarnessId = "claude";
@@ -68,6 +68,10 @@ export interface ResolvedProfile {
   args: string[];
   /** The profile's `env_pass` (0.117.0): variables a run in the box gets. Absent when none. */
   envPass?: string[];
+  /** The profile's `login` (0.146.0): `key`, `plan`, or absent for the key when one resolves (src/runner/login.ts). */
+  login?: RunLoginKind;
+  /** The profile's `max_usd` (0.146.0): the spend limit of one headless run, in USD. */
+  maxUsd?: number;
 }
 
 export interface PlanInput {
@@ -91,6 +95,10 @@ export interface ResultFacts {
   result: { readonly [key: string]: JsonValue } | null;
   sessionId?: string;
   costUsd?: number;
+  /** The harness's own turn count (Claude Code: `num_turns`). */
+  turns?: number;
+  /** How long the harness says the session took (Claude Code: `duration_ms`). */
+  durationMs?: number;
 }
 
 /**

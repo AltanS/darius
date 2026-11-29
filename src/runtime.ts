@@ -9,6 +9,7 @@
  */
 
 import { writeSync } from "node:fs";
+import { format } from "node:util";
 
 export const isBun = "Bun" in globalThis;
 
@@ -120,4 +121,21 @@ export function writeStdoutBeforeExit(): void {
     if (done !== undefined) process.nextTick(done);
     return true;
   };
+  routeConsoleThroughStdout();
+}
+
+/**
+ * Bun 1.3 writes `console.log` and `console.info` to the pipe on its own, past `process.stdout.write`,
+ * and drops what a full pipe did not take when the process ends: `darius ritual show --json` gave a
+ * slow reader 65536 bytes of 164752. Under Bun the two go through the stream write above instead.
+ * Node already does, and Bun 1.4 too, so nothing changes there.
+ */
+function routeConsoleThroughStdout(): void {
+  if (!isBun) return;
+  console.log = lineToStdout;
+  console.info = lineToStdout;
+}
+
+function lineToStdout(...parts: unknown[]): void {
+  process.stdout.write(`${format(...parts)}\n`);
 }

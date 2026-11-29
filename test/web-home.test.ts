@@ -54,7 +54,7 @@ function vigil(slug: string): VigilRow {
 }
 
 function run(id: string, item: string, startedAt: string, extra: Partial<RunRow> = {}): RunRow {
-  return { run: id, item, phase: "closed", outcome: "complete", startedAt, endedAt: startedAt, who: "timer", questions: [], findingsSha: null, result: null, acknowledged: null, followUpOf: null, startedBy: "timer", ackKind: null, ...extra };
+  return { run: id, item, phase: "closed", outcome: "complete", startedAt, endedAt: startedAt, who: "timer", questions: [], findingsSha: null, result: null, acknowledged: null, followUpOf: null, startedBy: "timer", ackKind: null, cost: null, login: null, key: null, failure: null, ...extra };
 }
 
 function project(name: string, rituals: RitualRow[], runs: RunRow[] = [], vigils: VigilRow[] = []): ProjectStatus {
@@ -62,7 +62,7 @@ function project(name: string, rituals: RitualRow[], runs: RunRow[] = [], vigils
 }
 
 function status(projects: ProjectStatus[]): HostStatus {
-  return { host: "testhost", version: "9.9.9", generatedAt: new Date(NOW).toISOString(), today: TODAY, utcOffset: 0, profiles: [], projects };
+  return { host: "testhost", version: "9.9.9", generatedAt: new Date(NOW).toISOString(), today: TODAY, utcOffset: 0, profiles: [], projects, keys: [] };
 }
 
 function entry(kind: ProjectActivityEntry["kind"], at: string, extra: Partial<ProjectActivityEntry> = {}): ProjectActivityEntry {

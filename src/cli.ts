@@ -29,6 +29,7 @@ import { captureTree, ensureTreeDir, isIndexMissing, syncTree, TREE_INDEX_FILE, 
 import { channelProblems } from "./core/alerts.ts";
 import { reportChannelNote } from "./core/report-email.ts";
 import { boxDoctorLines } from "./runner/box-check.ts";
+import { keyDoctorLines } from "./core/key-doctor.ts";
 import { syncGuardLines, type SyncGuardLines } from "./core/host-versions.ts";
 import { holdStdout, mergeDoctorJson, type DoctorParts, type StdoutHold } from "./core/doctor-json.ts";
 import { applyEngineEnv, doctorNotes, noTreeReason, removeOwnTreeLink, resolveTrackerRoot, type TrackerWhere } from "./core/tracker-root.ts";
@@ -390,6 +391,15 @@ function boxLines(): string[] {
   }
 }
 
+/** This host's API keys, their spend, and the plan login block (0.146.0). */
+function keyLines(): string[] {
+  try {
+    return keyDoctorLines();
+  } catch (cause) {
+    return [`WARN: cannot read the keys: ${errorMessage(cause)}`];
+  }
+}
+
 /** Which darius each host synced with, and how far this checkout was behind at the last run-due (0.126.0). */
 function syncLines(): SyncGuardLines {
   try {
@@ -421,6 +431,7 @@ function printDoctorText(project: Project | null): void {
       conflicts.length === 0 ? "" : `\n## Tree conflicts\n\n${conflicts.map((line) => `  ${line}`).join("\n")}\n`,
       section("Alert channels", channelFindings().map((finding) => finding.text)),
       section("Box", boxLines()),
+      section("Keys", keyLines()),
       section("Hosts", sync.hosts),
       section("Checkout", sync.checkout),
       section("Tracker location", doctorNotes(process.cwd())),
@@ -440,6 +451,7 @@ function doctorParts(project: Project | null): DoctorParts {
   return {
     channels: channelFindings().map((finding) => `WARN: ${finding.problem}`),
     box: boxLines(),
+    keys: keyLines(),
     hosts: sync.hosts,
     checkout: sync.checkout,
     notes: doctorNotes(process.cwd()),
@@ -451,6 +463,7 @@ function doctorParts(project: Project | null): DoctorParts {
 function printPartsToStderr(parts: DoctorParts): void {
   for (const line of parts.channels) console.error(`darius: ${line}`);
   for (const line of parts.box) console.error(`darius: box: ${line}`);
+  for (const line of parts.keys) console.error(`darius: keys: ${line}`);
   for (const line of parts.hosts) console.error(`darius: hosts: ${line}`);
   for (const line of parts.checkout) console.error(`darius: checkout: ${line}`);
   for (const line of parts.notes) console.error(`darius: ${line}`);

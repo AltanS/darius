@@ -45,10 +45,11 @@ export async function loader({ context }: Route.LoaderArgs) {
   const asks = openAsks(status.projects);
   // The need-you count of each workspace from the source of the badges in Places: one number on both.
   const needs = needCounts(status).partsByProject;
+  const keys = context.keys().keys;
   const blocks = machineNames(fleet.hosts, peers).map((name) => {
     const peer = peers.find((one) => one.host === name);
     const openRuns = peer?.live?.openRuns ?? fleet.openRuns.filter((run) => run.host === name);
-    return machineBlock({ name, peer, host: fleet.hosts.find((host) => host.host === name), workspaces, selfVersion, lastRuns: fleet.lastRuns, openRuns, asks, needs });
+    return machineBlock({ name, peer, host: fleet.hosts.find((host) => host.host === name), workspaces, selfVersion, lastRuns: fleet.lastRuns, openRuns, asks, needs, keys });
   });
   return { blocks, versions: differentVersions(peers) };
 }

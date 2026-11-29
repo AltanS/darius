@@ -202,6 +202,30 @@ or later before it uses `candle_deliver`, and 0.127.0 or later before it uses `r
 an older host refuses an unknown ritual key, and it cannot read a mirrored item that has `args`,
 `on_hold`, `follow_up_may`, `follow_up`, `candle_deliver`, `report_deliver` or a note with a newline.
 
+## Profile login and spend keys
+
+Two keys of a `[profiles.<name>]` table (0.146.0, needs `v = 2` or `3`) choose how a run logs in
+and what one run may spend. See `docs/keys.md`.
+
+| Key | Type | Default | Rule |
+|---|---|---|---|
+| `login` | `"key"` or `"plan"` | absent | `"key"`: the API key darius stores for the project, and no run without one (`no-key`). `"plan"`: the harness's own login, the Claude plan, never a key. Absent: the key when one resolves, else the plan, with a warning. Any other value is a marker error. |
+| `max_usd` | US dollars above 0 | absent | The most one headless run may spend. Claude Code stops the run there (`--max-budget-usd`), and the run fails as `spend-limit`. A whole number such as `2`, or a quoted decimal such as `"0.50"`. Anything else is a marker error. Absent: a key run gets 5 USD, a plan run no limit. It raises or lowers the 5 USD of a key run. When the key has a budget, the limit is never more than the budget left in this period. Runs that start at the same moment each get the whole budget left, so the overshoot is bounded by the number of parallel runs times the limit. See `docs/keys.md`, "The spend limit of one run". |
+
+```toml
+[profiles.cheap]
+model = "haiku"
+login = "key"
+max_usd = "0.50"
+
+[profiles.on-plan]
+login = "plan"
+```
+
+Only the marker sets them, not `darius profile add`, so the login of a ritual is in a reviewed
+commit. A profile's `args` may not hold `--max-budget-usd`. An older darius refuses the unknown
+keys. Update every host to 0.146.0 or later before you commit a marker with them.
+
 ## Box keys
 
 Six ritual keys set what a run gets when the host runs it in the box (`[run] sandbox = "box"` in `config.toml`, or no `sandbox` key there: the box is the default since 0.132.0; see the README and "The box" in `docs/concept.md`). On a host with `off` or `mask` they have no effect. They are part of the ritual's definition. A run cannot change them: the box mounts `.darius.toml` read-only.

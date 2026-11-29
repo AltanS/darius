@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { UsageError } from "../src/cli/registry.ts";
+import { findSecretNames } from "../src/core/store-scan.ts";
 import { runSnapshotCommand, snapshotCommand, type SnapshotDeps } from "../src/cli/snapshot.ts";
 import { createS3, S3Error, type RemoteConfig, type UploadSource } from "../src/core/s3.ts";
 import {
@@ -224,6 +225,20 @@ test("a name that looks like a secret stops the run before anything is archived"
   assert.equal(existsSync(join(dir, "lock.json")), false);
   assert.equal(readSnapshotState(dir).last?.ok, false);
   rmSync(join(stateRoot, "proj/credentials"));
+});
+
+test("the API key files are names the scan stops on: the keys folder, keys.json and master.key, never archived", async () => {
+  assert.deepEqual(findSecretNames(["_global/keys.json", "proj/master.key", "proj/ledger/host-a/open.jsonl", "proj/keys-notes.md"]), ["_global/keys.json", "proj/master.key"]);
+  assert.deepEqual(findSecretNames(["proj/keys/keys.json", "proj/keys/keys.lock", "proj/keyring.md"]), ["proj/keys/keys.json", "proj/keys/keys.lock"], "the folder the key files live in is a secret name");
+  for (const name of ["keys.json", "master.key"]) {
+    put(stateRoot, `proj/${name}`, "oops");
+    const dir = folder(`local-keys-${name}`);
+    const result = await runSnapshot(options(dir, {}, { now: at(0) }));
+    assert.equal(result.code, 1, name);
+    assert.match(result.error ?? "", /looks like a secret/u);
+    assert.deepEqual(listLocalSnapshots(dir), []);
+    rmSync(join(stateRoot, `proj/${name}`));
+  }
 });
 
 test("a live lock stops a second run, a dead one is taken over", async () => {

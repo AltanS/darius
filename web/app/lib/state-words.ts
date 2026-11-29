@@ -7,6 +7,7 @@
 
 import type { HostBackupState, RitualRow, RunRow, VigilRow } from "../../../src/web/api.ts";
 import { dayGap, dayName, shortDate } from "./format.ts";
+import { skipLabel } from "./reasons.ts";
 import { STATE_WORDS } from "./terms.ts";
 import type { Badge, Tone } from "./tone.ts";
 
@@ -64,6 +65,8 @@ function closedWord(outcome: string | null): Badge {
   if (outcome === "failed") return FAILED;
   if (outcome === "abandoned") return ABANDONED;
   if (outcome === null) return { tone: "idle", label: "Closed" };
+  const reason = skipLabel(outcome);
+  if (reason !== null) return { tone: "bad", label: `${reason.charAt(0).toUpperCase()}${reason.slice(1)}` };
   return { tone: "idle", label: outcome.charAt(0).toUpperCase() + outcome.slice(1) };
 }
 

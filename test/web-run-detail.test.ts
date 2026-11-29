@@ -201,7 +201,7 @@ test("originView: an after-answer header links each answered run once; a schedul
 });
 
 function row(run: string, extra: Partial<RunRow> = {}): RunRow {
-  return { run, item: ITEM, phase: "closed", outcome: "complete", startedAt: "2026-10-15T09:12:00.000Z", endedAt: "2026-10-15T09:40:00.000Z", who: "web:altan", questions: [], findingsSha: null, result: null, acknowledged: null, followUpOf: "P", startedBy: "web", ackKind: null, ...extra };
+  return { run, item: ITEM, phase: "closed", outcome: "complete", startedAt: "2026-10-15T09:12:00.000Z", endedAt: "2026-10-15T09:40:00.000Z", who: "web:altan", questions: [], findingsSha: null, result: null, acknowledged: null, followUpOf: "P", startedBy: "web", ackKind: null, cost: null, login: null, key: null, failure: null, ...extra };
 }
 
 function child(run: string, extra: Partial<RunRow> = {}): FollowUpChild {

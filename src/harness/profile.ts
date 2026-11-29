@@ -123,5 +123,7 @@ export function resolveProfile(sources: ProfileSources): Resolution {
   if (fields.effort !== undefined) profile.effort = fields.effort;
   if (fields.max_turns !== undefined) profile.maxTurns = fields.max_turns;
   if (fields.env_pass !== undefined && fields.env_pass.length > 0) profile.envPass = [...fields.env_pass];
+  if (fields.login !== undefined) profile.login = fields.login;
+  if (fields.max_usd !== undefined) profile.maxUsd = fields.max_usd;
   return { profile, harness };
 }

@@ -45,6 +45,7 @@ import { authFailure, failedToday as failedTodayRun, runDue, takeRitualLease, ty
 import { findingCommand } from "../src/cli/finding.ts";
 import { candleCommand } from "../src/cli/candle.ts";
 import { followUpReadiness } from "../src/runner/follow-up-ready.ts";
+import { NO_KEY_WARNING } from "../src/runner/login.ts";
 import { followUpSection, planFollowUp } from "../src/runner/follow-up.ts";
 import { runDetail } from "../src/web/status.ts";
 import { buildPrompt, preflightGate } from "../src/runner/launch.ts";
@@ -1536,7 +1537,8 @@ test("herdr surface: a tab in darius-runs, the harness started with its interact
   const entry: ProfiledEntry | undefined = ritualsOf(report)[0];
   assert.equal(entry?.surface, "herdr");
   assert.equal(entry?.end, "complete");
-  assert.equal(entry?.warnings, undefined);
+  assert.deepEqual(entry?.warnings?.[0], NO_KEY_WARNING, "no key: the plan login, with its one warning");
+  assert.match(entry?.warnings?.[1] ?? "", /^herdr-env: an unboxed plan run in a herdr tab gets the herdr server's environment/u, "and the warning that darius cannot drop ANTHROPIC_API_KEY in the tab");
   const run = entry?.run ?? "";
   const calls = herdrCalls();
   assert.ok(calls.includes("workspace create --label darius-runs --cwd " + openProject(project).root + " --no-focus"), calls.join("\n"));
@@ -1712,11 +1714,14 @@ test("hc surface: the harness starts in an hc terminal with its first message in
   const entry: ProfiledEntry | undefined = ritualsOf(report)[0];
   assert.equal(entry?.surface, "hc");
   assert.equal(entry?.end, "complete");
-  assert.equal(entry?.warnings, undefined);
+  assert.deepEqual(entry?.warnings, [NO_KEY_WARNING], "no key: the plan login, with its one warning");
   const run = entry?.run ?? "";
   const started = hcCalls().find((call) => call.method === "terminal.run");
   const argv = started?.params.argv ?? [];
-  assert.equal(argv[0], FAKE_CLAUDE, "the harness first: no sandbox in front here");
+  // An unboxed plan run: `env -u` drops the login variables of the hc core's environment first.
+  assert.deepEqual(argv.slice(0, 5), ["env", "-u", "ANTHROPIC_API_KEY", "-u", "ANTHROPIC_AUTH_TOKEN"], "env -u first: no sandbox in front here");
+  argv.splice(0, 5);
+  assert.equal(argv[0], FAKE_CLAUDE, "then the harness");
   assert.match(argv[1] ?? "", new RegExp(`^Run ritual heartbeat now\\. Run id ${run}\\.`, "u"), "the first message is the first argv word");
   assert.equal(argv.includes("-p"), false, "interactive: no print mode");
   assert.ok(argv.includes("--append-system-prompt-file"));
@@ -2384,10 +2389,10 @@ test("a dry run names the pending check and spends nothing; an unreadable versio
     const dry = await runDueJson("hc-dry", ["--dry-run"]);
     const entry = ritualsOf(dry.report)[0];
     assert.equal(entry?.action, "would-start");
-    assert.deepEqual(entry?.warnings, ["would check claude 2.1.904 first"]);
+    assert.deepEqual(entry?.warnings, [NO_KEY_WARNING, "would check claude 2.1.904 first"]);
     assert.equal(checksOf("2.1.904").length, 0);
     const text = await runCli(runDueCommand, ["--unattended", "--project", "hc-dry", "--dry-run"]);
-    assert.match(text.stdout, /heartbeat: due, would start with claude, built-in profile, headless \(dry run\); warning: would check claude 2\.1\.904 first/u);
+    assert.match(text.stdout, /heartbeat: due, would start with claude, built-in profile, headless \(dry run\); warning: no key is set, this run uses the Claude plan login; .*; warning: would check claude 2\.1\.904 first/u);
   });
   await withFake({ version: "garbage" }, async () => {
     seedRitual("hc-garbage");
@@ -2489,7 +2494,7 @@ test("a ritual whose may names Agent gets subagents only after a check proved th
     const proven = await runDueJson("sa-proven");
     const entry = ritualsOf(proven.report)[0];
     assert.equal(entry?.end, "complete");
-    assert.equal(entry?.warnings, undefined);
+    assert.deepEqual(entry?.warnings, [NO_KEY_WARNING], "no key: the plan login, with its one warning");
     const run2 = entry?.run ?? "";
     const runPolicy = policyOf("sa-proven", run2);
     assert.ok(runPolicy.may.includes("Agent"));

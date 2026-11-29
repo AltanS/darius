@@ -192,7 +192,7 @@ test("the reasons of a workspace: at most the three worst, in the order of the h
 
 test("the words: one module, a plain definition each; the headings take their words from it; the glossary names every term", () => {
   const { TERMS, LABELS, STATE_WORDS, MACHINE_PAGE_TERMS } = terms;
-  const PAGE_ONLY_TERMS = new Set(["milestone", "question", "spec", "profile", "harness", "followUp"]);
+  const PAGE_ONLY_TERMS = new Set(["milestone", "question", "spec", "profile", "harness", "followUp", "key"]);
   assert.equal(TERMS.djinn.definition, "the unattended session darius starts to perform a ritual");
   assert.equal(TERMS.ritual.definition, "recurring work that darius starts by itself, on a schedule");
   assert.equal(LABELS.ritualsHere, "Rituals that darius starts here");
@@ -205,7 +205,7 @@ test("the words: one module, a plain definition each; the headings take their wo
   assert.equal(terms.termCount("ritual", 11), "11 rituals");
   assert.equal(terms.definitionLine("vigil"), "A vigil is a one-time check that waits for a date or an event.");
   assert.equal(terms.definitionLine("sandboxCheck"), "A sandbox check is a test that the run sandbox on this machine works.");
-  assert.deepEqual([...MACHINE_PAGE_TERMS].toSorted(), Object.keys(TERMS).filter((key) => !PAGE_ONLY_TERMS.has(key)).toSorted(), "the machine pages explain every term but the ones only other pages use (milestone, question, spec, profile, harness, follow-up)");
+  assert.deepEqual([...MACHINE_PAGE_TERMS].toSorted(), Object.keys(TERMS).filter((key) => !PAGE_ONLY_TERMS.has(key)).toSorted(), "the machine pages explain every term but the ones only other pages use (milestone, question, spec, profile, harness, follow-up, key)");
   const glossary = readFileSync(new URL("../docs/glossary.md", import.meta.url), "utf8").toLowerCase();
   for (const term of Object.values(TERMS)) assert.ok(glossary.includes(`**${term.word}`), `docs/glossary.md has an entry for ${term.word}`);
 });

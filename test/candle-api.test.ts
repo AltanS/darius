@@ -890,7 +890,7 @@ test("the status JSON gains candles.lit per project; every field it had stays", 
   assert.ok(reading !== undefined);
   assert.deepEqual(reading.candles, { lit: 1 }, "one lit and one accepted");
   assert.deepEqual(Object.keys(reading).toSorted(), ["candles", "checkout", "error", "findings", "icon", "lastSync", "maxMode", "milestones", "milestonesArchived", "name", "rituals", "runs", "vigils"]);
-  assert.deepEqual(Object.keys(status).toSorted(), ["generatedAt", "host", "hosts", "profiles", "projects", "today", "utcOffset", "version"]);
+  assert.deepEqual(Object.keys(status).toSorted(), ["generatedAt", "host", "hosts", "keys", "profiles", "projects", "today", "utcOffset", "version"]);
   assert.deepEqual(status.projects.find((project) => project.name === FOLLOWING)?.candles, { lit: 1 });
 });
 

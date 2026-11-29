@@ -89,7 +89,7 @@ for (const runtime of ["node", "bun"] as const) {
     const report = JSON.parse(split.stdout);
     assert.ok("ok" in report && "healthy" in report, "the legacy fields stay");
     assert.equal(split.code, report.ok === true ? 0 : 1, "the exit code is the legacy one");
-    assert.deepEqual(Object.keys(report.darius).toSorted(), ["box", "channels", "checkout", "hosts", "notes", "treeConflicts"]);
+    assert.deepEqual(Object.keys(report.darius).toSorted(), ["box", "channels", "checkout", "hosts", "keys", "notes", "treeConflicts"]);
     assert.match(report.darius.treeConflicts.join("\n"), /WARN: .*M1-x\/01-a\.md/u);
     assert.doesNotMatch(split.stdout, /## Tree conflicts/u);
     assert.doesNotMatch(split.stderr, /^darius: (box|hosts|checkout): /mu, "the parts no longer go to stderr");

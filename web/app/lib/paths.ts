@@ -130,7 +130,7 @@ export function activityQuery(filter: ActivityFilter) {
 }
 
 /** The pages in no workspace (0.141.0): the Machines list, the Workspaces list, Profiles and Settings. */
-export type HostPage = "profiles" | "settings" | "settings/notifications" | "settings/backups" | "settings/about" | "machines" | "workspaces" | "kit";
+export type HostPage = "profiles" | "settings" | "settings/notifications" | "settings/backups" | "settings/keys" | "settings/about" | "machines" | "workspaces" | "kit";
 
 export type Target =
   | { to: "overview"; ws: string | null; hash?: string }

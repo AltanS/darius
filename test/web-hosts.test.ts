@@ -214,8 +214,8 @@ test("/workspaces: the headline counts the problems first, a Needs a look block 
 
 test("/all: the headline counts the need-you parts, the calm line holds the counts, the next item and one link to Machines", async () => {
   const html = markup((await page("/all")).body);
-  assert.match(textOf(/<p class="fl-headline headline">(.*?)<\/p>/su.exec(html)?.[1] ?? ""), /^2 runs to answer, 1 failed ritual, 2 flagged vigils, 4 lit candles and 1 unreadable workspace need you\.$/u);
-  assert.match(html, /<span class="block-head-label">Needs you<\/span><span class="block-head-count"> 10<\/span>/u, "the block counts the same ten");
+  assert.match(textOf(/<p class="fl-headline headline">(.*?)<\/p>/su.exec(html)?.[1] ?? ""), /^2 runs to answer, 1 failed ritual, 2 flagged vigils, 4 lit candles, 1 key to fix and 1 unreadable workspace need you\.$/u);
+  assert.match(html, /<span class="block-head-label">Needs you<\/span><span class="block-head-count"> 11<\/span>/u, "the block counts the same eleven, the blocked key of the demo included");
   assert.match(textOf(/<p class="ov-calm text-muted">(.*?)<\/p>/su.exec(html)?.[1] ?? ""), /^2 running, 2 late, 4 due today, 3 vigils due, 8 open findings\. Next: Changelog digest, today\. 4 machines: 3 online, 1 unreachable\.$/u);
   assert.match(html, /<a [^>]*href="\/machines"[^>]*>4 machines: 3 online, 1 unreachable\.<\/a>/u);
   assert.equal(html.includes("ov-line"), false, "the health split line is gone: /workspaces has it");
@@ -263,7 +263,7 @@ test("/machines: machines then rituals in the headline, words defined in view, t
   assert.equal(status, 200);
   const html = markup(body);
   const text = textOf(html);
-  assert.match(text, /3 of 4 machines are online\. 4 machine problems need a look: host-b, host-c\. 6 rituals need a look: 5 on demo, 1 on host-b\./u);
+  assert.match(text, /3 of 4 machines are online\. 5 machine problems need a look: demo, host-b, host-c\. 6 rituals need a look: 5 on demo, 1 on host-b\./u);
   assert.match(html, /<a href="\/machines#look-host-c-unreachable"[^>]*>host-c<\/a>/u, "a machine with a problem links to its first item");
   assert.match(html, /<a href="\/machines#machine-demo"[^>]*>5 on demo<\/a>/u, "the rituals by machine, each a link to its block");
   assert.ok(html.includes('id="look-demo-late-atlas-docs-sitemap-check"') && html.includes('id="look-host-c-unreachable"'), "the anchors exist");
@@ -279,7 +279,7 @@ test("/machines: machines then rituals in the headline, words defined in view, t
   assert.match(textOf(demo), /demo runs 7 workspaces and starts 10 rituals for them\. 2 runs are running now; the last run started /u, "two short sentences");
   // Needs a look: rituals, then the machine itself; each count is the rows under it; one button each.
   const leads = [...demo.matchAll(/<div class="att-lead"><span class="state-mark[^"]*"><svg[^>]*>.*?<\/svg><span class="state-mark-word">([^<]+)<\/span>/gsu)].map((match) => match[1]);
-  assert.deepEqual(leads, ["Waits for your answer", "Failed", "Late"], "the three failed rituals share one card; no workspace card: health is in the table");
+  assert.deepEqual(leads, ["Waits for your answer", "Failed", "Late", "Key rejected"], "the three failed rituals share one card; a blocked key is a card of its own; no workspace card: health is in the table");
   assert.equal([...demo.matchAll(/<li id="look-demo-failed-[^"]+" class="att-row">/gu)].length, 3, "the failed card has one row for each ritual");
   assert.match(textOf(demo), /Late: Sitemap check, atlas-docs\. It was due on \d+ \w+; it has not run yet\.Open ritual/u);
   assert.match(demo, /<a class="act-btn act-btn-cover" href="\/w\/mail-relay\/runs\/[0-9A-Z]+"[^>]*>Open run<\/a>/u, "the next step is a button");

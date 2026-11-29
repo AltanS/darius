@@ -31,5 +31,6 @@ export function loadContext(context: WebContext): AppLoadContext {
     peers: () => context.peers(),
     fleet: () => context.fleet(),
     workspaces: () => context.workspaces(),
+    keys: () => context.keys(),
   };
 }

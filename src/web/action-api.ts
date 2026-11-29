@@ -272,6 +272,8 @@ export interface CliAnswer {
   killed?: boolean;
   /** One plain line that says why it failed; empty on success. */
   error: string;
+  /** What the CLI wrote to stdout, for a caller that reads its `--json` answer (the key endpoints, src/web/key-api.ts). */
+  stdout?: string;
 }
 
 /**
@@ -317,7 +319,7 @@ export const runCli: CliRunner = (argv, input) =>
       resolve({ code: 1, error: `could not start darius: ${errorMessage(cause)}` });
     });
     child.on("close", (code) => {
-      const answer: CliAnswer = { code: code ?? 1, error: code === 0 ? "" : cliError(stdout, stderr) };
+      const answer: CliAnswer = { code: code ?? 1, error: code === 0 ? "" : cliError(stdout, stderr), stdout };
       if (code === null) answer.killed = true;
       resolve(answer);
     });

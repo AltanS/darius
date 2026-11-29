@@ -50,6 +50,11 @@ export type SkipReason =
   | "darius-outdated"
   | "checkout-behind"
   | "checkout-stale"
+  | "no-key"
+  | "key-blocked"
+  | "key-unreadable"
+  | "budget-used-up"
+  | "plan-limit"
   | "error";
 
 /** How a started run ended, read back from the ledger after `claude` exited. */
@@ -80,6 +85,12 @@ export interface RitualEntry {
   warnings?: string[];
   /** The counts of the run's result block (0.22.0). */
   result?: ResultSummary;
+  /** How the run logged in (0.146.0, src/runner/login.ts): `key` or `plan`. */
+  login?: "key" | "plan";
+  /** The key's fingerprint, for a key run. */
+  key?: string;
+  /** Why a failed run failed, when darius could tell (src/runner/failure.ts): key-rejected, no-credit, plan-limit, rate-limit. `detail` says it in one sentence. */
+  failure?: string;
 }
 
 export interface ProjectEntry {
@@ -127,6 +138,8 @@ export interface BatchReport {
   harnessChecks?: HarnessCheck[];
   /** The box checks this batch ran, at most one (src/runner/box-check.ts). */
   boxChecks?: BoxCheck[];
+  /** Alerts the batch raised for the `_global` ledger (0.146.0): a key at 80 percent of its budget, one per key and period. */
+  alerts?: Alert[];
 }
 
 /**
@@ -157,7 +170,19 @@ export const FAILING_SKIPS: ReadonlySet<string> = new Set([
   "darius-outdated",
   "checkout-behind",
   "checkout-stale",
+  "no-key",
+  "key-blocked",
+  "key-unreadable",
+  "budget-used-up",
+  "plan-limit",
 ]);
+
+/**
+ * Failing skips whose cause is a block with its own alert (0.146.0): the `key.blocked` or
+ * `login.blocked` line sends one notice, so the skips it causes send none, however many
+ * rituals wait on it.
+ */
+const BLOCK_SKIPS: ReadonlySet<string> = new Set(["key-blocked", "budget-used-up", "plan-limit"]);
 
 /**
  * Skip details darius writes itself. The others (gate-broken, box-broken, error) can hold
@@ -176,6 +201,7 @@ const OWN_DETAILS: ReadonlySet<string> = new Set([
   "darius-outdated",
   "checkout-behind",
   "checkout-stale",
+  "no-key",
 ]);
 
 /**
@@ -187,7 +213,7 @@ const OWN_DETAILS: ReadonlySet<string> = new Set([
 export function skipAlerts(entry: ProjectEntry, batch: { date: string; host: string }): Alert[] {
   return entry.rituals.flatMap((ritual) => {
     const reason = ritual.reason ?? "";
-    if (ritual.action !== "skipped" || !FAILING_SKIPS.has(reason)) return [];
+    if (ritual.action !== "skipped" || !FAILING_SKIPS.has(reason) || BLOCK_SKIPS.has(reason)) return [];
     const detail =
       ritual.detail !== undefined && OWN_DETAILS.has(reason)
         ? ritual.detail
@@ -217,6 +243,7 @@ function describeEnd(entry: RitualEntry, project: string): string {
     return `held with ${count} question(s): answer with darius run answer ${run} <n> <text> --project ${project}`;
   }
   if (entry.end === "failed") {
+    if (entry.failure !== undefined && entry.detail !== undefined) return `failed, ${entry.failure}: ${entry.detail} (run ${run})`;
     const why = entry.timedOut === true ? "timed out" : `claude exit ${String(entry.exitCode ?? "none")}`;
     return `failed (${why}); findings blob on run ${run}`;
   }

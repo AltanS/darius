@@ -5,6 +5,7 @@ import { Link } from "react-router";
 import type { RunRow } from "../../../src/web/api.ts";
 import { currentHold, heldKey } from "../lib/ask.ts";
 import { useClock } from "../lib/clock.tsx";
+import { costNumber, isNotional } from "../lib/cost.ts";
 import { answerCommand, clockTime, duration, hostDate, shortDate, shortRun } from "../lib/format.ts";
 import { href } from "../lib/paths.ts";
 import { ackKindOf, summaryTags } from "../lib/result.ts";
@@ -62,7 +63,7 @@ export function RunList({ runs, showProject, showLabel = true, empty, phoneShown
         const state = runState(run, runs);
         const took = run.endedAt === null ? null : duration(run.startedAt, run.endedAt);
         const isImport = run.who === "import";
-        const meta = [named ? run.project : null, took === null ? null : `took ${took}`, isImport ? null : run.who === "timer" ? "by timer" : `by ${run.who}`].filter((part) => part !== null);
+        const meta = [named ? run.project : null, took === null ? null : `took ${took}`, run.cost === null ? null : `cost ${costNumber(run.cost.usd)}${isNotional(run.cost) ? " (not billed)" : ""}`, isImport ? null : run.who === "timer" ? "by timer" : `by ${run.who}`].filter((part) => part !== null);
         const counts = run.result === null ? [] : summaryTags(run.result, null);
         const hasChips = counts.length > 0 || isImport;
         const chips = hasChips ? (
@@ -163,7 +164,7 @@ interface RunCellsInput {
   answerWord: boolean;
 }
 
-/** The cells of one run row: Time, State, Run, Workspace, Machine, Took, then the result chips. */
+/** The cells of one run row: Time, State, Run, Workspace, Machine, Took, Cost, then the result chips. */
 function runCells({ run, runs, named, machines, withDay, clock, answerWord }: RunCellsInput): React.ReactNode[] {
   const { now, today, offset } = clock;
   const state = runRowState(run, runs, answerWord);
@@ -191,6 +192,9 @@ function runCells({ run, runs, named, machines, withDay, clock, answerWord }: Ru
     <Cell key="took" label="Took" kind="num">
       {took === "" ? <Dash /> : took}
     </Cell>,
+    <Cell key="cost" label="Cost" kind="num">
+      {run.cost === null ? <Dash title="no cost was recorded" /> : <span className={isNotional(run.cost) ? "lt-muted" : undefined} title={isNotional(run.cost) ? "not billed (plan login, API equivalent)" : undefined}>{costNumber(run.cost.usd)}</span>}
+    </Cell>,
     <Cell key="extra" label="Result" kind="extra">
       {counts.length === 0 || run.result === null ? null : <ResultChips summary={run.result} ack={ackKindOf(run)} />}
       {isImport ? <StateMark state="quiet" label="imported" tint="icon" /> : null}
@@ -201,7 +205,7 @@ function runCells({ run, runs, named, machines, withDay, clock, answerWord }: Ru
 /**
  * Runs as a table (0.142.0): one line per run on a desktop, Time, State,
  * Run, Workspace (lists over several workspaces), Machine (when more than
- * one machine has runs in the list), Took, then the result chips. The kind
+ * one machine has runs in the list), Took, Cost (the number in USD; muted when nobody billed it), then the result chips. The kind
  * and the starter show only when they are not the default. Grouped by day
  * on the Runs page; a "Recent runs" list shows the day in the Time cell.
  */
@@ -218,6 +222,7 @@ export function RunTable({ runs, showProject, byDay = false, empty, caption, pho
     ...(named ? [{ label: "Workspace", kind: "text" } as const] : []),
     ...(machines ? [{ label: "Machine", kind: "text" } as const] : []),
     { label: "Took", kind: "num" },
+    { label: "Cost", kind: "num" },
     { label: "Result", kind: "extra" },
   ];
   const rowOf = (run: ActivityRun, index: number): React.ReactNode => {

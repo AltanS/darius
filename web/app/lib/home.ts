@@ -33,7 +33,7 @@
  * older open asks fold under it.
  */
 
-import type { ActivityEntry, CandleRow, HostStatus, MdBlock, PendingStart, ProjectActivityEntry, ProjectStatus, ResultQuestion, RitualRow, RunDetail, RunRow, VigilRow, WorkspaceIcon } from "../../../src/web/api.ts";
+import type { ActivityEntry, CandleRow, HostStatus, KeyNeed, MdBlock, PendingStart, ProjectActivityEntry, ProjectStatus, ResultQuestion, RitualRow, RunDetail, RunRow, VigilRow, WorkspaceIcon } from "../../../src/web/api.ts";
 import { buildAgenda, nextLine, vigilsDue, type Agenda, type NextLine } from "./agenda.ts";
 import { startingCheck } from "./check-poll.ts";
 import { answerCommand, clockTime, decideCommand, duration, hostDate, relativeDate, roughDuration, shortDate, shortRun } from "./format.ts";
@@ -122,7 +122,7 @@ export interface AckTarget {
   run: string;
 }
 
-export type CardKind = "candle" | "held" | "asks" | "failed" | "stuck" | "flagged" | "unreadable" | "done";
+export type CardKind = "candle" | "held" | "asks" | "failed" | "stuck" | "flagged" | "unreadable" | "key" | "done";
 
 /** One card in the main column: a thing that needs the operator, or a djinn that completed last night. */
 export interface Card {
@@ -501,6 +501,33 @@ function unreadableCard(project: ProjectStatus): Card {
   };
 }
 
+/** What a blocked key says in Needs you: why it blocks and the fix. The sentence names no workspace: the subject does. */
+export function keySentence(key: KeyNeed): string {
+  if (key.reason === "rejected") return "The provider rejected it, so runs that need it stop. Set a new key.";
+  if (key.reason === "no-credit") return "It has no credit left, so runs that need it stop. Add credit with the provider, then check it again.";
+  return `Its monthly budget is used up${key.until === null ? "" : ` until ${key.until}`}, so runs that need it stop. Raise the budget or unblock the key.`;
+}
+
+/** The Keys page: where every fix of a key is. */
+function keysHref(): string {
+  return href({ to: "host", page: "settings/keys" });
+}
+
+/** A key that blocks runs, in Needs you (0.146.0): rejected, no credit, or budget used up. One card for each key. */
+function keyCard(key: KeyNeed): Card {
+  return {
+    ...blank(`key-${key.provider}-${key.workspace ?? "all"}`, "key", null),
+    project: key.workspace ?? "",
+    sentence: keySentence(key),
+    edge: "bad",
+    word: { text: "Key blocked", ink: "bad" },
+    title: `${key.providerLabel} key`,
+    href: keysHref(),
+    meta: [key.workspace ?? "all workspaces"],
+    actions: [{ text: "Open the keys", href: keysHref() }],
+  };
+}
+
 // --- health --------------------------------------------------------------------------------
 
 /**
@@ -549,9 +576,11 @@ interface ProjectNeeds {
   stuck: Array<{ run: ActivityRun; size: string }>;
   flagged: VigilRow[];
   unreadable: boolean;
+  /** The keys of this workspace that block runs (a key for all workspaces belongs to no workspace: `globalKeys`). */
+  keys: KeyNeed[];
 }
 
-function projectNeeds(clock: Clock, generatedAt: string, project: ProjectStatus): ProjectNeeds {
+function projectNeeds(clock: Clock, generatedAt: string, project: ProjectStatus, keys: readonly KeyNeed[]): ProjectNeeds {
   const runs = activity([project], { withImported: false }).filter((run) => !isNoise(run));
   const states = project.rituals.filter((ritual) => isDjinn(ritual)).map((ritual) => djinnState(clock, project.name, ritual, runs));
   // A paused vigil is snoozed on purpose: it keeps its flag but asks nothing of the operator until it resumes.
@@ -572,12 +601,18 @@ function projectNeeds(clock: Clock, generatedAt: string, project: ProjectStatus)
     stuck,
     flagged,
     unreadable: project.error !== null,
+    keys: keys.filter((key) => key.workspace === project.name),
   };
+}
+
+/** The keys for all workspaces that block runs. They belong to the machine, so only the Overview of all workspaces and its badge count them (0.146.0). */
+export function globalKeys(status: HostStatus): KeyNeed[] {
+  return status.keys.filter((key) => key.workspace === null);
 }
 
 /** One kind of thing that needs the operator in a project, and how many (0.143.0): the parts the badge count is the sum of. */
 export interface NeedPart {
-  kind: "answer" | "failed" | "stuck" | "vigil" | "candle" | "unreadable";
+  kind: "answer" | "failed" | "stuck" | "vigil" | "candle" | "key" | "unreadable";
   count: number;
 }
 
@@ -589,6 +624,7 @@ function needPartsOf(needs: ProjectNeeds): NeedPart[] {
     { kind: "stuck", count: needs.stuck.length },
     { kind: "vigil", count: needs.flagged.length },
     { kind: "candle", count: needs.project.candles.lit },
+    { kind: "key", count: needs.keys.length },
     { kind: "unreadable", count: needs.unreadable ? 1 : 0 },
   ];
   return parts.filter((part) => part.count > 0);
@@ -599,7 +635,7 @@ function needsSize(needs: ProjectNeeds): number {
 }
 
 export interface NeedCounts {
-  /** The things that need the operator over the workspaces the all-workspaces Overview counts: the number in its verdict. */
+  /** The things that need the operator over the workspaces the all-workspaces Overview counts, and the keys for all workspaces that block runs: the number in its verdict. */
   total: number;
   /** The same count for each project by name, self-test projects included (they add to the total only when the operator shows them). */
   byProject: Record<string, number>;
@@ -614,18 +650,19 @@ export function needCounts(status: HostStatus, includeSelftest = false): NeedCou
   const partsByProject: Record<string, NeedPart[]> = {};
   let total = 0;
   for (const project of status.projects) {
-    const needs = projectNeeds(clock, status.generatedAt, project);
+    const needs = projectNeeds(clock, status.generatedAt, project, status.keys);
     const size = needsSize(needs);
     byProject[project.name] = size;
     partsByProject[project.name] = needPartsOf(needs);
     if (includeSelftest || !isSelftest(project.name)) total += size;
   }
-  return { total, byProject, partsByProject };
+  // A key for all workspaces is no workspace's: it counts in the total only, as the all-workspaces Overview lists it.
+  return { total: total + globalKeys(status).length, byProject, partsByProject };
 }
 
 /** The parts of several workspaces as one list: the same kinds added up, in the order of `needPartsOf`. */
 function sumNeedParts(lists: readonly (readonly NeedPart[])[]): NeedPart[] {
-  const kinds: readonly NeedPart["kind"][] = ["answer", "failed", "stuck", "vigil", "candle", "unreadable"];
+  const kinds: readonly NeedPart["kind"][] = ["answer", "failed", "stuck", "vigil", "candle", "key", "unreadable"];
   return kinds.map((kind) => ({ kind, count: lists.flat().filter((part) => part.kind === kind).reduce((sum, part) => sum + part.count, 0) })).filter((part) => part.count > 0);
 }
 
@@ -663,6 +700,7 @@ const NEED_GROUPS = {
   failed: { state: "failed", lead: "Failed" },
   stuck: { state: "stuck", lead: "Stuck" },
   flagged: { state: "flagged", lead: "Flagged" },
+  key: { state: "failed", lead: "Key blocked" },
   unreadable: { state: "unreadable", lead: "Unreadable" },
 } as const satisfies Record<Exclude<CardKind, "done">, { state: StateKey; lead: string }>;
 
@@ -1016,7 +1054,7 @@ export function doneLately(status: HostStatus, pending: readonly PendingStart[],
   for (const key of absorbed) covered.add(key);
 
   const finished: DoneRun[] = projects.flatMap((project) => {
-    const needs = projectNeeds(clock, status.generatedAt, project);
+    const needs = projectNeeds(clock, status.generatedAt, project, status.keys);
     return needs.states.flatMap((state) => {
       const last = state.last;
       if (last === null || !isDone(last, state.own) || now - Date.parse(last.startedAt) >= DAY || covered.has(`${project.name}/${last.run}`)) return [];
@@ -1111,7 +1149,9 @@ export function scopeProjects(status: HostStatus, scope: HomeScope): ProjectStat
 export function homeView(status: HostStatus, readRun: ReadRun, scope: HomeScope = ALL_WORKSPACES, feed: HomeFeed = NO_FEED): Home {
   const clock: Clock = { now: Date.parse(status.generatedAt), today: status.today, offset: status.utcOffset };
   const scoped = scopeProjects(status, scope);
-  const all = scoped.map((project) => projectNeeds(clock, status.generatedAt, project));
+  const all = scoped.map((project) => projectNeeds(clock, status.generatedAt, project, status.keys));
+  // The keys for all workspaces are the machine's: only the Overview of all workspaces lists them.
+  const machineKeys = scope.workspace === null ? globalKeys(status) : [];
   const states = all.flatMap((needs) => needs.states);
   const runs = all.flatMap((needs) => needs.runs).toSorted(newest);
 
@@ -1126,6 +1166,7 @@ export function homeView(status: HostStatus, readRun: ReadRun, scope: HomeScope 
     ...all.flatMap((entry) => entry.failed).flatMap((state) => (state.last === null ? [] : [finishedCard(clock, readRun, state, state.last)])),
     ...all.flatMap((entry) => entry.stuck).toSorted((left, right) => newest(left.run, right.run)).map(({ run, size }) => stuckCard(clock, run, size)),
     ...all.flatMap((entry) => entry.flagged.map((vigil) => flaggedCard(clock, entry.project, vigil, runs, status.generatedAt, feed.pending))),
+    ...[...machineKeys, ...all.flatMap((entry) => entry.keys)].map((key) => keyCard(key)),
     ...all.filter((entry) => entry.unreadable).map((entry) => unreadableCard(entry.project)),
   ];
   const done = doneLately(status, feed.pending, feed.activity, clock.now, { scope, readRun }).slice(0, DONE_ROWS);
@@ -1134,8 +1175,8 @@ export function homeView(status: HostStatus, readRun: ReadRun, scope: HomeScope 
 
   return {
     next: nextLine(agenda, clock.today),
-    needParts: sumNeedParts(all.map(needPartsOf)),
-    needTotal: all.reduce((sum, entry) => sum + needsSize(entry), 0),
+    needParts: sumNeedParts([...all.map(needPartsOf), ...(machineKeys.length === 0 ? [] : [[{ kind: "key" as const, count: machineKeys.length }]])]),
+    needTotal: all.reduce((sum, entry) => sum + needsSize(entry), 0) + machineKeys.length,
     calm: calmParts(now.length, agenda, scope.workspace, openFindings(scoped), vigilsDue(scoped, clock.today)),
     now,
     starting: nowStarts(status, feed.pending, needs, scope, feed.canWrite ?? true),
@@ -1185,7 +1226,7 @@ export function workspaceIcon(project: ProjectStatus): WorkspaceIcon | null {
 export function workspaceRows(status: HostStatus, scope: HomeScope = ALL_WORKSPACES): WorkspaceRow[] {
   const clock: Clock = { now: Date.parse(status.generatedAt), today: status.today, offset: status.utcOffset };
   const rows = scopeProjects(status, scope).map((project): WorkspaceRow => {
-    const needs = projectNeeds(clock, status.generatedAt, project);
+    const needs = projectNeeds(clock, status.generatedAt, project, status.keys);
     const row = project.error === null ? buildAgenda({ projects: [project], today: clock.today, offset: clock.offset }).next : null;
     const next = row === null || row.date === null ? null : { title: row.title, date: row.date, when: datePhrase(clock.today, row.date) };
     return { name: project.name, needs: needsSize(needs), needParts: needPartsOf(needs), unreadable: needs.unreadable, next, href: href({ to: "overview", ws: project.name }), icon: workspaceIcon(project) };

@@ -75,6 +75,7 @@ import type { JsonValue, LedgerLine, Ritual } from "../core/model.ts";
 import { resolveProject } from "../core/paths.ts";
 import { signoffBanner, type SignoffInput } from "../core/signoff.ts";
 import { cutResult, FINDINGS_MAX, parseResult, readSummary, summarizeResult, type ResultSummary, type RunResult } from "../core/result.ts";
+import { runCost, type RunCost } from "../core/run-cost.ts";
 import { getBlobText, itemRef, openProject, putBlob, type Project } from "../core/store.ts";
 import { ulid } from "../core/ulid.ts";
 import { followUpOf } from "../runner/follow-up.ts";
@@ -501,6 +502,12 @@ interface RunRow {
   followUpOf?: string;
   /** The runs that follow this one up. */
   followUps?: string[];
+  /** What the run cost (0.146.0): the sum of its `run.cost` lines, null when none carries a figure. */
+  cost: RunCost["cost"];
+  /** `key` or `plan`, from the newest `run.cost` line; null before the harness exited. */
+  login: string | null;
+  /** The key fingerprint of a key run; null otherwise. */
+  key: string | null;
 }
 
 function groupByRun(ledger: readonly LedgerLine[]): Map<string, LedgerLine[]> {
@@ -533,7 +540,7 @@ function runRows(ledger: readonly LedgerLine[]): RunRow[] {
     const first = lines[0];
     if (item === undefined || phase === undefined || first === undefined) continue;
     const completedLine = lines.findLast((line) => line.type === "run.completed");
-    const row: RunRow = { run, item, phase, outcome: completedLine === undefined ? null : outcomeField(completedLine), startedAt: first.at };
+    const row: RunRow = { run, item, phase, outcome: completedLine === undefined ? null : outcomeField(completedLine), startedAt: first.at, ...runCost(lines) };
     const result = readSummary(completedLine?.result);
     if (result !== null) row.result = result;
     const parent = followUpOf(lines, run);
@@ -626,6 +633,15 @@ interface BoxBlocked {
   box_unresolved?: string[];
 }
 
+/** The run's one cost line for `run show` (0.146.0). */
+export function costWords(cost: RunCost): string {
+  const login = cost.login === "key" ? `API key ${cost.key ?? "?"}` : cost.login === "plan" ? "Claude plan login" : "login not recorded";
+  if (cost.cost === null) return `cost: unknown (${login})`;
+  const amount = `$${cost.cost.usd.toFixed(4)}`;
+  if (cost.cost.source === "notional") return `cost: ${amount}, an API-equivalent figure, not billed (${login})`;
+  return `cost: ${amount} (${login})`;
+}
+
 /** Store text reaches a terminal here: control characters go, as in the TUI, so a run cannot send escapes. */
 function show(text: string): void {
   console.log(clean(text));
@@ -659,6 +675,7 @@ function runShow(args: ParsedArgs): number {
   const outcome = row.outcome === null ? "" : ` (${row.outcome})`;
   show(`${row.run}  ${row.item}  ${row.phase}${outcome}  started ${row.startedAt}${followUpTag(row, (run) => run)}`);
   if (isText(skillHash)) show(`skill hash ${skillHash.slice(0, 12)}`);
+  show(costWords(row));
   if (sandbox === "off") show("sandbox off for this ritual by the marker: the run did not start in the box");
   for (const line of box.box_blocked ?? []) show(`box blocked: ${line}`);
   if (box.box_check_unfinished === true) show("box check: the post-run check of the work dir did not finish");

@@ -230,12 +230,59 @@ function taintAlert(project: string, line: LedgerLine, run: string): Alert {
 function checkAlert(line: LedgerLine): Alert | null {
   const { harness, version, outcome } = line;
   if (!isText(harness) || !isText(version) || !isText(outcome) || outcome === "passed") return null;
-  const detail = isText(line.detail) ? ` ${oneLine(line.detail)}.` : "";
+  const detail = isText(line.detail) ? ` ${asSentence(line.detail)}` : "";
   return {
     key: `line:${line.id}`,
     tag: `line:${line.id}`,
     title: `Gate check ${outcome} on ${line.host}`,
     body: `${harness} ${version}:${detail} Runs with ${harness} wait on this host. Check again: darius harness check ${harness}`,
+    url: "/",
+  };
+}
+
+/** One line of detail as a sentence with one full stop: a text that already ends in one (or in ! or ?) gets no other. */
+function asSentence(text: string): string {
+  const line = oneLine(text).replace(/\s+$/u, "");
+  return /[.!?]$/u.test(line) ? line : `${line}.`;
+}
+
+/** The words of a key block reason, as the alert says them. */
+function keyBlockWords(reason: string): string {
+  if (reason === "rejected") return "rejected by the provider";
+  if (reason === "no-credit") return "out of credit";
+  if (reason === "budget") return "over its monthly budget";
+  return reason;
+}
+
+/**
+ * One notice per `key.blocked` line (0.146.0, docs/keys.md): a block is written once, so the
+ * operator hears of it once, however many rituals then skip on it.
+ */
+function keyBlockAlert(line: LedgerLine): Alert | null {
+  const { fingerprint: print, reason } = line;
+  if (!isText(print) || !isText(reason)) return null;
+  const key = `line:${line.id}`;
+  const until = isText(line.until) ? ` until ${line.until.slice(0, 10)}` : "";
+  const detail = isText(line.detail) ? ` ${asSentence(line.detail)}` : "";
+  return {
+    key,
+    tag: key,
+    title: `API key ${print} blocked: ${keyBlockWords(reason)}`,
+    body: `Runs that use it skip${until}.${detail} See darius key list on ${line.host}.`,
+    url: "/",
+  };
+}
+
+/** One notice per `login.blocked` line (0.146.0): this host's Claude plan login hit its usage limit. */
+function loginBlockAlert(line: LedgerLine): Alert | null {
+  if (line.login !== "plan" || !isText(line.until)) return null;
+  const key = `line:${line.id}`;
+  const detail = isText(line.detail) ? ` ${asSentence(line.detail)}` : "";
+  return {
+    key,
+    tag: key,
+    title: `Claude plan limit on ${line.host}`,
+    body: `Plan runs on ${line.host} wait until ${line.until.slice(0, 16).replace("T", " ")} UTC.${detail} End it early: darius key unblock plan`,
     url: "/",
   };
 }
@@ -299,6 +346,8 @@ export function ledgerAlerts(project: Project, ledger: readonly LedgerLine[], si
     else if (line.type === RUN_BOX_BLOCKED && line.unresolved === true && run !== undefined) alert = taintAlert(project.name, line, run);
     else if (line.type === "harness.checked" && project.name === GLOBAL_PROJECT) alert = checkAlert(line);
     else if (line.type === SNAPSHOT_FAILED && project.name === GLOBAL_PROJECT) alert = failedBackupAlert(line);
+    else if (line.type === "key.blocked" && project.name === GLOBAL_PROJECT) alert = keyBlockAlert(line);
+    else if (line.type === "login.blocked" && project.name === GLOBAL_PROJECT) alert = loginBlockAlert(line);
     if (alert !== null) alerts.push(alert);
   }
   if (project.name === GLOBAL_PROJECT) alerts.push(...staleAlerts(ledger, host, now));

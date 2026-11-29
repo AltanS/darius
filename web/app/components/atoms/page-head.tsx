@@ -33,15 +33,17 @@ interface PageHeadProps {
   defs?: readonly TermKey[];
   /** The breadcrumb trail above the title; on by default. */
   crumbs?: boolean;
+  /** The heading level of the title: `h1` by default; a tab of Settings, which sits under the h1 "Settings", says `h2`. */
+  as?: "h1" | "h2";
 }
 
-export function PageHead({ title, term, icon, workspace, headline, after, defs = [], crumbs = true }: PageHeadProps): React.ReactNode {
+export function PageHead({ title, term, icon, workspace, headline, after, defs = [], crumbs = true, as: Level = "h1" }: PageHeadProps): React.ReactNode {
   const glyph = icon ?? (term === undefined ? undefined : TERMS[term].icon);
   const heading = (
-    <h1 className={glyph === undefined ? "page-title" : "page-title has-title-icon"}>
+    <Level className={glyph === undefined ? "page-title" : "page-title has-title-icon"}>
       {glyph === undefined ? null : isValidElement(glyph) ? glyph : <Icon name={glyph} size={PAGE_HEAD_ICON} />}
       {title}
-    </h1>
+    </Level>
   );
   return (
     <header className="page-head page-head-tight proj-head">

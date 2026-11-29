@@ -1,1 +1,0 @@
-import{n as e}from"./chunk-OB3PAWPO-zbfVsNFB.js";import{t}from"./jsx-runtime-Ct7oOVMJ.js";import{r as n}from"./headline-m_NhOzkL.js";var r=t();function i({shown:t,total:i,to:a,noun:o,className:s=`more-link`}){let c=n(t,i,o);return c===null?null:(0,r.jsx)(`p`,{className:s,children:(0,r.jsx)(e,{to:a,children:c})})}export{i as t};

@@ -42,6 +42,8 @@ says project and host. The web app says workspace and machine. They are the same
   key. It stays open until you answer it, accept it or it goes out.
 - **Policy**: the limits of a ritual. It sets the mode (`off`, `report` or `act`), the commands the
   run may use (`may`), and the patterns that stop it (`hold`).
+- **Key**: an API key that darius stores on one host and hands to the runs that need it. A key can
+  have a monthly budget. See [API keys for runs](#api-keys-for-runs).
 - **Store**: darius's own state. It lives outside your repo, in `~/.local/share/darius`.
 - **Bucket**: an S3-compatible bucket that you run. The store of every host syncs through it.
 - **Host**: one machine that runs darius. Each host has its own copy of the store. The web app says
@@ -106,7 +108,8 @@ The `/darius-*` skills and the `darius` command do the work that the old `tracke
 ~/.config/darius/
 ├── config.toml                     # host name, [remote] bucket, timers
 ├── credentials                     # this host's bucket key (mode 0600)
-└── links.toml                      # project -> checkout, from `darius link`
+├── keys/                           # API keys, sealed, and the master key (mode 0700), from `darius key`
+└── links.toml                      # project -> checkout, from `darius link`, removed by `darius unlink`
 
 # Claude Code files, written by `darius skill install`
 ~/.claude/
@@ -174,7 +177,7 @@ store between hosts (steps 2 and 3 of [Install](#install)).
 - [The words darius uses](#the-words-darius-uses)
 - [What it looks like in use](#what-it-looks-like-in-use)
 - [Quick start](#quick-start-one-host-no-bucket)
-- [Install](#install), [Update](#update), [NixOS and Nix](#nixos-and-nix)
+- [Install](#install), [Update](#update), [NixOS and Nix](#nixos-and-nix), [API keys for runs](#api-keys-for-runs)
 - [Link a repo](#link-a-repo), [Move a repo's tracker into the store](#move-a-repos-tracker-into-the-store)
 - [Milestones, specs and tasks](#milestones-specs-and-tasks), [Vigils](#vigils), [Runs](#runs), [Candles](#candles), [Worktrees](#worktrees), [Exit codes](#exit-codes)
 - [Commands](#commands)
@@ -285,6 +288,33 @@ mirrored copy never runs work on this host until you run `darius link` inside a 
 and the vigil sweep skip it as `no-workdir`. A project that fails is skipped for 24 hours, then tried
 again, and the sync exits 1. `--pull-only` and `--reseed` skip the mirror. `darius sync --json` adds
 `mirrored` and `mirrorFailed` when the mirror is on.
+
+### API keys for runs
+
+darius can start runs with an API key that it stores on the host. A key belongs to one provider
+(`anthropic`, `openai`, `openrouter` or `google`). Its scope is every workspace (the default) or one
+workspace. The secret is encrypted in `~/.config/darius/keys`, never goes on a command line, and
+never syncs: hosts share only its fingerprint, its state and its budget. A run cannot read the
+folder: the gate denies it and the box hides it.
+
+```bash
+darius key set anthropic                 # a hidden prompt; --stdin and --from-file also work
+darius key set openai --workspace my-project --label "client work"
+darius key list                          # state, last check and this month's spend per key
+darius key budget anthropic 25           # US dollars per month; one alert from 80 percent, a block at 100
+darius key check [anthropic] [--live]    # a free request that lists models
+darius key unblock anthropic             # end a block by hand; `unblock plan` ends a plan block
+darius key remove anthropic
+```
+
+A profile in the marker picks the login with `login = "key"` or `"plan"`, and caps one run with
+`max_usd`. With no `login`, a run uses the key when one resolves, and the Claude plan login with a
+warning when none does. From 1.0 a run needs a key or `login = "plan"`. After each run darius writes
+its cost (`run.cost`), and `darius run show` and the web app show it. A key that is rejected, has no
+credit or has used its budget, and a plan that hit its usage limit, stop the rituals that use them
+with a named skip reason (`no-key`, `key-blocked`, `key-unreadable`, `budget-used-up`, `plan-limit`).
+Settings, Keys in the web app does the same as `darius key`. The full page is
+[`docs/keys.md`](docs/keys.md).
 
 ### Unattended runs: the mask
 
@@ -527,6 +557,12 @@ darius link --list   # every link on this host, and whether its dir still exists
 When a checkout moves and the old path becomes a symlink, the link keeps the old path.
 `darius doctor` warns about that, and `darius link --force` run in the real checkout path fixes it.
 A `--force` that changes the path also deletes the project's `behind.json`, so no record of the old path stays.
+
+To take a checkout away from this host, run `darius unlink` inside it (or pass `--project <name>`).
+It removes the entry from `links.toml` and records `project.unlinked`. The host then treats the
+project as a copy: its work skips as `no-workdir`, and no other host sees it as the place a ritual
+runs. `darius link` inside a checkout brings it back. `unlink` refuses while a run of the project
+is open or held on this host, and when the project is not linked here.
 
 Vigil Commands and unattended claude sessions run in the linked checkout, allowing commands
 like `cd app && ...`. A host without a checkout of a linked project skips that work
@@ -1005,6 +1041,8 @@ the full reference.
 - `darius tree log|restore <path> [--at <sha|ledger-id>] [--dry-run] [--force]`: list the versions of a tracker file or folder in the store, and bring a past version back. Only when `kinds` lists `milestone`; git has the history otherwise.
 - `darius tree resolve <path>`: keep the current version of a file with an open tree conflict, so `doctor` and `due` stop showing it. The lost version stays a blob.
 - `darius link [--force] | --list`: record which checkout on this host holds a project.
+- `darius unlink [--project <name>] [--json]`: the reverse of `link`. Take this host's checkout of a project away; the host then treats it as a copy.
+- `darius key set|list|check|remove|budget|unblock`: the API keys darius stores on this host, their checks, monthly budgets and blocks. See [API keys for runs](#api-keys-for-runs).
 - `darius marker check [dir] [--resolved <slug>]`: parse a repo's `.darius.toml` as the runner does. A missing skill file is an error; other findings are warnings. `--resolved` prints the effective policy of one ritual.
 - `darius marker factor [dir] [--write]`: move the `may` and `hold` rules that inline rituals share into new `[policies.*]` tables. Prints a diff; `--write` writes the file and never runs git.
 - `darius import <path/.tracker> --project P`: copy a legacy tracker's rituals and evidence, read-only.

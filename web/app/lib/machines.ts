@@ -7,7 +7,8 @@
  * states for the Machines page, the Overview and Places. Pure.
  */
 
-import type { FleetHost, FleetLast, FleetWorkspace, HostBackup, HostBoxCheck, HostOpenRun, PeerHost, PeerState } from "../../../src/web/api.ts";
+import type { FleetHost, FleetLast, FleetWorkspace, HostBackup, HostBoxCheck, HostOpenRun, KeyRow, PeerHost, PeerState } from "../../../src/web/api.ts";
+import { blockedKeys } from "./keys.ts";
 import { onSchedule, runsHereRows, type OpenAsk, type PlacedRitual, type RunsHereRow } from "./lists.ts";
 import type { NeedPart } from "./home.ts";
 import { lookItems, type LookItem } from "./look.ts";
@@ -44,6 +45,8 @@ export interface MachineFacts {
   ritualsLate: number;
   /** When the newest run of a ritual that darius starts here started; null when none ran. */
   lastRitualAt: string | null;
+  /** The API keys the machine holds, from the synced view (0.146.0); empty when it holds none. */
+  keys: KeyRow[];
 }
 
 export interface MachineInput {
@@ -53,10 +56,12 @@ export interface MachineInput {
   workspaces: readonly FleetWorkspace[];
   /** The darius of this machine; null when unknown. */
   selfVersion: string | null;
+  /** Every key of the synced store (`KeysStatus.keys`); the machine takes its own. Absent where the page has none. */
+  keys?: readonly KeyRow[];
 }
 
 /** The facts of one machine. */
-export function machineFacts({ name, peer, host, workspaces, selfVersion }: MachineInput): MachineFacts {
+export function machineFacts({ name, peer, host, workspaces, selfVersion, keys = [] }: MachineInput): MachineFacts {
   const live = peer?.live ?? null;
   const version = peer?.version ?? host?.version ?? null;
   const held = workspaces.flatMap((workspace) => workspace.places.filter((place) => place.host === name).map((place) => ({ workspace: workspace.name, kind: place.kind })));
@@ -81,6 +86,7 @@ export function machineFacts({ name, peer, host, workspaces, selfVersion }: Mach
     rituals: rituals.length,
     ritualsLate: rituals.filter((ritual) => ritual.state === "late").length,
     lastRitualAt: starts.at(-1) ?? null,
+    keys: keys.filter((row) => row.host === name),
   };
 }
 
@@ -141,7 +147,7 @@ export function machineSentence(facts: MachineFacts): Part[] {
 }
 
 /** What is wrong with a machine itself. */
-export type AttentionKey = "unreachable" | "retired" | "version" | "sandbox" | "backup-stale" | "backup-failed";
+export type AttentionKey = "unreachable" | "retired" | "version" | "sandbox" | "backup-stale" | "backup-failed" | "key";
 
 /** One thing on a machine that needs a look: a short lead, the cause, and the command that fixes it when there is one. */
 export interface Attention {
@@ -150,6 +156,8 @@ export interface Attention {
   lead: string;
   text: string;
   command: string | null;
+  /** For a key: the key it is about, so two keys of one machine keep two anchors, and the machine says whether the Keys page is the fix. Absent for the other causes. */
+  row?: KeyRow;
 }
 
 /** What needs a look on a machine itself, most urgent first; empty when nothing does. */
@@ -162,7 +170,19 @@ export function machineAttention(facts: MachineFacts, selfVersion: string | null
   if (facts.boxCheck !== null && facts.boxCheck.outcome !== "pass") items.push({ key: "sandbox", lead: "Sandbox check failed", text: facts.boxCheck.outcome === "fail" ? `Its last ${TERMS.sandboxCheck.word} failed.` : `Its last ${TERMS.sandboxCheck.word} ended ${facts.boxCheck.outcome}.`, command: "darius box check" });
   if (facts.backup?.state === "stale") items.push({ key: "backup-stale", lead: "Backup stale", text: `Its backup is stale${facts.backup.reason === null ? "" : `: ${facts.backup.reason}`}.`, command: null });
   if (facts.backup?.state === "failed") items.push({ key: "backup-failed", lead: "Backup failed", text: `Its last backup failed${facts.backup.error === null ? "" : `: ${facts.backup.error}`}.`, command: null });
+  for (const row of blockedKeys(facts.keys)) items.push(keyAttention(facts, row));
   return items;
+}
+
+/** One key that blocks runs, as an item of the machine: the provider, what it is used for and the fix. */
+function keyAttention(facts: MachineFacts, row: KeyRow): Attention {
+  const used = row.workspace === null ? "all workspaces" : `the workspace ${row.workspace}`;
+  const named = `The ${row.providerLabel} key for ${used}`;
+  const elsewhere = row.self ? "" : ` Set it on ${facts.name}: a key is set on each machine by itself.`;
+  const scope = row.workspace === null ? "--global" : `--workspace ${row.workspace}`;
+  if (row.state === "rejected") return { key: "key", lead: "Key rejected", text: `${named} was rejected by the provider.${elsewhere}`, command: `darius key set ${row.provider} ${scope}`, row };
+  if (row.state === "no-credit") return { key: "key", lead: "Key has no credit", text: `${named} has no credit left. Add credit with the provider, then check it again.${elsewhere}`, command: `darius key check ${row.provider} ${scope} --live`, row };
+  return { key: "key", lead: "Key budget used up", text: `${named} has used up its monthly budget${row.blockedUntil === null ? "" : ` until ${row.blockedUntil}`}.${elsewhere}`, command: `darius key unblock ${row.provider} ${scope}`, row };
 }
 
 /** Whether a chip of the machine bar shows the "something to check" mark. The bar has only the probe data, so it looks at the items that data holds: a machine that did not answer, another darius version, a box check from its live facts. The backup, the retired mark and a box check of the ledgers need the ledgers, which the bar does not read, so the bar shows no number: it would disagree with the count on Machines. */

@@ -13,7 +13,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { createServer as createHttpServer } from "node:http";
 import { createServer, type AddressInfo, type Server } from "node:net";
 import { tmpdir } from "node:os";
@@ -27,10 +28,12 @@ import { decide, startBoxProxy, type Decide } from "../src/core/box-proxy.ts";
 import { appendLine, readLedger } from "../src/core/ledger.ts";
 import type { Policy, Ritual } from "../src/core/model.ts";
 import { openProject } from "../src/core/store.ts";
+import { GLOBAL_SCOPE, setKey } from "../src/core/keys.ts";
 import { ulid } from "../src/core/ulid.ts";
 import { dariusBin } from "../src/runner/launch.ts";
 import type { RitualEntry } from "../src/runner/report.ts";
 import { runDue } from "../src/runner/run-due.ts";
+import { launchHeadless } from "../src/surface/headless.ts";
 import { withRunSandbox, type SandboxRequest } from "../src/runner/box-launch.ts";
 import { lockDir, readPending } from "../src/core/box-pending.ts";
 import { claudeHarness, claudeProjectDirName } from "../src/harness/claude.ts";
@@ -1074,4 +1077,133 @@ test("real bwrap: a ritual run in the box completes through the broker, a hold t
 
   const boxes = join(tree.runtime, "darius-box");
   assert.deepEqual(existsSync(boxes) ? readdirSync(boxes) : [], [], "every box dir is removed, with its sockets");
+});
+
+// --- the key folder (0.146.0, docs/keys.md) ------------------------------------------
+
+/** A fake Anthropic key, built at run time. */
+function fakeAnthropicKey(): string {
+  return `sk-ant-test-${randomBytes(18).toString("hex")}`;
+}
+
+test("real bwrap: the box hides <config>/keys as a whole, made before the launch: a key set from outside during the run, or before it, is never visible inside", { skip: SKIP, timeout: 120_000 }, async (t) => {
+  const tree = makeTree();
+  t.after(() => rmSync(tree.base, { recursive: true, force: true }));
+  boxedRunEnv(tree);
+  const keys = join(tree.config, "keys");
+  assert.equal(existsSync(keys), false, "no key folder before the first launch");
+  for (const round of ["first", "second"]) {
+    const work = join(tree.base, `work-keys-${round}`);
+    mkdirSync(work, { recursive: true });
+    const runDir = join(tree.store, "acme", "runs", `r-keys-${round}`);
+    put(join(runDir, "policy.json"), '{"v":1}\n');
+    const request: SandboxRequest = {
+      run: { id: `r-keys-${round}`, dir: runDir, policy: join(runDir, "policy.json"), project: "acme", who: `claude:r-keys-${round}` },
+      workDir: work,
+      isReport: false,
+      hasTty: false,
+      ritual: {},
+      harness: claudeHarness,
+      envPass: [],
+    };
+    const script = [
+      `ls -A ${keys} > before 2>&1`,
+      "touch listed",
+      "n=0; while [ ! -e go ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done",
+      `ls -A ${keys} > after 2>&1`,
+      `cat ${join(keys, "keys.json")} > read 2>/dev/null || echo unreadable > read`,
+      "touch done",
+    ].join("; ");
+    const end = await withRunSandbox(request, async (sandbox) => {
+      assert.equal(sandbox.state, "box");
+      const [bin = "", ...args] = [...(sandbox.prefix ?? []), "/bin/sh", "-c", script];
+      const child = spawn(bin, args, { cwd: work, env: { PATH: process.env.PATH ?? "" }, stdio: "ignore" });
+      const exited = new Promise<number | null>((done) => child.on("exit", done));
+      assert.ok(await waitFor(join(work, "listed")), "the boxed process listed the folder");
+      // From outside, while the box runs: a key is written through a temp file and a rename, as darius key set does.
+      await setKey({ provider: "anthropic", scope: GLOBAL_SCOPE, label: round, secret: fakeAnthropicKey() });
+      writeFileSync(join(work, "go"), "");
+      return exited;
+    });
+    assert.ok("ran" in end, JSON.stringify(end));
+    assert.ok(existsSync(join(work, "done")), `${round}: the boxed process finished`);
+    assert.equal(readFileSync(join(work, "before"), "utf8"), "", `${round}: the folder is empty inside before the key is set`);
+    assert.equal(readFileSync(join(work, "after"), "utf8"), "", `${round}: and after the key is set from outside`);
+    assert.equal(readFileSync(join(work, "read"), "utf8").trim(), "unreadable", `${round}: keys.json cannot be read inside`);
+    assert.ok(existsSync(join(keys, "keys.json")), `${round}: outside, the key file is there`);
+    assert.equal(statSync(keys).mode & 0o777, 0o700, `${round}: darius made the folder 0700`);
+  }
+});
+
+/** Every file under `dir`, for a scan of what is on disk. */
+function filesBelow(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name));
+}
+
+test("real bwrap: a key run's key reaches the harness on box enter's stdin, never on disk or on bwrap's command line, and the other logins are dropped", { skip: SKIP, timeout: 120_000 }, async (t) => {
+  const tree = makeTree();
+  t.after(() => rmSync(tree.base, { recursive: true, force: true }));
+  boxedRunEnv(tree);
+  const key = fakeAnthropicKey();
+  const work = join(tree.base, "work-login");
+  mkdirSync(work, { recursive: true });
+  const runDir = join(tree.store, "acme", "runs", "r-login");
+  put(join(runDir, "policy.json"), '{"v":1}\n');
+  process.env.CLAUDE_CODE_OAUTH_TOKEN = "oauth-token-placeholder";
+  process.env.ANTHROPIC_API_KEY = "outer-key-placeholder";
+  t.after(() => {
+    delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    delete process.env.ANTHROPIC_API_KEY;
+  });
+  const request: SandboxRequest = {
+    run: { id: "r-login", dir: runDir, policy: join(runDir, "policy.json"), project: "acme", who: "claude:r-login" },
+    workDir: work,
+    isReport: false,
+    hasTty: false,
+    ritual: {},
+    harness: claudeHarness,
+    envPass: [],
+    login: { drop: ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"], secretOnStdin: true },
+  };
+  // The harness: it writes what it got, reads its stdin (empty), then waits until the test has looked at the disk.
+  const script = [
+    'printf "%s" "${ANTHROPIC_API_KEY:-unset}" > key',
+    'printf "%s" "${CLAUDE_CODE_OAUTH_TOKEN:-unset}" > oauth',
+    "cat > stdin-left",
+    "ls -A /run/darius > box-dir",
+    "touch started",
+    "n=0; while [ ! -e go ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done",
+  ].join("; ");
+  const boxes = join(tree.runtime, "darius-box");
+  const end = await withRunSandbox(request, async (sandbox) => {
+    const prefix = [...(sandbox.prefix ?? [])];
+    assert.ok(prefix.includes("--secret-stdin"), "the harness's box enter reads the key from stdin");
+    assert.equal((sandbox.gatePrefix ?? []).includes("--secret-stdin"), false, "the gate preflight never waits for a key");
+    assert.equal(prefix.some((word) => word.includes(key)), false, "the key is not on the command line");
+    assert.equal(prefix.includes("oauth-token-placeholder"), false, "the plan login token is not passed in");
+    const launched = launchHeadless({ bin: "/bin/sh", argv: ["-c", script], cwd: work, env: { PATH: process.env.PATH ?? "" }, timeoutMs: 60_000, sandbox: prefix, stdin: JSON.stringify({ ANTHROPIC_API_KEY: key }) });
+    assert.ok(await waitFor(join(work, "started")), "the harness started");
+    // While the harness runs: no file of the box dir, nor of the run dir, holds the key.
+    for (const path of [...filesBelow(boxes), ...filesBelow(runDir)]) {
+      let content = "";
+      try {
+        content = readFileSync(path, "utf8");
+      } catch {
+        continue;
+      }
+      assert.equal(content.includes(key), false, path);
+    }
+    assert.equal(filesBelow(boxes).some((path) => path.endsWith("harness-env.json")), false, "no secret file in the box dir");
+    writeFileSync(join(work, "go"), "");
+    return (await launched).exitCode;
+  });
+  assert.deepEqual(end, { ran: 0 });
+  assert.equal(readFileSync(join(work, "key"), "utf8"), key, "the harness has the key");
+  assert.equal(readFileSync(join(work, "oauth"), "utf8"), "unset", "and no plan login token");
+  assert.equal(readFileSync(join(work, "stdin-left"), "utf8"), "", "the harness's stdin is empty: box enter read the key first");
+  assert.equal(readFileSync(join(work, "box-dir"), "utf8").includes("harness-env.json"), false, "inside, /run/darius has no secret file");
+  assert.deepEqual(existsSync(boxes) ? readdirSync(boxes) : [], [], "the box dir is gone after the run");
 });

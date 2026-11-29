@@ -1,6 +1,7 @@
 import { data, Link } from "react-router";
 
 import type { Route } from "./+types/run";
+import type { RunRow } from "../../../src/web/api.ts";
 import { RunTrail, SentenceLine } from "../components/activity.tsx";
 import { Attention } from "../components/atoms/attention.tsx";
 import { LinkedHeadline } from "../components/atoms/headline.tsx";
@@ -19,10 +20,12 @@ import { Questions } from "../components/runs.tsx";
 import { Fold, Section, TitleText } from "../components/ui.tsx";
 import { useFollowStarts } from "../lib/follow-starts.ts";
 import { markOf, runHeadline, runHeadlineLinks } from "../lib/detail-marks.ts";
+import { costFact, loginFact } from "../lib/cost.ts";
 import { duration } from "../lib/format.ts";
 import { href, itemTarget } from "../lib/paths.ts";
 import { itemKind, itemManual } from "../lib/kind.ts";
 import { resultState, stateLabel } from "../lib/state-marks.ts";
+import { failureSentence } from "../lib/reasons.ts";
 import { originView, thenLines, trailLines } from "../lib/run-origin.ts";
 import { statusOf } from "../lib/status.ts";
 import { resultWord } from "../lib/result.ts";
@@ -67,6 +70,36 @@ export async function loader({ context, params }: Route.LoaderArgs) {
 
 export const meta: Route.MetaFunction = ({ data: loaded, params }) => [{ title: `${loaded?.label ?? "Run"} · ${params.ws} | darius` }];
 
+function muted(text: string): React.ReactNode {
+  return <span className="text-muted">{text}</span>;
+}
+
+/** The Cost and Login facts of a run (0.146.0): what it cost and how it logged in. A run with no figure shows a muted dash. */
+function costFacts(row: RunRow): FactRow[] {
+  const cost = costFact(row.cost);
+  const login = loginFact(row);
+  const costValue: React.ReactNode =
+    cost === null ? (
+      <span className="lt-dash" title="no cost was recorded">
+        -
+      </span>
+    ) : cost.note === "" ? (
+      cost.amount
+    ) : row.cost?.source === "notional" ? (
+      <>
+        {cost.amount}, {muted(cost.note)}
+      </>
+    ) : (
+      <>
+        {cost.amount} {muted(cost.note)}
+      </>
+    );
+  return [
+    { label: "Cost", value: { kind: "text", text: costValue } },
+    ...(login === null ? [] : [{ label: "Login", value: { kind: "text" as const, text: login } }]),
+  ];
+}
+
 export default function Run({ loaderData }: Route.ComponentProps): React.ReactNode {
   const { run, origin, came, trail, kind, host, label, stuck, state, next, followUp, children, canWrite, nextRun, canRunNow, starting } = loaderData;
   useFollowStarts(starting);
@@ -86,6 +119,7 @@ export default function Run({ loaderData }: Route.ComponentProps): React.ReactNo
   const facts: FactRow[] = [
     { label: kind === "ritual" ? "Ritual" : "Vigil", value: { kind: "entity", entity: kind, name: label, to: itemTo } },
     ...(host === null ? [] : [{ label: "Machine", value: { kind: "entity" as const, entity: "machine" as const, name: host, to: href({ to: "machine", host }) } }]),
+    ...costFacts(row),
     { label: "Ended", value: row.endedAt === null ? { kind: "text", text: <span className="text-muted">not yet</span> } : { kind: "time", iso: row.endedAt } },
     ...(run.followUpOf === null ? [] : [{ label: "Follows up", value: { kind: "entity" as const, entity: "run" as const, name: run.followUpOf, to: runTo(run.followUpOf) } }]),
     ...(run.followUps.length === 0
@@ -153,6 +187,7 @@ export default function Run({ loaderData }: Route.ComponentProps): React.ReactNo
           </div>
         )}
         {stuck === null ? null : <p className="page-warn tone-late">{stuckText(stuck)}</p>}
+        {failureSentence(row.failure) === null ? null : <p className="page-warn tone-bad">{failureSentence(row.failure)}</p>}
       </header>
 
       <div className="board">

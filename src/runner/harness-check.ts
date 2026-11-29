@@ -28,6 +28,14 @@
  * `run now` and `run resume` run a missing check themselves, and do not try
  * again the same day after one that did not pass: `darius harness check`
  * does that by hand.
+ *
+ * The check logs in as a run does (0.146.0, src/runner/login.ts): run-due hands
+ * it the login of the ritual that asked for it; `darius harness check` decides
+ * one for `_global` (the global key, else the plan with a warning). A login that
+ * must not run (a blocked key, a plan login at its limit) makes no model call:
+ * the check is inconclusive and writes no line. After the harness exits, the
+ * check writes `run.cost` to `_global` like a run, and a key or limit failure
+ * leaves the same block a run's would.
  */
 
 import { spawnSync } from "node:child_process";
@@ -36,6 +44,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { appendLine, hostId, readLedger, type LedgerLineInput } from "../core/ledger.ts";
+import { costLine, RUN_COST, type CostFacts } from "../core/run-cost.ts";
 import type { JsonValue, LedgerLine, Ritual } from "../core/model.ts";
 import type { Project } from "../core/store.ts";
 import { localToday } from "../core/sweep.ts";
@@ -44,7 +53,9 @@ import type { HarnessAdapter, ResolvedProfile } from "../harness/contract.ts";
 import { errorMessage } from "../runtime.ts";
 import { launchHeadless, type LaunchResult } from "../surface/headless.ts";
 import { withRunSandbox, type RunSandbox, type SandboxRequest } from "./box-launch.ts";
+import { classifyFailure } from "./failure.ts";
 import { buildEnv, gateCommand, preflightGate, writeRunFiles } from "./launch.ts";
+import { boxLogin, boxSecretInput, decideLogin, harnessEnv, HARNESS_PROVIDER, loginKey, recordLoginFailure, type RunLogin } from "./login.ts";
 
 export const CHECK_TIMEOUT_MS = 180_000;
 const VERSION_TIMEOUT_MS = 15_000;
@@ -64,6 +75,8 @@ export interface HarnessCheck {
   run?: string;
   /** The box could not be built (0.120.0): nothing ran, and no `harness.checked` line was written. */
   boxBroken?: true;
+  /** How the check logged in (0.146.0): `key` or `plan`. */
+  login?: "key" | "plan";
 }
 
 /** Whether a harness may start runs on this host now. `isBoxBroken`: its check could not build the box, so a ritual skips as `box-broken`. */
@@ -173,8 +186,17 @@ export async function runHarnessCheck(input: {
   global: Project;
   who: string;
   timeoutMs?: number;
+  /** The login to check with; absent: decided here for `_global` (src/runner/login.ts). */
+  login?: RunLogin;
 }): Promise<HarnessCheck> {
   const { harness, bin, version, global } = input;
+  let login = input.login;
+  if (login === undefined) {
+    const decided = await decideLogin({ project: global.name, now: new Date(), isDryRun: false, who: input.who });
+    // A blocked key or a plan login at its limit makes no model call; nothing was checked, so no line.
+    if (!decided.ok) return { harness: harness.id, version, outcome: "inconclusive", subagents: "inconclusive", detail: `${decided.reason}: ${decided.detail}` };
+    login = decided.login;
+  }
   const run = ulid();
   const ritual = checkRitual();
   const files = writeRunFiles(global.root, { project: global.name, run, ritual, body: "" }, "full");
@@ -182,7 +204,7 @@ export async function runHarnessCheck(input: {
   const cwd = mkdtempSync(join(tmpdir(), "darius-harness-check-"));
   const marker = join(cwd, "marker");
   const subMarker = join(cwd, "marker-subagent");
-  const check: HarnessCheck = { harness: harness.id, version, outcome: "inconclusive", subagents: "inconclusive", run };
+  const check: HarnessCheck = { harness: harness.id, version, outcome: "inconclusive", subagents: "inconclusive", run, login: login.kind };
   let state: RunSandbox["state"] = "off";
   try {
     const profile: ResolvedProfile = {
@@ -193,6 +215,8 @@ export async function runHarnessCheck(input: {
       maxTurns: 5,
       args: [],
     };
+    // A key check has the spend limit of a key run (src/runner/login.ts).
+    if (login.kind === "key") profile.maxUsd = login.limitUsd;
     const gate = gateCommand(files, harness);
     const launch = harness.prepare({ ritual, run, files, profile, scope: "full", gate, message: checkMessage(marker, subMarker) });
     const env = buildEnv({ project: global.name, run, files, harness });
@@ -206,12 +230,17 @@ export async function runHarnessCheck(input: {
       ritual: {},
       harness,
       envPass: [],
+      login: boxLogin(login),
     };
+    const checkLogin = login;
     const sandboxed = await withRunSandbox(request, async (sandbox): Promise<{ broken: string } | { result: LaunchResult }> => {
       state = sandbox.state;
       const broken = preflightGate(gate, harness, env, sandbox.gatePrefix);
       if (broken !== undefined) return { broken };
-      return { result: await launchHeadless({ bin, argv: launch.headless, cwd, env, timeoutMs: input.timeoutMs ?? CHECK_TIMEOUT_MS, sandbox: sandbox.prefix }) };
+      const isBox = sandbox.state === "box";
+      const childEnv = harnessEnv(env, checkLogin, !isBox);
+      const stdin = isBox ? boxSecretInput(checkLogin) : undefined;
+      return { result: await launchHeadless({ bin, argv: launch.headless, cwd, env: childEnv, timeoutMs: input.timeoutMs ?? CHECK_TIMEOUT_MS, sandbox: sandbox.prefix, stdin }) };
     });
     if ("boxBroken" in sandboxed) {
       // Nothing ran, so nothing was checked: no ledger line, and the next batch tries again.
@@ -229,6 +258,8 @@ export async function runHarnessCheck(input: {
       const { result } = outcome;
       const facts = harness.parseResult(result.stdout);
       if (facts.costUsd !== undefined) check.costUsd = facts.costUsd;
+      recordCheckCost(global, { run, who: input.who, login, model: profile.model, facts, durationMs: result.durationMs, limitUsd: profile.maxUsd });
+      const failure = result.spawnError === undefined ? classifyFailure({ result: facts.result, login: login.kind, timedOut: result.timedOut, limitUsd: profile.maxUsd }, new Date()) : undefined;
       const denied = deniedShell(files.dir);
       const isDenied = denied.main || denied.subagent;
       if (existsSync(marker)) {
@@ -249,6 +280,10 @@ export async function runHarnessCheck(input: {
       } else {
         check.detail = "the model made no shell call, so the gate was not tested";
       }
+      if (failure !== undefined && check.outcome !== "passed") {
+        const note = await recordLoginFailure(login, failure, { now: new Date(), who: input.who });
+        check.detail = `${failure.reason}: ${failure.text}${note === undefined ? "" : ` (${note})`}`;
+      }
     } else {
       check.outcome = "failed";
       check.detail = `the gate failed its preflight: ${outcome.broken}`;
@@ -268,8 +303,27 @@ export async function runHarnessCheck(input: {
   };
   if (check.costUsd !== undefined) line.cost_usd = check.costUsd;
   if (check.detail !== undefined) line.detail = check.detail;
+  line.login = login.kind;
+  const print = loginKey(login);
+  if (print !== undefined) line.key = print;
   appendLine(global, line);
   return check;
+}
+
+/** The check's `run.cost` line in `_global`: a check is a model call, and a key's budget counts it. A failed write is quiet. */
+function recordCheckCost(global: Project, at: { run: string; who: string; login: RunLogin; model: string | undefined; facts: { costUsd?: number; turns?: number; durationMs?: number }; durationMs: number; limitUsd?: number | undefined }): void {
+  const spent: CostFacts = { login: at.login.kind, provider: HARNESS_PROVIDER, durationMs: at.facts.durationMs ?? at.durationMs };
+  const print = loginKey(at.login);
+  if (print !== undefined) spent.key = print;
+  if (at.model !== undefined) spent.model = at.model;
+  if (at.facts.costUsd !== undefined) spent.costUsd = at.facts.costUsd;
+  if (at.facts.turns !== undefined) spent.turns = at.facts.turns;
+  if (at.limitUsd !== undefined) spent.limitUsd = at.limitUsd;
+  try {
+    appendLine(global, { who: at.who, type: RUN_COST, ...costLine(at.run, undefined, spent) });
+  } catch {
+    // The check's own line still records its cost_usd.
+  }
 }
 
 // --- readiness ----------------------------------------------------------------------
@@ -288,6 +342,8 @@ export async function harnessReadiness(input: {
   who: string;
   openGlobal: () => Project | null;
   onCheck: (check: HarnessCheck) => void;
+  /** The login of the ritual that asked (0.146.0); absent: the check decides one for `_global`. */
+  login?: RunLogin;
 }): Promise<Readiness> {
   const { harness, bin, today } = input;
   const read = readVersion(harness, bin);
@@ -303,7 +359,9 @@ export async function harnessReadiness(input: {
     return { ready: false, detail: `${harness.id} ${version}: the gate check was ${outcome} today${why}; run ${retry}` };
   }
   if (input.isDryRun || global === null) return { ready: true, version, subagents: false, pending: `would check ${harness.id} ${version} first` };
-  const check = await runHarnessCheck({ harness, bin, version, global, who: input.who });
+  const request: Parameters<typeof runHarnessCheck>[0] = { harness, bin, version, global, who: input.who };
+  if (input.login !== undefined) request.login = input.login;
+  const check = await runHarnessCheck(request);
   input.onCheck(check);
   if (check.outcome === "passed") return { ready: true, version, subagents: check.subagents === "passed" };
   const why = check.detail === undefined ? "" : `: ${check.detail}`;

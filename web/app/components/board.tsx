@@ -279,6 +279,14 @@ function FailedFoot({ card, canWrite }: { card: Card; canWrite: boolean }): Reac
 /** Who a card is about: the ritual or vigil (or the candle, or the workspace itself) and its workspace, as entity links. On the page of a workspace the card's own workspace is left out: the page says it already. */
 function NeedSubject({ card, workspace }: { card: Card; workspace: string | null }): React.ReactNode {
   const place = card.project === workspace ? null : <EntityLink kind="workspace" name={card.project} to={href({ to: "overview", ws: card.project })} className="att-above att-ws" />;
+  if (card.kind === "key") {
+    return (
+      <>
+        <span className="att-above">{card.title}</span>
+        {card.project === "" ? <span className="att-above att-ws">all workspaces</span> : <EntityLink kind="workspace" name={card.project} to={href({ to: "overview", ws: card.project })} className="att-above att-ws" />}
+      </>
+    );
+  }
   if (card.candle !== null) {
     return (
       <>
@@ -334,6 +342,9 @@ function needRow(card: Card, canWrite: boolean, workspace: string | null): Atten
     case "flagged":
       if (card.check === null || !canWrite || card.check.blocked !== null) row.action = { text: "Open vigil", to: card.href };
       if (card.check !== null && canWrite && card.check.blocked === null) row.action = <CheckNow project={card.check.project} slug={card.check.slug} subject={card.title} canWrite blocked={card.check.blocked} explain={false} pending={card.check.pending} latest={card.check.latest} />;
+      return row;
+    case "key":
+      row.action = { text: "Open the keys", to: card.href };
       return row;
     case "unreadable":
       row.action = { text: "Open workspace", to: card.href };

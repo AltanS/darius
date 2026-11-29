@@ -21,6 +21,7 @@ import { activityOf, pendingActivity } from "./activity.ts";
 import { collectBackups } from "./backups.ts";
 import { collectCandleRows, candleDetail } from "./candles.ts";
 import { collectFleet } from "./fleet.ts";
+import { collectKeys } from "./keys.ts";
 import { collectWorkspaces } from "./workspaces.ts";
 import { pendingStarts, vigilCheckOf } from "./pending.ts";
 import { currentPeerHosts } from "./peers.ts";
@@ -219,6 +220,7 @@ export function webContext(viewer: string, nonce: string = newNonce(), local = f
     peers: () => Promise.resolve(currentPeerHosts()),
     fleet: () => collectFleet(),
     workspaces: () => collectWorkspaces(cachedStatus()),
+    keys: () => collectKeys(),
     followUp: (project, run) => (local ? Promise.resolve({ ready: false, host: hostId(), reason: LOOPBACK_FOLLOW_UP }) : followUpReadiness(project, run)),
   };
 }

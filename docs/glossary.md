@@ -32,13 +32,14 @@ machine ---runs---> workspace ---holds---> ritual ---is performed by---> djinn
 
 The CLI, the config files and the ledger say **project** and **host**. The web app says
 **workspace** and **machine**. They are the same things. The web app never shows the words host or
-project in visible text. The CLI never says workspace or machine.
+project in visible text. The CLI never says workspace or machine, with one exception: the scope of
+an API key (`--workspace <project>`, `workspace:<project>`), see **API key**.
 
 | Web word | CLI and config word | Meaning |
 |---|---|---|
 | machine | host | A computer that runs darius. |
 | workspace | project | One tracked repo, named in its `.darius.toml`. |
-| a machine runs a workspace | checkout (internal), `darius link` | The project folder is linked on that machine. |
+| a machine runs a workspace | checkout (internal), `darius link`, `darius unlink` | The project folder is linked on that machine. Unlinking makes the workspace a copy there. |
 | copy | mirrored project (`[sync] mirror = true`) | A workspace a machine shows but does not run. |
 | late | overdue | The due time has passed and the work has not run. |
 | waits for your answer | held (a run) | A run stopped to ask you, or finished with an open question. |
@@ -78,6 +79,8 @@ holds the rituals and policies. It is committed to git. `darius marker check` ch
 
 **Link.** `darius link` records which folder holds a project on this host. The folder is the
 project's **checkout**. A host with a link runs the project. This is `links.toml`.
+`darius unlink` takes the link away: the host then holds a copy, and `darius link` inside a
+checkout brings the link back.
 - Web: "a machine runs a workspace". Do not say: attach, bind.
 
 **Copy.** A workspace a machine can show but does not run, because no folder is linked there.
@@ -86,6 +89,7 @@ project's **checkout**. A host with a link runs the project. This is `links.toml
 **Mirror.** The setting `[sync] mirror = true` and the act of pulling every bucket project onto a
 host. "Mirror" names the setting and the act. "Copy" names the result.
 - A mirrored copy never runs work until `darius link` names a folder. Its runs skip as `no-workdir`.
+  A project that a host unlinked (`darius unlink`) is a copy there in the same way.
 
 **Sync.** `darius sync` copies the store to the bucket and back. A timer runs it every 15 minutes.
 
@@ -241,7 +245,9 @@ and no open vigil. Version, alert and sync lines do not count as activity.
 **OK.** None of the above.
 
 **Needs you** (the word, outside health). Anything that waits for a person: a held run, a run with
-an open question, a lit candle, a finding in needs-you. The web app shows these on Overview.
+an open question, a lit candle, a finding in needs-you, an API key that is rejected, has no credit
+or has its budget used up. The web app shows these on Overview. A key for one workspace counts for
+that workspace. A key for all workspaces counts on the Overview of all workspaces only, as "1 key to fix".
 - Do not say: action required, attention, pending (Pending is a flagged-vigil word).
 
 ## Tracker
@@ -272,6 +278,28 @@ machine. A broken box makes rituals skip as `box-broken`.
 is the act of making it, and the state of that act. Say "the newest snapshot" and "the backup
 failed".
 - Do not say: dump, export (the old `darius export` is gone), archive.
+
+**API key** (plain word), **key** (CLI). A provider secret that darius stores for agent runs, set
+with `darius key set`. Its **scope** is `global` (every project on the host) or `workspace:<project>`
+(one project); the `--workspace` flag names that project. Its **fingerprint** is the first 12 hex
+characters of its SHA-256, safe to show and sync. A **budget** belongs to the key: it caps what every
+run that used the key may spend in a month, on any machine. A key is **blocked** when the provider
+rejected it, it has no credit, or its budget is
+used up. The web app says **key** (Settings, Keys), **used for** ("all workspaces" or the workspace
+name) and **fingerprint** (a short hash that identifies a key without revealing it). It shows the
+state words below, with a capital. A key is set on each machine by itself: machines share only its
+state. See [`docs/keys.md`](keys.md).
+- Do not say: token, credential (for this), password.
+
+**Login** (CLI and marker, `login = "key"` or `"plan"` in a profile). How a run's harness logs in:
+with an **API key** that darius stores, or with the **plan login**, the harness's own login (the
+Claude plan). The plan login of a host is **blocked** while the plan is at its usage limit; `darius
+key unblock plan` ends that early.
+- Do not say: auth mode, account (for this).
+
+**Cost** (CLI, the `run.cost` line, `darius run show`). What one run spent: the sum of its
+`run.cost` lines. Its source is `harness` (a key run, billed), `notional` (a plan run, an
+API-equivalent figure, not a bill) or `none`.
 
 **Profile.** A named preset for starting a harness: the harness, model, surface and permissions.
 `[profiles.<name>]` in the marker.
@@ -379,6 +407,58 @@ The state of one item in a run's result is another list: `open`, `fixed`, `needs
 | Backup failed | failed | The newest backup run failed. |
 | Backups off | off | Backups are off on purpose. |
 | Silent | silent | No line of any kind for 30 days. The machine is gone, not late. |
+
+**Key state** (`darius key list` and `check`, and Settings, Keys)
+
+| Web word | CLI word | Meaning |
+|---|---|---|
+| Accepted, credit unknown (ok mark) | accepted, credit unknown | The provider took the key. The check cannot see the credit. |
+| Accepted (ok mark) | accepted | The provider took the key and reports credit left. |
+| Rejected by the provider (failed mark) | rejected by the provider | The provider refused the key. It is blocked. |
+| No credit left (failed mark) | no credit left | The key works, but its account or limit has no money left. It is blocked for 24 hours, then darius tries it again. |
+| Budget used up until <date> (needs attention mark) | budget used up until <date> | Runs spent the key's monthly budget. It is blocked until the reset. |
+| Provider not reachable (does not block) (quiet mark) | provider not reachable (does not block) | The check got no clear answer. The key stays usable. |
+| Not checked yet (quiet mark) | not checked yet | No check of this key on this host. |
+| none | not set | No key for this provider and scope. The web app shows no row for it. |
+
+The Keys tab says "Needs attention" for a key that is rejected, has no credit, has its budget used
+up, or has spent 80 percent of its budget. Needs you and the machine pages say "Key blocked" for the
+first three.
+
+**Skip reasons for keys and logins** (0.146.0). Each is a failing skip. The CLI word is in the
+run-due report. The web app words them in health reasons and in the word of a run, and says what to do.
+
+| Web words | CLI word | Meaning |
+|---|---|---|
+| "No key is set for this workspace. Set one in Settings, Keys." | no-key | The profile says `login = "key"`, and no key resolves for the project here. |
+| "The key for this workspace is blocked. Open Settings, Keys to see why and fix it." | key-blocked | The key is blocked: rejected by the provider, or no credit left. |
+| "darius cannot read the key file on this machine. Set the key again in Settings, Keys." | key-unreadable | darius cannot read the key file. |
+| "The key spent its monthly budget. Raise the budget in Settings, Keys, or wait for the reset day." | budget-used-up | The key spent its monthly budget. |
+| "The Claude plan is at its usage limit on this machine. The ritual starts again after the limit resets." | plan-limit | The Claude plan login of this host is at its usage limit, until its reset. |
+
+In a list of reasons of a workspace the web app uses the short phrases "no key set", "key blocked",
+"key unreadable", "key budget used up" and "plan limit reached".
+
+**Run failure reasons** (`failure` on `run.completed`, 0.146.0). The page of a failed run shows the
+sentence.
+
+| Web words | CLI word |
+|---|---|
+| "The provider rejected the key, so the run stopped. Set a new key in Settings, Keys." | key-rejected |
+| "The key has no credit left, so the run stopped. Add credit with the provider, then unblock the key in Settings, Keys." | no-credit |
+| "The Claude plan hit its usage limit, so the run stopped. Runs on the plan start again after the limit resets." | plan-limit |
+| "The provider said there were too many requests, so the run stopped. Nothing is blocked. The next due run tries again." | rate-limit |
+| "The run stopped at its spend limit. Nothing is blocked. The default is 5 USD for one run. Set max_usd in the profile if the run needs more." | spend-limit |
+
+See [`docs/keys.md`](keys.md), "Why a run failed".
+
+**Cost, Login** (the facts of a run, 0.146.0). **Cost** is what the run cost, from its `run.cost`
+lines: "0.42 USD" with "reported by the harness" for a key run, and "0.42 USD, not billed (plan
+login, API equivalent)" for a plan run, whose figure nobody bills. With no figure it is a muted dash
+titled "no cost was recorded". The Runs list shows the number only, two decimals, "< 0.01" below one
+cent, and mutes a plan figure. A ritual page shows **Cost, last 30 days**: the sum of the billed
+costs of its runs, when any exist. **Login** is "key a1b2c3d4e5f6" (the key's fingerprint) or
+"Claude plan".
 
 ## Words with more than one meaning
 

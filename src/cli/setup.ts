@@ -64,6 +64,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { Command, ParsedArgs } from "./registry.ts";
+import type { JsonValue } from "../core/model.ts";
 import { currentBin, installKind } from "../core/app.ts";
 import { loadConfig, loadConfigIfPresent, SETUP_UNITS, writeConfigSkeleton } from "../core/config.ts";
 import type { Config, SetupUnit } from "../core/config.ts";
@@ -77,6 +78,8 @@ import { errorMessage } from "../runtime.ts";
 import { listCommands } from "./registry.ts";
 import { findPluginSkill, hookNote, managedFiles, refreshSkillFiles, removeRetiredAgent, retiredAgentPath, skillSource } from "./skill.ts";
 import { boxDefaultLine } from "../runner/box-check.ts";
+import { listKeys } from "../core/keys.ts";
+import { keyCommand, promptHidden } from "./key.ts";
 
 // --- reporting ----------------------------------------------------------------
 
@@ -579,6 +582,8 @@ export interface SetupDeps {
   unitHost: UnitHost;
   systemctl: SystemctlRunner;
   bucketFactory: BucketFactory;
+  /** Asks for the first key at a terminal (`promptForKey`). Absent: setup only prints the command. Set by the command alone, when stdin and stdout are terminals and `--json` is off. */
+  keyPrompt?: () => Promise<Step>;
 }
 
 /** The real host: this root, the real home dir and PATH, the real `systemctl --user`, the real S3 client. */
@@ -637,6 +642,84 @@ function sandboxDefaultStep(): Step[] {
   }
 }
 
+// --- step: the first API key ----------------------------------------------------------------
+
+const KEY_COMMAND = "darius key set anthropic";
+
+/** What a person who ran setup in a terminal is told before the key prompt: two sentences. */
+const KEY_EXPLAIN = [
+  "A key lets darius start runs with an Anthropic account instead of the Claude plan login.",
+  "darius stores it encrypted on this machine and never syncs it.",
+];
+
+/** Runs a verb and returns what it printed and its exit code, so setup can say the result in its own line. */
+async function captured(run: () => Promise<number>): Promise<{ code: number; lines: string[] }> {
+  const original = console.log;
+  const lines: string[] = [];
+  console.log = (...parts: unknown[]) => {
+    lines.push(parts.map(String).join(" "));
+  };
+  try {
+    return { code: await run(), lines };
+  } finally {
+    console.log = original;
+  }
+}
+
+type JsonObject = { readonly [key: string]: JsonValue };
+
+function isObject(value: JsonValue | undefined): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isWords(value: JsonValue | undefined): value is string {
+  return typeof value === "string";
+}
+
+/** The sentence of the check in the `--json` answer of `darius key set`; never the key. */
+function keySetDetail(lines: readonly string[]): string {
+  const line = lines.findLast((one) => one.startsWith("{"));
+  const answer: JsonValue | undefined = line === undefined ? undefined : JSON.parse(line);
+  if (!isObject(answer)) return "the key is stored";
+  const printed = isWords(answer.fingerprint) ? ` (fingerprint ${answer.fingerprint})` : "";
+  const { check } = answer;
+  if (!isObject(check)) return `the key is stored${printed}, not checked`;
+  return `the key is stored${printed}. The check says: ${isWords(check.words) ? check.words : "no answer"}`;
+}
+
+/**
+ * Asks for an Anthropic key at the terminal with a hidden prompt and stores it with
+ * `darius key set anthropic --stdin`. Enter alone skips. Setup never fails over it: a
+ * rejected key or a cancelled prompt is a `·` line that names the command to try again.
+ */
+export async function promptForKey(): Promise<Step> {
+  for (const line of KEY_EXPLAIN) console.log(line);
+  const what = "key";
+  try {
+    const secret = await promptHidden("Paste the Anthropic key and press Enter, or press Enter alone to skip (it does not show): ");
+    if (secret.trim() === "") return { ok: true, skipped: true, what, detail: `skipped. To set one later: ${KEY_COMMAND}` };
+    const done = await captured(() => keyCommand.run({ positional: ["set", "anthropic"], flags: { stdin: true, json: true }, json: true, stdin: `${secret}\n`, repeated: {} }));
+    const detail = keySetDetail(done.lines);
+    return { ok: true, skipped: done.code !== 0, what, detail: done.code === 0 ? detail : `${detail}. To try another key: ${KEY_COMMAND}` };
+  } catch (cause) {
+    return { ok: true, skipped: true, what, detail: `${errorMessage(cause)}. To set one later: ${KEY_COMMAND}` };
+  }
+}
+
+/** The last step of setup (0.146.0): a key on this machine, or how to set one. Never fails. `prompt` is given only at a terminal. */
+async function keyStep(prompt: (() => Promise<Step>) | undefined): Promise<Step> {
+  const what = "key";
+  let count: number;
+  try {
+    count = listKeys().length;
+  } catch (cause) {
+    return { ok: true, skipped: true, what, detail: `cannot read the key file: ${errorMessage(cause)}` };
+  }
+  if (count > 0) return { ok: true, skipped: true, what, detail: `${String(count)} ${count === 1 ? "key is" : "keys are"} set on this machine (darius key list)` };
+  if (prompt === undefined) return { ok: true, skipped: true, what, detail: `no key is set, so runs use the Claude plan login. To use an Anthropic key: ${KEY_COMMAND}` };
+  return prompt();
+}
+
 export async function runSetup(flags: SetupFlags, deps: SetupDeps = defaultDeps()): Promise<Step[]> {
   const steps: Step[] = [installCliSymlink(deps.root, deps.app, deps.home), installConfigSkeleton(), ensureStateDir(), refreshSkillStep(deps.home), ...sandboxDefaultStep()];
 
@@ -658,6 +741,7 @@ export async function runSetup(flags: SetupFlags, deps: SetupDeps = defaultDeps(
       what: "remote",
       detail: "skipped (pass --remote to create the bucket if it is missing)",
     });
+    steps.push(await keyStep(deps.keyPrompt));
     return steps;
   }
 
@@ -666,6 +750,7 @@ export async function runSetup(flags: SetupFlags, deps: SetupDeps = defaultDeps(
   } catch (cause) {
     steps.push({ ok: false, what: "remote", detail: errorMessage(cause) });
   }
+  steps.push(await keyStep(deps.keyPrompt));
   return steps;
 }
 
@@ -679,7 +764,10 @@ export const setupCommand: Command = {
   name: "setup",
   summary: "link the CLI, write a config skeleton, create the state dir (--systemd [--keep-stopped], --remote)",
   async run(args: ParsedArgs): Promise<number> {
-    const steps = await runSetup({ systemd: flagOn(args, "systemd"), remote: flagOn(args, "remote"), keepStopped: flagOn(args, "keep-stopped") });
+    // A prompt only where a person types: `darius update` runs setup with its output piped, `--json` is for scripts.
+    const atTerminal = !args.json && process.stdin.isTTY === true && process.stdout.isTTY === true;
+    const deps = atTerminal ? { ...defaultDeps(), keyPrompt: promptForKey } : defaultDeps();
+    const steps = await runSetup({ systemd: flagOn(args, "systemd"), remote: flagOn(args, "remote"), keepStopped: flagOn(args, "keep-stopped") }, deps);
     const ok = steps.every((step) => step.ok);
     if (args.json) {
       console.log(JSON.stringify({ ok, steps }));

@@ -1,9 +1,11 @@
 /**
  * `darius box`: the verbs of the run sandbox (M4 box).
  *
- *   box enter --relay-port N [--proxy PATH] -- <command> [args...]
+ *   box enter --relay-port N [--proxy PATH] [--secret-stdin] -- <command> [args...]
  *       Inside the box only. Starts the relay on 127.0.0.1:N to the proxy
- *       socket, runs the command, passes SIGTERM, SIGINT and SIGHUP on (SIGINT
+ *       socket, runs the command (with --secret-stdin: first reads the key
+ *       of a key run from stdin, as one JSON object, into the command's
+ *       environment, and gives the command an empty stdin), passes SIGTERM, SIGINT and SIGHUP on (SIGINT
  *       only when stdin is not a terminal, which sends it to the whole
  *       foreground group itself), and exits with its code (128 + the signal
  *       number on a signal).
@@ -29,11 +31,12 @@
  * `check`, `status` and `clear` run outside, on the normal path.
  */
 
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { isatty } from "node:tty";
 
 import { BOX_PROXY_SOCKET } from "../core/box.ts";
-import { boxMarkerPath, connectTunnel, enterBox } from "../core/box-inside.ts";
+import { boxMarkerPath, connectTunnel, enterBox, type EnterInput } from "../core/box-inside.ts";
 import { clearTaint, readTaints, taintDir, type Taint } from "../core/box-taint.ts";
 import { realOr } from "../core/box-work.ts";
 import { loadConfigIfPresent } from "../core/config.ts";
@@ -45,7 +48,7 @@ import { boxDefaultLine, describeListed, globalLedger, newestBoxChecks, runBoxCh
 import { UsageError, type Command, type ParsedArgs } from "./registry.ts";
 
 const HELP = [
-  "usage: darius box enter --relay-port N [--proxy PATH] -- <command> [args...]",
+  "usage: darius box enter --relay-port N [--proxy PATH] [--secret-stdin] -- <command> [args...]",
   "       darius box connect <host> <port> [--proxy PATH]",
   "       darius box check [--json]",
   "       darius box status [--json]",
@@ -80,14 +83,16 @@ async function runEnter(args: ParsedArgs): Promise<number> {
   const relay = args.flags["relay-port"];
   const argv = args.positional.slice(1);
   if (argv.length === 0) throw new UsageError("box enter needs a command after --");
-  return enterBox({
+  const input: EnterInput = {
     relayPort: portOf(relay === true || relay === false ? undefined : relay, "--relay-port"),
     proxySocket: proxyOf(args),
     argv,
     markerPath: boxMarkerPath(),
     stderr: process.stderr,
     isStdinTty: isatty(0),
-  });
+  };
+  if (args.flags["secret-stdin"] === true) input.secretStdin = { readStdin: () => readFileSync(0, "utf8") };
+  return enterBox(input);
 }
 
 async function runConnect(args: ParsedArgs): Promise<number> {
@@ -208,6 +213,6 @@ export const boxCommand: Command = {
   summary: "the run sandbox: check, status and clear on this host; enter and connect run inside the box",
   usage: "box check|status|clear|enter|connect",
   help: HELP,
-  flags: ["relay-port", "proxy"],
+  flags: ["relay-port", "proxy", "secret-stdin"],
   run,
 };

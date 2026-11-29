@@ -38,6 +38,7 @@ function facts(change: Partial<Facts> = {}): Facts {
     rituals: 2,
     ritualsLate: 0,
     lastRitualAt: "T-ritual",
+    keys: [],
     ...change,
   };
 }

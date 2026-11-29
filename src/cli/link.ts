@@ -8,7 +8,7 @@
  * sweep runs Commands there (src/core/workdir.ts).
  *
  * It also appends one `project.linked{path}` ledger line, once per host and
- * path. Other hosts read it after a sync and know the project lives in a
+ * path (a new one after `darius unlink`). Other hosts read it after a sync and know the project lives in a
  * checkout, so a host without one skips its work instead of running it in
  * the wrong dir.
  *
@@ -28,7 +28,7 @@ import { appendLine, defaultWho, hostId, readLedger } from "../core/ledger.ts";
 import { linksFile, readLinks, writeLink } from "../core/links.ts";
 import { findMarker, readMarker, MARKER_FILE } from "../core/marker.ts";
 import { openProject, type Project } from "../core/store.ts";
-import { LINKED_LINE } from "../core/workdir.ts";
+import { LINKED_LINE, linkStates } from "../core/workdir.ts";
 import { errorMessage } from "../runtime.ts";
 import { UsageError, type Command, type ParsedArgs } from "./registry.ts";
 
@@ -80,11 +80,10 @@ function runList(args: ParsedArgs): number {
   return 0;
 }
 
-/** True when this host's latest `project.linked` line already names `dir`. */
+/** True when this host's newest link line (linked or unlinked, 0.146.0) is a `project.linked` that already names `dir`. After `darius unlink`, linking the same dir again records a new line. */
 function isRecorded(project: Project, dir: string): boolean {
-  const host = hostId();
-  const latest = readLedger(project).findLast((line) => line.type === LINKED_LINE && line.host === host);
-  return latest?.path === dir;
+  const latest = linkStates(readLedger(project)).get(hostId());
+  return latest?.type === LINKED_LINE && latest.path === dir;
 }
 
 /** What `linkCheckout` did. */

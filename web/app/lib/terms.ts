@@ -31,6 +31,7 @@ export const TERMS = {
   spec: { word: "spec", plural: "specs", definition: "one piece of planned work in a milestone, with its tasks and its checks", icon: "activity" },
   profile: { word: "profile", plural: "profiles", definition: "a named preset for starting an agent", icon: "profile" },
   harness: { word: "harness", plural: "harnesses", definition: "the program that runs the agent, such as Claude Code", icon: "gear" },
+  key: { word: "key", plural: "keys", definition: "the secret of a provider account that darius uses to start runs", icon: "key" },
   followUp: { word: "follow-up", plural: "follow-ups", definition: "a run that goes on from another run with the answers you approved", icon: "next" },
   late: { word: "late", plural: "late", definition: "its due time has passed and it has not run", icon: "late" },
 } as const satisfies Record<string, Term>;

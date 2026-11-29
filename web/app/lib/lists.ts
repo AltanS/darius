@@ -10,6 +10,7 @@ import type { FleetDjinn, FleetLast, FleetWorkspace, HostOpenRun, RunRow } from 
 import { clockTime, dayGap, dayName, hostDate, nextDay, roughDuration } from "./format.ts";
 import { HEALTHS, healthWord } from "./fleet.ts";
 import type { NeedPart } from "./home.ts";
+import { skipLabel } from "./reasons.ts";
 import { healthState, type StateKey } from "./state-marks.ts";
 import { STATE_WORDS } from "./terms.ts";
 import { outcomeTone, type Badge } from "./tone.ts";
@@ -273,5 +274,5 @@ export function copyRows(name: string, workspaces: readonly FleetWorkspace[]): C
 export function lastRunWord(outcome: string | null, phase: "running" | "held" | null = null, asks = false): Badge {
   if (phase === "held" || outcome === "held" || asks) return { tone: "wait", label: STATE_WORDS.waits };
   if (phase === "running" || outcome === null || outcome === "running") return { tone: "run", label: STATE_WORDS.running };
-  return { tone: outcomeTone(outcome), label: outcome };
+  return { tone: outcomeTone(outcome), label: skipLabel(outcome) ?? outcome };
 }

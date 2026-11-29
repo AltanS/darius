@@ -27,11 +27,12 @@ export default [
   route("w/:ws/candles/:key", "routes/candle.tsx"),
   route("w/:ws/runs/:run", "routes/run.tsx"),
   route("w/:ws/milestones/:milestone", "routes/milestone.tsx"),
-  // Settings is a layout with tabs: General, Notifications, Backups, About.
+  // Settings is a layout with tabs: General, Notifications, Backups, Keys, About.
   route("settings", "routes/settings.tsx", [
     index("routes/settings-general.tsx"),
     route("notifications", "routes/settings-notifications.tsx"),
     route("backups", "routes/settings-backups.tsx"),
+    route("keys", "routes/settings-keys.tsx"),
     route("about", "routes/settings-about.tsx"),
   ]),
   // The two lists in no workspace (0.141.0): every workspace with its health, every machine of the synced store, and one machine.

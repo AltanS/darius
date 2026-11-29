@@ -8016,4 +8016,185 @@
       justify-self: start;
     }
   }
+
+  /* --- the Keys tab of the settings (0.146.0) ---------------------------------------------- */
+
+  .kt-page {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  .kt-explain,
+  .kt-help,
+  .kt-none {
+    max-width: 70ch;
+    margin: 0;
+    font-size: 14px;
+    color: var(--color-muted);
+  }
+
+  .kt-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  /*
+   * The state words are long ("Accepted, credit unknown", "Provider not reachable (does not block)"):
+   * the State column is 13rem, so the longest state is at most two lines at 1440 px, and the other
+   * cells wrap and use less padding, so the table fits the 773 px of 1100 px. The fingerprint and
+   * the time stay on one line.
+   */
+
+  .kt .lt-state {
+    width: 13rem;
+    min-width: 13rem;
+    max-width: 13rem;
+    white-space: normal;
+  }
+
+  @media (min-width: 721px) {
+    .kt .lt-c {
+      padding-inline: 4px;
+      white-space: normal;
+    }
+
+    .kt .lt-h {
+      white-space: normal;
+      padding-inline: 4px;
+    }
+
+    .kt .lt-time,
+    .kt .kt-print {
+      white-space: nowrap;
+    }
+
+    /* The "This month" cell wraps in a narrow column instead of holding the 12rem of a Why cell. */
+
+    .kt .lt-text.lt-wrap {
+      min-width: 6rem;
+      max-width: 11rem;
+    }
+  }
+
+  .kt .lt-word {
+    align-items: flex-start;
+    white-space: normal;
+  }
+
+  .kt .lt-name {
+    width: auto;
+    max-width: none;
+    min-width: 5rem;
+  }
+
+  .kt-print {
+    font-size: 13px;
+    letter-spacing: 0.02em;
+    color: var(--color-parchment);
+  }
+
+  /* A key is one tbody: its facts row, then a row of actions under it. */
+
+  .kt tbody + tbody > tr:first-child > td {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .kt-acts-row > td {
+    border-top: 0 !important;
+    padding-top: 0;
+    white-space: normal;
+  }
+
+  .kt-acts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .kt-acts > .bk-note,
+  .kt-inline > .bk-note,
+  .kt-budget > .bk-note {
+    flex-basis: 100%;
+    margin-top: 0;
+  }
+
+  .kt-budget {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 10px 16px;
+    flex-basis: 100%;
+    padding: 10px 0 4px;
+  }
+
+  .kt-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--color-muted);
+  }
+
+  .kt-budget-acts {
+    display: flex;
+    gap: 8px;
+  }
+
+  .kt-inline {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+
+  .kt-others {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 14px;
+  }
+
+  .kt-others > li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 12px;
+  }
+
+  .kt-others-keys {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 14px;
+    color: var(--color-parchment);
+  }
+
+  @media (max-width: 720px) {
+    .kt .lt-state {
+      max-width: none;
+    }
+
+    .kt-acts-row {
+      padding-top: 2px;
+    }
+
+    .kt-acts-row > .kt-acts-cell {
+      flex-basis: 100%;
+      order: 4;
+    }
+
+    .kt .kt-key + .kt-key {
+      border-top: 1px solid var(--line-soft);
+    }
+
+    .kt-budget {
+      flex-direction: column;
+      align-items: stretch;
+    }
+  }
 }

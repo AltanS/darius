@@ -11,7 +11,7 @@
  */
 
 import type { JsonValue } from "../../src/core/model.ts";
-import type { BackupRow, BackupsStatus, FindingCounts, FindingRow, CandleCounts, CandleDelivery, CandleDetail, CandleRow, CandleStep, FleetHost, FleetLast, FleetView, FleetWorkspaces, HostBackup, HostLive, HostStatus, PeerHost, MilestoneDetail, MilestoneFile, MilestoneRow, PendingKind, PendingPollEntry, PendingStart, ProjectStatus, RitualRow, RunRow, SpecRow, SystemStatus, VigilRow, WebContext } from "../../src/web/api.ts";
+import type { BackupRow, BackupsStatus, KeyNeed, KeyRow, KeysStatus, FindingCounts, FindingRow, CandleCounts, CandleDelivery, CandleDetail, CandleRow, CandleStep, FleetHost, FleetLast, FleetView, FleetWorkspaces, HostBackup, HostLive, HostStatus, PeerHost, MilestoneDetail, MilestoneFile, MilestoneRow, PendingKind, PendingPollEntry, PendingStart, ProjectStatus, RitualDetail, RitualRow, RunDetail, RunRow, SpecRow, SystemStatus, VigilRow, WebContext } from "../../src/web/api.ts";
 import { pendingMessage } from "../../src/web/action-api.ts";
 import { parseMarkdown } from "../../src/web/markdown.ts";
 import { milestoneSummary } from "../../src/web/milestone-summary.ts";
@@ -27,6 +27,9 @@ function ago(now: number, ms: number): string {
 function day(now: number, offset: number, shift: number): string {
   return new Date(now + shift * DAY + offset * MINUTE).toISOString().slice(0, 10);
 }
+
+/** The fingerprint of the demo key: 12 made-up hex characters. */
+const DEMO_KEY = "a1b2c3d4e5f6";
 
 const NO_COUNTS = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
 
@@ -49,6 +52,10 @@ function run(now: number, slug: string, phase: RunRow["phase"], outcome: string 
     followUpOf: null,
     startedBy: "timer",
     ackKind: null,
+    cost: null,
+    login: null,
+    key: null,
+    failure: null,
     host: "demo",
     ...extra,
   };
@@ -311,12 +318,16 @@ function project(now: number): ProjectStatus {
   const held = run(now, "price-sync", "held", null, 25 * MINUTE, { questions: ["Push the new prices to the live shop?", "Which currency rounds up?"], host: "host-b" });
   const asks = run(now, "site-report", "closed", "complete", 5 * 60 * MINUTE, {
     result: { status: "attention", questions: 1, open: { ...NO_COUNTS, high: 2 }, fixed: 3 },
+    cost: { usd: 0.42, source: "harness" },
+    login: "key",
+    key: DEMO_KEY,
   });
-  const failed = run(now, "backup-check", "closed", "failed", 3 * 60 * MINUTE);
+  // A failed run on a key with no figure, a cheap one, a dearer one and a plan run whose figure nobody billed (0.146.0).
+  const failed = run(now, "backup-check", "closed", "failed", 3 * 60 * MINUTE, { login: "key", key: DEMO_KEY, failure: "rate-limit" });
   const done = [
-    run(now, "link-check", "closed", "complete", 26 * 60 * MINUTE),
-    run(now, "site-report", "closed", "complete", 29 * 60 * MINUTE),
-    run(now, "price-sync", "closed", "complete", 30 * 60 * MINUTE, { who: "operator", startedBy: "cli", host: "host-b" }),
+    run(now, "link-check", "closed", "complete", 26 * 60 * MINUTE, { cost: { usd: 0.004, source: "harness" }, login: "key", key: DEMO_KEY }),
+    run(now, "site-report", "closed", "complete", 29 * 60 * MINUTE, { cost: { usd: 1.37, source: "harness" }, login: "key", key: DEMO_KEY }),
+    run(now, "price-sync", "closed", "complete", 30 * 60 * MINUTE, { who: "operator", startedBy: "cli", host: "host-b", cost: { usd: 0.31, source: "notional" }, login: "plan" }),
   ];
   // Older days (0.142.0): an abandoned run, a follow-up of it started from the web, and a manual ritual done by hand, so the Runs page has three days.
   const abandoned = run(now, "backup-check", "closed", "abandoned", 2 * DAY, { acknowledged: { at: ago(now, 2 * DAY - 30 * MINUTE), who: "operator", note: "disk was full" }, ackKind: "follow-up" });
@@ -445,6 +456,41 @@ export function demoStatus(now: number = Date.now()): HostStatus {
     profiles: [],
     projects: [project(now), atlas(now), fieldNotes(now), ...fleetProjects(now)],
     hosts: [{ host: "demo", self: true, backup: null }],
+    keys: demoKeyNeeds(),
+  };
+}
+
+// --- keys (0.146.0) -------------------------------------------------------------------------
+
+/** The demo keys, made-up placeholders: a fingerprint is 12 made-up hex characters, never a real key's. */
+function demoKeyRows(now: number): KeyRow[] {
+  const nextReset = new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth() + 1, 1)).toISOString();
+  return [
+    { host: "demo", self: true, provider: "anthropic", providerLabel: "Anthropic", workspace: null, label: "team account", fingerprint: DEMO_KEY, state: "accepted", words: "accepted, credit unknown", checkedAt: ago(now, 40 * MINUTE), blockedUntil: null, budget: { monthlyUsd: 200, resetDay: 1, spendUsd: 81.4, nextReset } },
+    { host: "demo", self: true, provider: "openai", providerLabel: "OpenAI", workspace: "atlas-docs", label: "docs experiments", fingerprint: "0f9e8d7c6b5a", state: "rejected", words: "rejected by the provider", checkedAt: ago(now, 3 * 60 * MINUTE), blockedUntil: null, budget: null },
+    { host: "host-b", self: false, provider: "anthropic", providerLabel: "Anthropic", workspace: null, label: "", fingerprint: "1a2b3c4d5e6f", state: "accepted", words: "accepted", checkedAt: ago(now, 5 * 60 * MINUTE), blockedUntil: null, budget: { monthlyUsd: 50, resetDay: 15, spendUsd: null, nextReset } },
+  ];
+}
+
+/** What the demo status reports as blocking: the rejected key of atlas-docs. */
+function demoKeyNeeds(): KeyNeed[] {
+  return demoKeyRows(Date.now())
+    .filter((row) => row.self && row.state === "rejected")
+    .map((row) => ({ provider: row.provider, providerLabel: row.providerLabel, workspace: row.workspace, reason: "rejected", until: null }));
+}
+
+function demoKeys(now: number): KeysStatus {
+  return {
+    host: "demo",
+    providers: [
+      { id: "anthropic", label: "Anthropic" },
+      { id: "openai", label: "OpenAI" },
+      { id: "openrouter", label: "OpenRouter" },
+      { id: "google", label: "Google Gemini" },
+    ],
+    workspaces: ["atlas-docs", "demo-shop", "field-notes", "infra-notes", "ledger-tools", "mail-relay"],
+    keys: demoKeyRows(now),
+    unreadable: null,
   };
 }
 
@@ -893,7 +939,7 @@ function isText(value: JsonValue | undefined): value is string {
 }
 
 /** The paths the demo answers instead of the real writers. */
-export const DEMO_WRITE_PATHS: ReadonlySet<string> = new Set(["/api/vigil/check", "/api/run/ack", "/api/run/ack-earlier", "/api/run/answer", "/api/run/follow-up", "/api/finding/close", "/api/finding/reopen", "/api/candle/answer", "/api/candle/accept"]);
+export const DEMO_WRITE_PATHS: ReadonlySet<string> = new Set(["/api/vigil/check", "/api/run/ack", "/api/run/ack-earlier", "/api/run/answer", "/api/run/follow-up", "/api/finding/close", "/api/finding/reopen", "/api/candle/answer", "/api/candle/accept", "/api/key/set", "/api/key/check", "/api/key/remove", "/api/key/budget", "/api/key/unblock"]);
 
 /** One demo answer: the HTTP status and the JSON body. */
 export interface DemoReply {
@@ -915,6 +961,17 @@ function candleFollowUp(projectName: string, key: string, starts: DemoStarts): D
   return pendingReply(202, starts.ask("follow-up", projectName, row?.ritual ?? "site-report", row?.run));
 }
 
+/** The demo answers a key write with the sentence the real one gives, without touching a key file: nothing is stored. */
+function demoKeyReply(path: string, body: { readonly [key: string]: JsonValue }): DemoReply {
+  const verb = path.slice("/api/key/".length);
+  const provider = isText(body.provider) ? body.provider : "anthropic";
+  if (verb === "set") return { status: 200, body: { ok: true, message: `The ${provider} key is stored for all workspaces. The check: accepted, credit unknown. HTTP 200.`, state: "accepted", notes: [] } };
+  if (verb === "check") return { status: 200, body: { ok: true, message: `The ${provider} key: accepted, credit unknown. HTTP 200.`, state: "accepted", notes: [] } };
+  if (verb === "remove") return { status: 200, body: { ok: true, message: `The ${provider} key is removed from this machine.`, notes: [] } };
+  if (verb === "budget") return { status: 200, body: { ok: true, message: `The ${provider} key has a new budget.`, notes: [] } };
+  return { status: 200, body: { ok: true, message: `The ${provider} key is unblocked.`, notes: [] } };
+}
+
 /**
  * The reply the demo gives to one write POST (the caller waits DEMO_REPLY_MS first). A vigil check, a follow-up,
  * "Send and run now" and "Answer and resume" answer `pending` and record a `starting` entry; the rest answer ok.
@@ -934,20 +991,45 @@ export function demoWrite(path: string, bodyText: string, starts: DemoStarts): D
   if (path === "/api/run/follow-up") return pendingReply(202, starts.ask("follow-up", projectName, ritualOfRun(projectName, runId), runId));
   if (path === "/api/run/answer") return pendingReply(200, starts.ask("resume", projectName, ritualOfRun(projectName, runId), runId));
   if (path === "/api/run/ack" && body.runNow === true) return pendingReply(200, starts.ask("run-now", projectName, ritualOfRun(projectName, runId), runId));
+  if (path.startsWith("/api/key/")) return demoKeyReply(path, body);
   if (path === "/api/run/ack-earlier") return { status: 200, body: { ok: true, count: Array.isArray(body.runs) ? body.runs.length : 0 } };
   return { status: 200, body: { ok: true } };
 }
 
 /** The real context with the demo status; run and ritual detail pages answer 404, and only M12 of demo-shop has a detail page. */
+/** The demo workspace as the status has it: `demoStatus` restarts the run ids, so a page finds the run the list showed. */
+function demoShop(): ProjectStatus {
+  const shop = demoStatus().projects.find((entry) => entry.name === "demo-shop");
+  if (shop === undefined) throw new Error("the demo has no demo-shop workspace");
+  return shop;
+}
+
+/** The page of one run of the demo workspace, for the runs the demo lists: the facts and the cost, no report (0.146.0). */
+function demoRunDetail(name: string, id: string): RunDetail | null {
+  const found = demoShop().runs.find((row) => row.run === id);
+  if (name !== "demo-shop" || found === undefined) return null;
+  const [itemKind = "ritual", itemSlug = ""] = found.item.split("/");
+  return { project: name, row: found, itemKind, itemSlug, findings: null, result: null, followUpOf: found.followUpOf, followUps: [], origin: { kind: "schedule", who: found.who }, readBy: [], children: [], skillHash: null };
+}
+
+/** The page of one ritual of the demo workspace: its runs, with the costs of the runs, and a plain policy (0.146.0). */
+function demoRitualDetail(name: string, slug: string): RitualDetail | null {
+  const shop = demoShop();
+  const row = shop.rituals.find((entry) => entry.slug === slug);
+  if (name !== "demo-shop" || row === undefined) return null;
+  const policy = { mode: row.mode, may: [], hold: [], onHold: "stop" as const, followUpMay: [], followUp: "headless" as const, notes: null, model: null, maxTurns: null, profile: null };
+  return { project: name, row, anchor: "due", policy, body: [], runs: shop.runs.filter((entry) => entry.item === `ritual/${slug}`), handoff: null };
+}
+
 export function demoContext(base: WebContext, starts: DemoStarts = createDemoStarts()): WebContext {
   return {
     ...base,
     // The dev server answers the demo's POSTs with a stub, so the demo shows the write buttons to every viewer.
     canWrite: true,
     status: () => demoStatus(),
-    ritual: () => null,
+    ritual: (name, slug) => demoRitualDetail(name, slug),
     vigil: () => null,
-    run: () => null,
+    run: (name, id) => demoRunDetail(name, id),
     milestone: (name, milestone) => (name === "demo-shop" && milestone.toUpperCase() === "M12" ? demoMilestone(Date.now()) : null),
     system: () => demoSystem(Date.now()),
     backups: () => demoBackups(Date.now()),
@@ -962,5 +1044,6 @@ export function demoContext(base: WebContext, starts: DemoStarts = createDemoSta
     peers: () => Promise.resolve(demoPeers(Date.now())),
     fleet: () => demoFleet(Date.now()),
     workspaces: () => demoWorkspaces(Date.now()),
+    keys: () => demoKeys(Date.now()),
   };
 }

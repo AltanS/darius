@@ -39,6 +39,8 @@ export interface PostOk {
   at: string | null;
   /** `pending` of a start reply: the host has not confirmed the start yet. */
   pending: boolean;
+  /** `state` of a key reply (0.146.0): the state the check found (`accepted`, `rejected`, `no-credit`, `unreachable`); null when the answer has none. */
+  state: string | null;
 }
 
 export interface PostFailed {
@@ -111,6 +113,7 @@ function parse(status: number, text: string): PostResult {
     id: textOf("id"),
     at: textOf("at"),
     pending: reply.get("pending") === true,
+    state: textOf("state"),
   };
 }
 

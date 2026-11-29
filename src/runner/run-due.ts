@@ -93,6 +93,7 @@ import { followUpRuns, ritualState } from "../core/due.ts";
 import { collectFindings, findingPromptLines } from "../core/finding-index.ts";
 import { collectCandles, candlePromptLines } from "../core/candle-index.ts";
 import { latestHandoff } from "../core/handoff.ts";
+import type { FetchImpl } from "../core/key-providers.ts";
 import { appendLine, hostId, readLedger, type LedgerLineInput } from "../core/ledger.ts";
 import { takeLease, type LeaseOutcome } from "../core/lease.ts";
 import { isAboveCap, MARKER_FILE, type Marker, type RepoRitual } from "../core/marker.ts";
@@ -102,9 +103,11 @@ import { reconcileProject, skillDirty, skillFolder } from "../core/reconcile.ts"
 import type { RitualBoxKeys } from "../core/box.ts";
 import { RUN_BOX_BLOCKED, type PlantCheck } from "../core/box-work.ts";
 import { appendRunLog, isBoxChosen } from "../core/sandbox.ts";
+import type { Alert } from "../core/alerts.ts";
 import { createS3, type S3 } from "../core/s3.ts";
 import { GLOBAL_PROJECT, itemRef, listProjects, openProject, putBlob, sha256Hex, type Project } from "../core/store.ts";
 import { readSummary, type ResultSummary } from "../core/result.ts";
+import { addCost, costLine, RUN_COST, type CostFacts, type RunCost } from "../core/run-cost.ts";
 import { isPartialMirror } from "../core/mirror.ts";
 import { localToday } from "../core/sweep.ts";
 import { outdatedLine, syncProject } from "../core/sync.ts";
@@ -121,6 +124,8 @@ import { followUpSection, parentResult, type FollowUp } from "./follow-up.ts";
 import { boxReadiness, type BoxReadiness } from "./box-check.ts";
 import { harnessReadiness, type Readiness } from "./harness-check.ts";
 import { acknowledgeRun, recordHold } from "./hold.ts";
+import { classifyFailure, type FailureClass } from "./failure.ts";
+import { boxLogin, boxSecretInput, decideLogin, harnessEnv, HARNESS_PROVIDER, loginDrops, loginKey, recordLoginFailure, runLimitUsd, type RunLogin } from "./login.ts";
 import { withRunSandbox, type RunSandbox, type SandboxRequest } from "./box-launch.ts";
 import { buildEnv, followUpRitual, gateCommand, preflightGate, writeRunFiles, type PromptInput } from "./launch.ts";
 import { readSessionNote, resumeMessage, writeSessionNote } from "./resume.ts";
@@ -166,8 +171,11 @@ export interface RunDueOptions {
    * run id without waiting for the run to end.
    */
   onStarted?: (run: string) => void;
-  /** The config and the bucket this batch uses; tests inject them. Absent means config.toml and its `[remote]`. */
-  inject?: { cfg: Config | null; s3: S3 | null };
+  /**
+   * The config and the bucket this batch uses; tests inject them. Absent means config.toml
+   * and its `[remote]`. `fetchImpl` answers the live key check after a rejected key (0.146.0).
+   */
+  inject?: { cfg: Config | null; s3: S3 | null; fetchImpl?: FetchImpl };
 }
 
 // --- run view: what the ledger says about one run -----------------------------
@@ -200,6 +208,12 @@ export interface RunView {
   acknowledged?: Acknowledgement;
   /** The counts of the run's result, from its `run.completed` line (0.22.0). */
   result?: ResultSummary;
+  /** What the run cost (0.146.0): the sum of its `run.cost` lines; null when none carries a figure (src/core/run-cost.ts). */
+  cost: RunCost["cost"];
+  /** How the run logged in, from its newest `run.cost` line: `key` or `plan`; null before the harness exited. */
+  login: string | null;
+  /** The key fingerprint of a key run; null otherwise. */
+  key: string | null;
 }
 
 function isJsonText(value: JsonValue | undefined): value is string {
@@ -216,10 +230,11 @@ function isJsonCount(value: JsonValue | undefined): value is number {
 
 /** Phase, outcome, questions and answers of run `runId`, from every ledger line carrying it. */
 export function viewRun(ledger: readonly LedgerLine[], runId: string): RunView {
-  const view: RunView = { questions: [], holdFrom: 0, answers: new Map(), hasHeld: false, isAnswered: false };
+  const view: RunView = { questions: [], holdFrom: 0, answers: new Map(), hasHeld: false, isAnswered: false, cost: null, login: null, key: null };
   for (const line of ledger) {
     if (line.run !== runId) continue;
     view.item ??= line.item;
+    if (line.type === RUN_COST) Object.assign(view, addCost({ cost: view.cost, login: view.login, key: view.key }, line));
     if (line.type === "run.started" || line.type === "run.resumed") {
       view.phase = "running";
       view.hasHeld = false;
@@ -547,12 +562,12 @@ function ackParent(ctx: ProjectContext, followUp: FollowUp, run: string): void {
   acknowledgeRun(ctx.project, { run: followUp.parent, who: ctx.options.who, note: `follow-up ${run}, ${what}`, followUp: run });
 }
 
-/** The findings `run complete` refused (src/cli/run.ts), clipped, when the run dir has them. */
-function rejectedFindings(runDir: string): string | null {
+/** The findings `run complete` refused (src/cli/run.ts), clipped, when the run dir has them. The key is replaced before and after the cut. */
+function rejectedFindings(runDir: string, secret: string | undefined): string | null {
   const file = join(runDir, "findings-rejected.md");
   if (!existsSync(file)) return null;
-  const text = readFileSync(file, "utf8");
-  return text.length > 20_000 ? `${text.slice(0, 20_000)}\n[clipped]` : text;
+  const text = scrubSecret(readFileSync(file, "utf8"), secret);
+  return text.length > 20_000 ? `${scrubSecret(text.slice(0, 20_000), secret)}\n[clipped]` : text;
 }
 
 /** What an attended surface did with a launch whose box it could not prove. */
@@ -582,11 +597,56 @@ export function authFailure(launch: Pick<LaunchResult, "stdout" | "stderrTail">,
   return undefined;
 }
 
-function failureBlob(launch: LaunchResult, facts: ResultFacts, ran: { harness: string; surface: SurfaceId }, runDir: string): string {
+/** What finalizeRun knows about the launch that ended. */
+interface EndedLaunch {
+  launch: LaunchResult;
+  facts: ResultFacts;
+  harness: string;
+  surface: SurfaceId;
+  /** Why the run failed on its login or a limit, when darius could tell (src/runner/failure.ts). */
+  failure?: FailureClass | undefined;
+  /** A key run's key: every text darius writes from the harness's output has it replaced. */
+  secret?: string | undefined;
+}
+
+/** The shortest piece of a key that scrubSecret replaces at the start or end of a text. */
+const KEY_FRAGMENT_MIN = 8;
+
+/**
+ * `text` with every copy of `secret` replaced, so a harness that echoed the key does not
+ * put it in the store. Also a piece of the key of KEY_FRAGMENT_MIN or more characters at
+ * the very start or end of the text: a tail cut at a boundary can begin with the end of
+ * the key or end with its start. Callers scrub before they cut, and scrub each cut text.
+ */
+export function scrubSecret(text: string, secret: string | undefined): string {
+  if (secret === undefined || secret === "") return text;
+  let out = text.split(secret).join("[key]");
+  for (let size = Math.min(secret.length - 1, out.length); size >= KEY_FRAGMENT_MIN; size -= 1) {
+    if (out.endsWith(secret.slice(0, size))) {
+      out = `${out.slice(0, out.length - size)}[key]`;
+      break;
+    }
+  }
+  for (let size = Math.min(secret.length - 1, out.length); size >= KEY_FRAGMENT_MIN; size -= 1) {
+    if (out.startsWith(secret.slice(secret.length - size))) {
+      out = `[key]${out.slice(size)}`;
+      break;
+    }
+  }
+  return out;
+}
+
+/** The last `size` characters of `text` with the key replaced first, then in the cut text. */
+function scrubbedTail(text: string, size: number, secret: string | undefined): string {
+  return scrubSecret(scrubSecret(text, secret).slice(-size), secret);
+}
+
+function failureBlob(launch: LaunchResult, facts: ResultFacts, ran: EndedLaunch, runDir: string): string {
   const { harness } = ran;
   let reason = `${harness} exited without completing or holding the run`;
   const auth = launch.boxBroken === undefined && launch.spawnError === undefined ? authFailure(launch, facts) : undefined;
-  if (auth !== undefined) reason = `auth-failed: ${harness} could not log in, so the ritual did not run. Log in to ${harness} on this host, then start it with darius run now. ${harness} said: ${auth.slice(0, 300)}`;
+  if (ran.failure !== undefined) reason = `${ran.failure.reason}: ${ran.failure.text}${ran.failure.said === "" ? "" : ` ${harness} said: ${ran.failure.said}`}`;
+  else if (auth !== undefined) reason = `auth-failed: ${harness} could not log in, so the ritual did not run. Log in to ${harness} on this host, then start it with darius run now. ${harness} said: ${scrubSecret(scrubSecret(auth, ran.secret).slice(0, 300), ran.secret)}`;
   else if (launch.boxBroken !== undefined) reason = `box-broken: ${launch.boxBroken}; ${brokenAction(ran.surface)}`;
   else if (launch.spawnError !== undefined) reason = launch.spawnError.includes("is not on PATH") ? launch.spawnError : `${harness} did not start: ${launch.spawnError}`;
   else if (launch.exitCode === 127) reason = `${harness} is not on PATH: install it or set the profile's command`;
@@ -598,12 +658,13 @@ function failureBlob(launch: LaunchResult, facts: ResultFacts, ran: { harness: s
     timed_out: launch.timedOut,
     duration_ms: launch.durationMs,
     result: facts.result,
-    stdout_tail: facts.result === null ? launch.stdout.slice(-4096) : null,
-    stderr_tail: launch.stderrTail,
+    stdout_tail: facts.result === null ? scrubbedTail(launch.stdout, 4096, ran.secret) : null,
+    // The tail is cut already (STDERR_TAIL), so it may start with the end of the key.
+    stderr_tail: scrubSecret(launch.stderrTail, ran.secret),
     // The model's last findings, when darius refused their result block; else lost with the run.
-    rejected_findings: rejectedFindings(runDir),
+    rejected_findings: rejectedFindings(runDir, ran.secret),
   };
-  return `${JSON.stringify(blob, null, 2)}\n`;
+  return scrubSecret(`${JSON.stringify(blob, null, 2)}\n`, ran.secret);
 }
 
 /** How a run ended, read back from the ledger. */
@@ -611,14 +672,12 @@ interface RunClose {
   end: RunEnd;
   questions: string[];
   result?: ResultSummary;
+  /** The login or limit reason of a run that finalizeRun failed itself. */
+  failure?: FailureClass;
 }
 
 /** Reads the run back after the harness exited; appends run.completed failed when it is still running. */
-function finalizeRun(
-  ctx: ProjectContext,
-  run: string,
-  ended: { launch: LaunchResult; facts: ResultFacts; harness: string; surface: SurfaceId },
-): RunClose {
+function finalizeRun(ctx: ProjectContext, run: string, ended: EndedLaunch): RunClose {
   const { launch, facts } = ended;
   return ctx.project.withLock(() => {
     const view = viewRun(readLedger(ctx.project), run);
@@ -634,11 +693,15 @@ function finalizeRun(
       item: view.item,
       run,
       outcome: "failed",
-      findings_sha: putBlob(ctx.project, failureBlob(launch, facts, { harness: ended.harness, surface: ended.surface }, join(ctx.project.root, "runs", run))),
+      findings_sha: putBlob(ctx.project, failureBlob(launch, facts, ended, join(ctx.project.root, "runs", run))),
     };
     if (facts.sessionId !== undefined) line.session_id = facts.sessionId;
+    // 0.146.0: the login or limit reason, when darius could tell; the blob's reason says it in words.
+    if (ended.failure !== undefined) line.failure = ended.failure.reason;
     appendLine(ctx.project, line);
-    return { end: "failed", questions: view.questions };
+    const failed: RunClose = { end: "failed", questions: view.questions };
+    if (ended.failure !== undefined) failed.failure = ended.failure;
+    return failed;
   });
 }
 
@@ -678,8 +741,20 @@ function attendedUnavailable(surface: "herdr" | "hc"): Promise<string | null> {
   return surface === "hc" ? hcUnavailable() : herdrUnavailable();
 }
 
-async function chooseSurface(profile: ResolvedProfile): Promise<SurfaceChoice> {
+/**
+ * A run with an API key is always headless (0.146.0): the key goes into the harness
+ * child's environment, and a herdr tab or an hc terminal starts the harness from its own
+ * shell, outside that environment. The surface falls back with the usual warning.
+ */
+function keyFallback(profile: ResolvedProfile, login: RunLogin): SurfaceChoice | undefined {
+  if (login.kind !== "key" || profile.surface === "headless") return undefined;
+  return { surface: "headless", warning: `surface-fallback: a run with an API key runs headless, not in ${profile.surface === "hc" ? "an hc terminal" : "a herdr tab"}; ran headless` };
+}
+
+async function chooseSurface(profile: ResolvedProfile, login: RunLogin): Promise<SurfaceChoice> {
   if (profile.surface === "headless") return { surface: "headless" };
+  const keyed = keyFallback(profile, login);
+  if (keyed !== undefined) return keyed;
   const unavailable = await attendedUnavailable(profile.surface);
   if (unavailable === null) return { surface: profile.surface };
   return { surface: "headless", warning: `surface-fallback: ${unavailable}; ran headless` };
@@ -696,8 +771,9 @@ export function followUpIsHeadless(followUp: FollowUp, ritual: Ritual): boolean 
   return followUp.headless === true || ritual.follow_up === "headless";
 }
 
-async function followUpSurface(followUp: FollowUp, ritual: Ritual, profile: ResolvedProfile): Promise<SurfaceChoice | { refused: string }> {
+async function followUpSurface(followUp: FollowUp, ritual: Ritual, profile: ResolvedProfile, login: RunLogin): Promise<SurfaceChoice | { refused: string }> {
   if (followUpIsHeadless(followUp, ritual)) return { surface: "headless" };
+  if (login.kind === "key") return { surface: "headless", warning: "surface-fallback: a run with an API key runs headless, not in a herdr tab or an hc terminal; ran headless" };
   if (profile.surface === "hc") {
     const unavailable = await hcUnavailable();
     if (unavailable === null) return { surface: "hc" };
@@ -732,6 +808,8 @@ interface RunTarget {
   timeoutMs: number;
   /** The ritual's box keys from the marker (`net`, `reach`, `writable`, `ssh_agent`, `tools`, `sandbox`); empty without one. */
   box: RitualBoxKeys;
+  /** How the harness logs in (0.146.0, src/runner/login.ts). */
+  login: RunLogin;
 }
 
 /** A run ready to launch on either surface, once its sandbox is open. */
@@ -774,12 +852,14 @@ function harnessBin(ctx: ProjectContext, harness: HarnessAdapter): string {
  * installed version on this host passed (src/runner/harness-check.ts). Asked
  * once per harness per batch; a missing check runs here, outside dry runs.
  */
-async function readiness(ctx: ProjectContext, harness: HarnessAdapter): Promise<Readiness> {
+async function readiness(ctx: ProjectContext, harness: HarnessAdapter, login: RunLogin): Promise<Readiness> {
   const known = ctx.batch.readiness.get(harness.id);
   if (known !== undefined) return known;
   const { report } = ctx.batch;
   const result = await harnessReadiness({
     harness,
+    // The check is a model call too: it logs in as the ritual that asked for it.
+    login,
     bin: harnessBin(ctx, harness),
     today: ctx.today,
     isDryRun: ctx.options.isDryRun,
@@ -850,7 +930,10 @@ function prepareRun(ctx: ProjectContext, target: RunTarget): PreparedRun {
     followUp === undefined
       ? {}
       : { message: `Follow up run ${followUp.parent} of ritual ${doc.header.slug} now. Run id ${run}. Follow the protocol and the Follow-up section in your system prompt.` };
-  const launch = harness.prepare({ ritual: doc.header, run, files, profile, scope, gate, ...message, ...resume });
+  // 0.146.0: every key run gets a spend limit (src/runner/login.ts); a plan run only its profile's max_usd.
+  const limitUsd = runLimitUsd(target.login, profile.maxUsd);
+  const limited = limitUsd === undefined ? profile : { ...profile, maxUsd: limitUsd };
+  const launch = harness.prepare({ ritual: doc.header, run, files, profile: limited, scope, gate, ...message, ...resume });
   const env = buildEnv({ project, run, files, harness });
   const bin = harnessBin(ctx, harness);
   // A follow-up reads nothing for good, whether it starts or resumes after a hold.
@@ -880,6 +963,30 @@ function tabEnv(env: ChildEnv): ChildEnv {
   return picked;
 }
 
+/**
+ * The hc terminal of an unboxed plan run starts the harness through `env -u` for the login's
+ * variables (src/runner/login.ts, loginDrops): the terminal gets the hc core's environment,
+ * which may hold ANTHROPIC_API_KEY, and a plan run must never see it. In the box, bwrap
+ * clears the environment and the box drops them itself. A key run is always headless.
+ */
+interface HcCommand {
+  bin: string;
+  argv: string[];
+}
+
+export function hcCommand(login: RunLogin, isBox: boolean, bin: string, argv: readonly string[]): HcCommand {
+  if (login.kind !== "plan" || isBox) return { bin, argv: [...argv] };
+  return { bin: "env", argv: [...loginDrops(login).flatMap((name) => ["-u", name]), bin, ...argv] };
+}
+
+/**
+ * The warning of an unboxed plan run in a herdr tab: herdr starts the harness from the tab's
+ * shell by its kind, so darius cannot remove a variable there, and ANTHROPIC_API_KEY of
+ * the herdr server's environment would reach it. The surface goes in 1.0.
+ */
+export const HERDR_PLAN_ENV_WARNING =
+  "herdr-env: an unboxed plan run in a herdr tab gets the herdr server's environment, and darius cannot remove ANTHROPIC_API_KEY there; run it in the box or headless if that environment holds a key";
+
 function envNumber(name: string, fallback: number): number {
   const raw = process.env[name];
   if (raw === undefined || !/^\d+$/u.test(raw)) return fallback;
@@ -889,14 +996,19 @@ function envNumber(name: string, fallback: number): number {
 function launchOnSurface(ctx: ProjectContext, target: RunTarget, prepared: PreparedRun, sandbox: RunSandbox): Promise<LaunchResult> {
   const { run, cwd, doc, timeoutMs } = target;
   if (target.surface.surface === "headless") {
-    return launchHeadless({ bin: prepared.bin, argv: prepared.launch.headless, cwd, env: prepared.env, timeoutMs, sandbox: sandbox.prefix });
+    // The login's variables, and a key run's key, in the harness child's environment only; in the box the key comes from its secret file.
+    const isBox = sandbox.state === "box";
+    const env = harnessEnv(prepared.env, target.login, !isBox);
+    // In the box the key goes on box enter's stdin, never on disk (src/core/box-inside.ts).
+    return launchHeadless({ bin: prepared.bin, argv: prepared.launch.headless, cwd, env, timeoutMs, sandbox: sandbox.prefix, stdin: isBox ? boxSecretInput(target.login) : undefined });
   }
   const project = ctx.project;
   if (target.surface.surface === "hc") {
+    const command = hcCommand(target.login, sandbox.isBox, prepared.bin, prepared.launch.prompted);
     return launchHc({
       target: hcTarget(),
-      bin: prepared.bin,
-      argv: prepared.launch.prompted,
+      bin: command.bin,
+      argv: command.argv,
       message: prepared.launch.message,
       cwd,
       env: tabEnv(prepared.env),
@@ -940,13 +1052,53 @@ function launchOnSurface(ctx: ProjectContext, target: RunTarget, prepared: Prepa
   });
 }
 
+/** The batch's clock: the injected one in tests, else the time now (a run can take an hour). */
+function clockNow(ctx: ProjectContext): Date {
+  return ctx.options.clock ?? new Date();
+}
+
+/**
+ * Appends the run's `run.cost` line for this harness exit (0.146.0, src/core/run-cost.ts),
+ * for every outcome. A write failure is a warning: the run's own lines are written.
+ */
+function recordCost(ctx: ProjectContext, target: RunTarget, ended: { facts: ResultFacts; launch: LaunchResult }): string | undefined {
+  const { facts, launch } = ended;
+  try {
+    const item = viewRun(readLedger(ctx.project), target.run).item ?? itemRef("ritual", target.doc.header.slug);
+    const spent: CostFacts = { login: target.login.kind, provider: HARNESS_PROVIDER, durationMs: facts.durationMs ?? launch.durationMs };
+    const print = loginKey(target.login);
+    if (print !== undefined) spent.key = print;
+    if (target.resolution.profile.model !== undefined) spent.model = target.resolution.profile.model;
+    if (facts.costUsd !== undefined) spent.costUsd = facts.costUsd;
+    if (facts.turns !== undefined) spent.turns = facts.turns;
+    const limitUsd = runLimitUsd(target.login, target.resolution.profile.maxUsd);
+    if (limitUsd !== undefined) spent.limitUsd = limitUsd;
+    appendLine(ctx.project, { who: ctx.options.who, type: RUN_COST, ...costLine(target.run, item, spent) });
+    return undefined;
+  } catch (cause) {
+    return `cannot record the run's cost: ${errorMessage(cause)}`;
+  }
+}
+
+/** What a login or limit failure leaves behind (src/runner/login.ts, recordLoginFailure). */
+function recordFailure(ctx: ProjectContext, login: RunLogin, failure: FailureClass): Promise<string | undefined> {
+  return recordLoginFailure(login, failure, { now: clockNow(ctx), who: ctx.options.who, fetchImpl: ctx.options.inject?.fetchImpl });
+}
+
 async function launchRun(ctx: ProjectContext, target: RunTarget, prepared: PreparedRun, sandbox: RunSandbox): Promise<RitualEntry> {
-  const { doc, run, resolution } = target;
+  const { doc, run, resolution, login } = target;
   const launch = await launchOnSurface(ctx, target, prepared, sandbox);
   const facts = resolution.harness.parseResult(launch.stdout);
   if (facts.sessionId !== undefined) writeSessionNote(prepared.files.dir, { harness: resolution.harness.id, session_id: facts.sessionId });
   const { surface } = target.surface;
-  const { end, questions, result } = finalizeRun(ctx, run, { launch, facts, harness: resolution.harness.id, surface });
+  const isClean = launch.boxBroken === undefined && launch.spawnError === undefined;
+  // Only the final result object is read, never stdout or stderr, and a run stopped at its timeout is never classified.
+  const secret = login.kind === "key" ? login.secret.reveal() : undefined;
+  const redact = (text: string): string => scrubSecret(text, secret);
+  const failure = isClean ? classifyFailure({ result: facts.result, login: login.kind, timedOut: launch.timedOut, limitUsd: runLimitUsd(login, resolution.profile.maxUsd), redact }, clockNow(ctx)) : undefined;
+  const { end, questions, result, failure: failed } = finalizeRun(ctx, run, { launch, facts, harness: resolution.harness.id, surface, failure, secret });
+  const herdrEnv = surface === "herdr" && login.kind === "plan" && !sandbox.isBox ? HERDR_PLAN_ENV_WARNING : undefined;
+  const notes = [herdrEnv, recordCost(ctx, target, { facts, launch }), failed === undefined ? undefined : await recordFailure(ctx, login, failed)].filter((note) => note !== undefined);
   if (launch.boxBroken !== undefined) {
     // The tab is closed (the terminal killed) and the run is failed (finalizeRun): a box the surface cannot prove never runs on.
     appendRunLog(prepared.files.dir, `box: ${brokenAction(surface)}, ${launch.boxBroken}`);
@@ -956,7 +1108,7 @@ async function launchRun(ctx: ProjectContext, target: RunTarget, prepared: Prepa
     return entry;
   }
   const entry: RitualEntry = {
-    ...launchFacts(resolution, target.surface, target.warnings),
+    ...launchFacts(resolution, target.surface, [...target.warnings, ...notes]),
     slug: doc.header.slug,
     action: "started",
     run,
@@ -971,6 +1123,13 @@ async function launchRun(ctx: ProjectContext, target: RunTarget, prepared: Prepa
   if (result !== undefined) entry.result = result;
   if (facts.sessionId !== undefined) entry.sessionId = facts.sessionId;
   if (facts.costUsd !== undefined) entry.costUsd = facts.costUsd;
+  entry.login = login.kind;
+  const print = loginKey(login);
+  if (print !== undefined) entry.key = print;
+  if (failed !== undefined) {
+    entry.failure = failed.reason;
+    entry.detail = failed.text;
+  }
   return entry;
 }
 
@@ -1070,6 +1229,7 @@ function sandboxRequest(ctx: ProjectContext, target: RunTarget, prepared: Prepar
     ritual: target.box,
     harness,
     envPass: profile.envPass ?? [],
+    login: boxLogin(target.login),
     // A dead runner's check in another project's work dir is in that run's run.log and the taint; only this project's ledger is open here.
     onPlants: (check, owner) => {
       if (owner.project === ctx.project.name) recordPlants(ctx, owner.run, check);
@@ -1111,6 +1271,15 @@ function boxKeys(ritual: RepoRitual | undefined): RitualBoxKeys {
   if (ritual.tools !== undefined) keys.tools = ritual.tools;
   if (ritual.sandbox !== undefined) keys.sandbox = ritual.sandbox;
   return keys;
+}
+
+/** Adds the batch's `_global` alerts, each key once: every ritual of a key at 80 percent asks for the same one. */
+function queueAlerts(ctx: ProjectContext, alerts: readonly Alert[]): void {
+  const { report } = ctx.batch;
+  for (const alert of alerts) {
+    if ((report.alerts ?? []).some((queued) => queued.key === alert.key)) continue;
+    report.alerts = [...(report.alerts ?? []), alert];
+  }
 }
 
 /** Removes a run dir's files but run.log: a run that never started keeps only the line that says why. */
@@ -1183,13 +1352,19 @@ async function handleRitual(ctx: ProjectContext, slug: string): Promise<RitualEn
       const name = resolution.profile.name ?? "built-in";
       return skipped(slug, "not-followable", `profile ${name} has permissions gated, and its allowlist would refuse the granted lines; name a profile with permissions = "skip" in [defaults] follow_up of .darius.toml`);
     }
-    const chosen = followUp === undefined ? await chooseSurface(resolution.profile) : await followUpSurface(followUp, doc.header, resolution.profile);
+    // 0.146.0: the login is decided before anything that can cost a model call, the gate check included.
+    const decided = await decideLogin({ login: resolution.profile.login, maxUsd: resolution.profile.maxUsd, project: ctx.project.name, now: ctx.now, isDryRun: ctx.options.isDryRun, who: ctx.options.who });
+    queueAlerts(ctx, decided.alerts);
+    if (!decided.ok) return skipped(slug, decided.reason, decided.detail);
+    const { login } = decided;
+    if (login.kind === "plan" && login.warning !== undefined) markerWarnings.push(login.warning);
+    const chosen = followUp === undefined ? await chooseSurface(resolution.profile, login) : await followUpSurface(followUp, doc.header, resolution.profile, login);
     if ("refused" in chosen) return skipped(slug, "not-followable", chosen.refused);
     const surface = chosen;
     // `sandbox = "off"` in the marker: this ritual runs unboxed, so the box check does not gate it.
     const boxed: BoxReadiness = repoRitual?.sandbox === "off" ? { ready: true } : await boxGate(ctx);
     if (!boxed.ready) return skipped(slug, "box-broken", boxed.detail);
-    const ready = await readiness(ctx, resolution.harness);
+    const ready = await readiness(ctx, resolution.harness, login);
     if (!ready.ready) return skipped(slug, ready.isBoxBroken === true ? "box-broken" : "harness-unchecked", ready.detail);
     if (ctx.options.isDryRun) {
       const pending = [boxed.pending, ready.pending].filter((note) => note !== undefined);
@@ -1211,7 +1386,7 @@ async function handleRitual(ctx: ProjectContext, slug: string): Promise<RitualEn
       const retry = `darius harness check ${resolution.harness.id}`;
       return skipped(slug, "subagents-unproven", `an act ritual with subagents needs the gate check of ${resolution.harness.id} ${ready.version} to prove them on this host; run ${retry}`);
     }
-    return await runRitual(ctx, { doc: proven.doc, cwd: where.dir, resolution, surface, warnings: [...markerWarnings, ...proven.warnings], timeoutMs, box: boxKeys(repoRitual) });
+    return await runRitual(ctx, { doc: proven.doc, cwd: where.dir, resolution, surface, warnings: [...markerWarnings, ...proven.warnings], timeoutMs, box: boxKeys(repoRitual), login });
   } catch (cause) {
     return skipped(slug, "error", errorMessage(cause));
   }

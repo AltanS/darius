@@ -17,7 +17,7 @@
  * (/run/darius/box.json), so a harness never starts unboxed by mistake.
  */
 
-import { spawn } from "node:child_process";
+import { spawn, type StdioOptions } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { createConnection, createServer, isIPv6, type AddressInfo, type Server, type Socket } from "node:net";
 import { constants } from "node:os";
@@ -34,6 +34,45 @@ export const FORWARDED_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
 const REPLY_HEADER_MAX = 16 * 1024;
 /** What `box connect` keeps of a refusal body for its one stderr line. */
 const REFUSAL_MAX = 4 * 1024;
+
+/**
+ * The secret hand-over (0.146.0, docs/keys.md): a key run's API key reaches `box enter` on
+ * its stdin, as one JSON object `{ "<VAR>": "<value>" }`, when the runner starts it with
+ * `--secret-stdin`. The runner writes the object into the pipe and closes it; `box enter`
+ * reads it to the end before it starts the harness, and gives the harness an empty stdin.
+ * So the key is never on disk in the box, and never on bwrap's command line (`--setenv`),
+ * which other users of the host can read in /proc. A box dir from a build before this had a
+ * file `harness-env.json`; the gate still denies that path (src/harness/gate.ts).
+ */
+export const SECRET_STDIN_FLAG = "--secret-stdin";
+
+/** The name of the box's secret file of an older build; the runner sweeps leftovers (src/runner/box-launch.ts). */
+export const OLD_HARNESS_ENV_FILE = "harness-env.json";
+
+/** The path where an older build left the box's secret file. The gate denies it. */
+export const OLD_HARNESS_ENV_PATH = `/run/darius/${OLD_HARNESS_ENV_FILE}`;
+
+/** The variables of the secret hand-over, by name. */
+export interface HarnessSecretEnv {
+  [name: string]: string;
+}
+
+/** The variables in the hand-over text. Throws on a text that is not a map of variable names to texts; the error never quotes it. */
+export function parseHarnessEnv(text: string): HarnessSecretEnv {
+  let parsed: JsonValue;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new BoxError("the secret on stdin is not JSON");
+  }
+  if (!isRecord(parsed)) throw new BoxError("the secret on stdin is not a JSON object");
+  const env: HarnessSecretEnv = {};
+  for (const [name, value] of Object.entries(parsed)) {
+    if (!/^[A-Z][A-Z0-9_]*$/u.test(name) || !isText(value)) throw new BoxError("the secret on stdin holds an entry that is not a variable and a text");
+    env[name] = value;
+  }
+  return env;
+}
 
 /** The marker path. `DARIUS_BOX_MARKER` overrides it, for the tests only. */
 export function boxMarkerPath(): string {
@@ -138,6 +177,11 @@ export interface EnterInput {
   /** Where the lines of `box enter` itself go. */
   stderr: Writable;
   /**
+   * The secret hand-over on stdin (`--secret-stdin`): `box enter` reads stdin to the end
+   * first and gives the harness an empty stdin. `readStdin` reads it; tests inject it.
+   */
+  secretStdin?: { readStdin: () => string };
+  /**
    * True when stdin is a terminal (a herdr tab). The kernel then sends the
    * SIGINT of Ctrl-C to the whole foreground process group, the harness
    * included, so `box enter` must not send it a second time.
@@ -168,12 +212,17 @@ export async function enterBox(input: EnterInput): Promise<number> {
   const [program, ...args] = input.argv;
   if (program === undefined) throw new BoxError("box enter needs a command after --");
   readBoxMarker(input.markerPath);
+  if (input.secretStdin !== undefined && input.isStdinTty === true) throw new BoxError("box enter --secret-stdin needs the secret on a pipe, not on a terminal");
+  const secret = input.secretStdin === undefined ? {} : parseHarnessEnv(input.secretStdin.readStdin());
+  const env = Object.keys(secret).length === 0 ? process.env : { ...process.env, ...secret };
+  // The pipe is read to its end: the harness gets an empty stdin, as a headless launch always had.
+  const stdio: StdioOptions = input.secretStdin === undefined ? "inherit" : ["ignore", "inherit", "inherit"];
   const relay = await startRelay(input.relayPort, input.proxySocket);
   const handlers = new Map<NodeJS.Signals, () => void>();
   const passed = forwardedSignals(input.isStdinTty === true);
   try {
     return await new Promise<number>((resolve) => {
-      const child = spawn(program, args, { stdio: "inherit" });
+      const child = spawn(program, args, { stdio, env });
       for (const signal of FORWARDED_SIGNALS) {
         // Each signal keeps a handler, so `box enter` never dies before the harness.
         const handler = (): void => {

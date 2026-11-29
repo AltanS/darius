@@ -10,7 +10,8 @@
  *               held run, a ritual late, a vigil due or late, an active
  *               ritual whose last run failed once, a stale copy (this host
  *               last synced it over 45 min ago), a tree conflict, or a
- *               ritual that cannot start here (box broken, checkout behind).
+ *               ritual that cannot start here (box broken, checkout behind,
+ *               no key, key blocked, key unreadable, budget used up, plan limit).
  *   Quiet       no ledger line in 14 days (version, alert and sync lines do
  *               not count) and nothing active: no active ritual, no open vigil.
  *   OK          none of the above.
@@ -24,8 +25,8 @@ import type { WorkspaceHealth } from "./api.ts";
 export const QUIET_AFTER_MS = 14 * 24 * 3_600_000;
 export const STALE_COPY_MS = 45 * 60_000;
 
-/** The run outcomes that count as a failure: the same words the web app colours red. */
-export const FAILED_OUTCOMES: ReadonlySet<string> = new Set(["failed", "refused", "error", "box-broken", "gate-broken", "harness-unchecked", "profile-invalid", "subagents-unproven", "tool-missing"]);
+/** The run outcomes and failing skip reasons that count as a failure: the same words the web app colours red. */
+export const FAILED_OUTCOMES: ReadonlySet<string> = new Set(["failed", "refused", "error", "box-broken", "gate-broken", "harness-unchecked", "profile-invalid", "subagents-unproven", "tool-missing", "no-key", "key-blocked", "key-unreadable", "budget-used-up", "plan-limit"]);
 
 export function isFailedOutcome(outcome: string | null): boolean {
   return outcome !== null && FAILED_OUTCOMES.has(outcome);
@@ -52,7 +53,7 @@ export interface HealthFacts {
   /** This host holds only a copy: its last sync of it, for the stale copy rule. Undefined for a checkout. */
   copySyncedAt?: string | null;
   treeConflicts: number;
-  /** Why a ritual cannot start here: `box-broken`, `checkout-behind`. */
+  /** Why a ritual cannot start here: `box-broken`, `checkout-behind`, or a skip reason of keys (`no-key`, `key-blocked`, `key-unreadable`, `budget-used-up`, `plan-limit`). */
   cannotStart: readonly string[];
 }
 
@@ -84,6 +85,11 @@ function failingReasons(facts: HealthFacts): string[] {
 const CANNOT_START_WORDS = new Map([
   ["box-broken", "box broken here"],
   ["checkout-behind", "checkout behind"],
+  ["no-key", "no key set"],
+  ["key-blocked", "key blocked"],
+  ["key-unreadable", "key unreadable"],
+  ["budget-used-up", "key budget used up"],
+  ["plan-limit", "plan limit reached"],
 ]);
 
 function needsReasons(facts: HealthFacts, now: number): string[] {

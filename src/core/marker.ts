@@ -10,7 +10,8 @@
  * override the store-wide ones field by field:
  *
  *   [profiles.opus-skip]               harness, model, effort, permissions,
- *   model = "opus"                     surface, max_turns, args
+ *   model = "opus"                     surface, max_turns, args, env_pass,
+ *                                      login ("key" or "plan"), max_usd
  *   [defaults]
  *   ritual = "opus-skip"               the profile a ritual uses when it names none
  *   follow_up = "opus-skip"            the profile of `darius run follow-up` (0.47.0)
@@ -149,7 +150,7 @@ import { dirname, join, resolve } from "node:path";
 import { isEmailAddress } from "./email-address.ts";
 import { BOX_NETS, BOX_TOOLS, envPassProblem, hostPortText, parseHostPort, writableProblem, type BoxNet, type BoxTool, type ProtectedDirs } from "./box.ts";
 import type { OwnedKind } from "./kinds.ts";
-import { isSurfaceId, type Policy, type ProfileFields } from "./model.ts";
+import { isRunLoginKind, isSurfaceId, type Policy, type ProfileFields } from "./model.ts";
 import { parseToml, type TomlDocument, type TomlValue } from "./toml.ts";
 import { isZone } from "./zone.ts";
 
@@ -305,7 +306,7 @@ const ICON_EXAMPLES = 'for example icon = "🎯" or icon = "assets/logo.svg"';
 /** The only valid `kinds` lists, in this order: each one adds a kind to the one before. */
 const VALID_KINDS: readonly (readonly OwnedKind[])[] = [["ritual"], ["ritual", "vigil"], ["ritual", "vigil", "milestone"]];
 const ABSENT_KINDS: readonly OwnedKind[] = ["ritual"];
-const PROFILE_KEYS: ReadonlySet<string> = new Set(["harness", "model", "effort", "permissions", "surface", "max_turns", "args", "env_pass"]);
+const PROFILE_KEYS: ReadonlySet<string> = new Set(["harness", "model", "effort", "permissions", "surface", "max_turns", "args", "env_pass", "login", "max_usd"]);
 const DEFAULTS_KEYS: ReadonlySet<string> = new Set(["ritual", "follow_up"]);
 const EMAIL_KEYS: ReadonlySet<string> = new Set(["to"]);
 const EMAIL_SECTION = "email";
@@ -344,6 +345,18 @@ function isText(value: TomlValue | undefined): value is string {
   return typeof value === "string";
 }
 
+/** An amount of US dollars above 0: a whole number, or a quoted decimal (the TOML reader has no floats). */
+function usdAmount(value: TomlValue): number | undefined {
+  let amount = Number.NaN;
+  if (isText(value) && /^\d+(?:\.\d+)?$/u.test(value)) amount = Number(value);
+  if (isTomlNumber(value)) amount = value;
+  return Number.isFinite(amount) && amount > 0 ? amount : undefined;
+}
+
+function isTomlNumber(value: TomlValue): value is number {
+  return typeof value === "number";
+}
+
 function isPositiveInteger(value: TomlValue): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1;
 }
@@ -378,7 +391,16 @@ function decodeProfile(table: Readonly<Record<string, TomlValue>>, at: { file: s
     if (!isText(value)) throw fail(key, "a string");
     fields[key] = value;
   }
-  const { permissions, surface, max_turns: maxTurns, args } = table;
+  const { permissions, surface, max_turns: maxTurns, args, login, max_usd: maxUsd } = table;
+  if (login !== undefined) {
+    if (!isText(login) || !isRunLoginKind(login)) throw fail("login", '"key" or "plan"');
+    fields.login = login;
+  }
+  if (maxUsd !== undefined) {
+    const amount = usdAmount(maxUsd);
+    if (amount === undefined) throw fail("max_usd", 'US dollars above 0: a whole number such as 2, or a quoted decimal such as "0.50"');
+    fields.max_usd = amount;
+  }
   if (permissions !== undefined) {
     if (permissions !== "gated" && permissions !== "skip") throw fail("permissions", '"gated" or "skip"');
     fields.permissions = permissions;

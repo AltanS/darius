@@ -23,6 +23,7 @@ import { ritualWarnings } from "../core/reconcile.ts";
 import type { Document, JsonValue, LedgerLine, Profile, Ritual, Vigil } from "../core/model.ts";
 import { projectDir } from "../core/paths.ts";
 import { parseResult, readSummary } from "../core/result.ts";
+import { addCost, RUN_COST } from "../core/run-cost.ts";
 import { GLOBAL_PROJECT, getBlobText, itemRef, listProjects, openProject, type Project } from "../core/store.ts";
 import { lastFailure, localToday, outputTail, plainOutput, readFailKind, vigilStatus } from "../core/sweep.ts";
 import { treeDir } from "../core/tree.ts";
@@ -51,6 +52,7 @@ import type {
 } from "./api.ts";
 import { ackKindOf, activityOf, startedByOf } from "./activity.ts";
 import { hostBackupEntries } from "./backups.ts";
+import { keyNeeds } from "./keys.ts";
 import { parseMarkdown } from "./markdown.ts";
 import { milestoneSummary } from "./milestone-summary.ts";
 import { originOf, readersOf } from "./run-origin.ts";
@@ -106,10 +108,19 @@ export function runRows(ledger: readonly LedgerLine[]): RunRow[] {
         startedBy: startedByOf(line.who),
         ackKind: null,
         host: line.host,
+        cost: null,
+        login: null,
+        key: null,
+        failure: null,
       };
       byRun.set(run, row);
     }
-    if (line.type === "run.started") {
+    if (line.type === RUN_COST) {
+      const cost = addCost({ cost: row.cost, login: row.login, key: row.key }, line);
+      row.cost = cost.cost;
+      row.login = cost.login === "key" || cost.login === "plan" ? cost.login : row.login;
+      row.key = cost.key;
+    } else if (line.type === "run.started") {
       row.startedBy = startedByOf(line.who);
       row.followUpOf ??= text(line.follow_up_of);
       row.host = line.host;
@@ -131,6 +142,7 @@ export function runRows(ledger: readonly LedgerLine[]): RunRow[] {
       row.endedAt = line.at;
       row.findingsSha = text(line.findings_sha);
       row.result = readSummary(line.result);
+      row.failure = text(line.failure);
     }
   }
   return [...byRun.values()].toSorted((left, right) => right.startedAt.localeCompare(left.startedAt));
@@ -427,6 +439,7 @@ export function collectStatus(now: Date = new Date()): HostStatus {
     profiles: profiles(),
     projects: listProjects().map((name) => projectStatus(name, now)),
     hosts: hostBackupEntries(hostId(), now.getTime()),
+    keys: keyNeeds(now),
   };
 }
 

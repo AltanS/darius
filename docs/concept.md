@@ -142,7 +142,7 @@ Each host keeps a full store, and the hosts can run different darius versions an
 
 Tracker state leaves git. `.darius.toml` is the only committed file. It holds identity and limits only: `v` (format version, refused when newer than darius knows), `project`, and an optional `max_mode`. Parsing is strict, so a typo such as `max-mode` is an error, not a silent no-op. No host name, path, key, webhook, schedule or status goes in it: those are per host or they are facts. Definitions (rituals, vigils and their Commands) stay in the bucket too; a second copy in git would give two writers with no merge rule, and agents add vigils through the CLI.
 
-A checkout's path is per host. `darius link`, run inside a checkout, finds the marker and writes `<project> = "<dir>"` to `~/.config/darius/links.toml`, not to `config.toml`, because home-manager writes `config.toml` read-only. It refuses to move a project to a second checkout that still exists unless `--force`. It also appends one `project.linked{path}` ledger line per host and path, so every host learns that the project lives in a checkout. `import` takes the project from the source repo's marker and refuses a different one.
+A checkout's path is per host. `darius link`, run inside a checkout, finds the marker and writes `<project> = "<dir>"` to `~/.config/darius/links.toml`, not to `config.toml`, because home-manager writes `config.toml` read-only. It refuses to move a project to a second checkout that still exists unless `--force`. It also appends one `project.linked{path}` ledger line per host and path, so every host learns that the project lives in a checkout. `darius unlink` (0.146.0) is the reverse: it removes the entry and appends `project.unlinked{path}`. A host counts as linked when its newest link line is a `project.linked`, and as a copy when it is a `project.unlinked`; placement, `ritualHost` and `projectWorkdir` all read that newest line per host. An unlinked host resolves like a mirrored copy: no import path and no store dir, and its work skips as `no-workdir` until `darius link` runs in a checkout. `import` takes the project from the source repo's marker and refuses a different one.
 
 **Amended 0.67.0 (operator ruling 2026-10-05): the tracker tree leaves git per project.** Until 0.66.x the store owned rituals and runs, and the delivery kinds (milestones, specs, worklogs, vigils, the archive) lived in each repo's `.tracker/` folder in git. Now a root key of the marker, `kinds`, says what the store owns. It needs `v = 3`. Valid values are exactly `["ritual"]` (the default when the key is absent, the old behaviour), `["ritual", "vigil"]` and `["ritual", "vigil", "milestone"]`. An older darius refuses the unknown key, so every host must be updated before the first marker with `kinds` is pulled.
 
@@ -359,6 +359,7 @@ darius note add --to <ref> --kind lesson|ruling|incident --stdin
 darius milestone|spec ...               phase 4
 darius sync [--pull-only | --reseed] | doctor | import <path/.tracker> | export <dir> | setup | compact
 darius link [<dir>] [--force] | --list   record this host's checkout of the project named in .darius.toml
+darius unlink [--project <name>]         take this host's checkout away (project.unlinked); the host becomes a copy
 darius marker check [<dir>] [--resolved <slug>]  parse .darius.toml as run-due does; print errors and warnings
 darius marker factor [<dir>] [--write]         propose [policies.*] tables for shared may and hold rules, as a diff
 darius run-due --unattended [--dry-run] [--only <slug>]
@@ -465,7 +466,7 @@ The prompt says: do the procedure, write findings with `darius run complete`, an
 
 **Host pin (0.18.0).** Two hosts with the run-due timer both take every due ritual. The ritual lease only serializes them: one runs it, the other skips it as `lease-held`, and which host wins is chance. But a ritual may need one host: its checkout, its tools, its credentials, or the harness session that a resume goes on with. `darius ritual set <slug> --host NAME` pins the ritual to one host, and `--host ""` clears the pin. NAME is the host id, the `host` of that host's `config.toml`. The pin lives in the ritual's store item, never in the repo: decision 9 keeps host names out of git, and a move to another host needs no commit. run-due and the vigil sweep on any other host skip the ritual as `other-host`, before any run exists. The skip is quiet in the digest and the news, like mode `off`, because it repeats on every tick. The web ritual page says "Runs on NAME". A host before 0.18.0 cannot read a pinned ritual (the store refuses unknown keys), so update every host before the first pin.
 
-**The right host (0.50.0).** There is no control host. Each ritual has its own right host: its pin, else the host whose checkout `darius link` recorded (the latest `project.linked` line), else any host. `run now`, `run resume` and `run follow-up` typed on another host refuse with exit 1, also with `--dry-run`, and print one line with the command for the right host: `! heartbeat runs on host-b (pinned): ssh host-b darius run now heartbeat --project acme-web`. `--json` gives `{ok: false, host, why, command}`. A by-hand run that finds no checkout on this host, and knows no other host, also exits 1 (`no-workdir`). `--on HOST` runs the same verb on HOST over ssh, with `BatchMode` and a 10 second connect timeout, in a login shell. The output streams back and the exit code passes through. HOST applies every check itself. The run is by `<login>@<this host> via ssh` unless `--who` says otherwise. `--on` is refused inside a run, and the gate denies it there too, because ssh drops `DARIUS_RUN`. On a host without the checkout, the run page's follow-up button was off and named the right host with the ssh command. Since 0.69.0 the page forwards the readiness check and the start to the right host over the same `--on` path (see "Follow-up runs").
+**The right host (0.50.0).** There is no control host. Each ritual has its own right host: its pin, else the host whose checkout `darius link` recorded (the latest `project.linked` line of a host that has not unlinked since), else any host. `run now`, `run resume` and `run follow-up` typed on another host refuse with exit 1, also with `--dry-run`, and print one line with the command for the right host: `! heartbeat runs on host-b (pinned): ssh host-b darius run now heartbeat --project acme-web`. `--json` gives `{ok: false, host, why, command}`. A by-hand run that finds no checkout on this host, and knows no other host, also exits 1 (`no-workdir`). `--on HOST` runs the same verb on HOST over ssh, with `BatchMode` and a 10 second connect timeout, in a login shell. The output streams back and the exit code passes through. HOST applies every check itself. The run is by `<login>@<this host> via ssh` unless `--who` says otherwise. `--on` is refused inside a run, and the gate denies it there too, because ssh drops `DARIUS_RUN`. On a host without the checkout, the run page's follow-up button was off and named the right host with the ssh command. Since 0.69.0 the page forwards the readiness check and the start to the right host over the same `--on` path (see "Follow-up runs").
 
 ## Web status page
 
@@ -643,6 +644,8 @@ permissions = "skip"       # skip (default since 0.20.0) | gated
 surface = "herdr"          # headless (default) | herdr | hc (0.133.0)
 max_turns = 40
 args = []                  # passed as-is, after darius's own flags; reserved flags refused
+login = "key"              # key | plan; absent: the key when one resolves (0.146.0, marker only)
+max_usd = 2                # one headless run's spend limit (0.146.0, marker only)
 ```
 
 `permissions = "skip"` turns off the harness's own permission system. The darius gate stays, because the research shows it holds with permissions skipped, and the gate check per harness version proves it again after each update. `max_mode` is not a profile field. A profile never lifts a run above the ceiling of its repo.
@@ -814,6 +817,50 @@ Each step ships alone. None changes what an existing ritual does unless its prof
 3. **herdr surface** (MINOR). Fallback with warning, tab per run, wait loop, `blocked` to hold. Tests against a fake `herdr` on PATH; one real run on the lead host.
 4. **Gate check and more harnesses** (MINOR). `darius harness check`: built in 0.19.0. Then the pi, opencode and Codex adapters.
 5. **Editors** (MINOR). TUI profile screen, herdr plugin actions ("run this ritual now in a pane", "due list").
+
+## Keys and cost
+
+darius stores API keys per machine and hands one to each run (0.146.0, `docs/keys.md`). The
+secret lives in `<config>/keys/` (mode 0700): `keys.json` sealed with AES-256-GCM under
+`master.key`. Only facts sync: `key.*` lines in `_global`, which name a key by its fingerprint.
+The box and the mask hide `<config>/keys/` as a whole on every launch; the runner makes the
+folder first, so a key set during a run never shows in it.
+
+**Login.** The one decision every launch path shares is `decideLogin` (`src/runner/login.ts`):
+run-due, `run now`, `run resume`, `run follow-up` and the gate check per harness version. A run
+uses the key that resolves for its project by default. The plan login (Claude Code's own) is used
+only when a profile says `login = "plan"`, or, until 1.0, when no key exists and the profile names
+no login; that run gets a warning. `login = "key"` with no key skips as `no-key`. A blocked or
+unreadable key skips; nothing falls back to the plan. The key goes into `ANTHROPIC_API_KEY` of the
+harness child only (in the box through a 0600 file in the box dir, never on bwrap's argv), and the
+other login variables are removed. A plan run never sees a key. A key run is headless.
+
+**Cost.** The agent writes `run.completed` from inside the session, before the harness exits, so
+the runner writes the cost as its own line, `run.cost`, once per harness exit and for every
+outcome: `cost_usd`, `cost_source` (`harness` for a key, `notional` for the plan, `none`),
+`login`, `key`, `provider`, `model`, `turns`, `duration_ms`, `limit_usd`. A resumed run has one line per part.
+
+**Budget.** A key has a monthly budget and a reset day (`key.budget`). Before a key run, darius
+adds up the key's `run.cost` lines since the reset, over every project and `_global`. From 80
+percent one alert per key and period; at 100 percent the run skips as `budget-used-up`, and one
+`key.blocked` (reason budget, until the reset) is written while none is active. Only an operator
+`key.unblocked` newer than both the newest budget block of the period and the newest `key.budget`
+lets runs go on over the budget. Every key run gets a spend limit through Claude Code's
+`--max-budget-usd`: the profile's `max_usd`, else 5 USD, never more than the budget left (at least
+0.01). `run.cost` records it as `limit_usd`. Parallel runs each get the whole budget left, so the
+overshoot is bounded by their number times the limit. A plan run gets a limit only from `max_usd`.
+
+**Failures (issue 3).** After a failed run darius classifies the harness's final result object
+(`src/runner/failure.ts`), from its structured fields only, and its `result` text only for an API
+error; never permission denials, `errors`, stdout or stderr, and never a run stopped at its timeout:
+`key-rejected` (401 or 403 on a key run; one live check, and a confirmed rejection blocks the key),
+`no-credit` (blocks the key for 24 hours; only a check that sees credit, the operator or the time
+ends it), `plan-limit` (the plan's usage limit with its reset words: `login.blocked` for this host
+until the reset it names, at most 8 days, else 60 minutes; plan rituals there skip as `plan-limit`
+until then or `darius key unblock plan`), `rate-limit` (no block) and `spend-limit` (the run hit
+its `--max-budget-usd`; no block). Each block is
+one line and one alert. Every skip for a key or a login comes before the harness starts, so it
+costs nothing.
 
 ## Djinns
 
@@ -1083,6 +1130,7 @@ Decision 9 is amended by 10: the repo may also hold harness profiles and default
 | 28 | Cross-host guards (2026-11-09, 0.126.0, operator design) | A compat floor in the bucket (`compat.json`, an integer `SYNC_COMPAT` raised by hand, not the version) refuses the sync of an older binary and is raised only after a full sync under the lease. Each host records its version in a `host.version` ledger line, once per version change, and `doctor` compares them. run-due fetches a checkout's upstream once per batch with a 10 s cap and warns, or with `[run] behind = "refuse"` skips, when the checkout is behind. Every guard fails open on a network error and never loses data. See "Cross-host guards" | Two hosts merge through one bucket with no shared version check, so a newer host could write what an older one misreads, and a stale checkout ran old definitions | The darius version as the floor (a patch release would stop every other host); a version check through a new network path (sync already carries the ledger); `git pull` before a run (darius never changes the work tree); fail closed on a fetch error (a network hiccup would stop every ritual) |
 | 29 | Reconcile guard (2026-11-09, 0.129.0, operator design after an incident) | A host reconciles a project's marker only when its checkout's HEAD is the commit of the newest `ritual.defined` line from any host, or a descendant of it. A stale checkout writes nothing, and its repo rituals skip as `checkout-stale`. The record reuses the reconcile line, with a new `marker_hash` field. Local git only; a git error, a shallow clone that cannot tell, no record or a record with no commit reconcile as before. `darius ritual reconcile --force` is a person's way out after a rebase. See "Cross-host guards" | A host that had not pulled retired a ritual the other host had adopted minutes before, and a retired slug cannot come back; the hosts also rewrote each other's definitions on every reconcile. The behind check ran after the reconcile and only warned | Running the behind check before the reconcile (it needs the network and an upstream, and it fails open); keeping the run on the stale marker (it would retire again); running from the store's definitions with the stale checkout's skill and box keys (a mix of two commits); an un-retire path (out of scope; retired stays terminal) |
 | 30 | Dirty marker hold (2026-11-11, 0.135.0, operator design after an incident) | Reconcile mirrors only a marker that is the same as at HEAD; a dirty or untracked one writes nothing and says so, unless `--force`. A repo ritual whose mirror is from the checkout's own commit is never retired by a marker that lacks it | Twice a host adopted a ritual from its uncommitted marker and recorded its HEAD; a second host at the same commit with a clean marker passed the 0.129.0 guard and retired it, and a retired slug cannot come back | Adopting dirty markers and only guarding the retire (the store would still run definitions that are in no commit); comparing marker hashes across hosts (both hosts legitimately differ while one edits) |
+| 31 | Keys and cost (2026-11-28, 0.146.0, design for 1.0, step 1) | darius stores API keys per machine in `<config>/keys/` (sealed, hidden from the box as a folder) and syncs only facts about them. A run uses a key by default; the plan login only when a profile says `login = "plan"` (until 1.0 also when no key exists, with a warning). Cost is a `run.cost` line the runner writes after each harness exit. A key has a monthly budget: 80 percent alerts once, 100 percent blocks once per period. Key and limit failures fail the run with a reason and block the key or the plan login. See "Keys and cost" | The plan's weekly limit stopped every unattended run (issue 3); the cost reached only the batch report, so no host could add up a key's month | The plan login as the default (the limit is the blocker); a fallback from a blocked key to the plan (the operator chose the key); the cost on `run.completed` (the agent writes it before the harness exits); `--setenv` for the key in the box (bwrap's argv is readable in /proc) |
 
 Operator rulings, 2026-09-28: SeaweedFS on the lead host. Public name `darius`. `act` mode allowed from day one, opt-in per ritual. Vigils are auto-executable.
 | 16 | One CLI (2026-09-30, 0.40.0) | darius is the only CLI. The legacy CLI is vendored frozen into `src/legacy/` and reached through darius for every verb outside `DARIUS_KINDS`. `darius init` links a repo. One writer module per kind. No `tracker` shim on PATH, so no deprecation counter | Two CLIs with a router in front meant two installs, two version lines and a hardcoded marketplace path in callers. One binary makes the skill, the hooks and the daily sweep call one name | A kernel `onboard` command that re-implemented legacy verbs (a rewrite of measured code); porting the vendored tests to `node:test` (only if the tree stops being frozen); a `tracker` shim on PATH (there never was one; the CLAUDE.md sweep is enough) |

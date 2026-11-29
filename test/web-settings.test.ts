@@ -29,6 +29,7 @@ const STATUS: HostStatus = {
   profiles: [],
   projects: [],
   hosts: [],
+  keys: [],
 };
 
 const context: WebContext = {
@@ -43,6 +44,7 @@ const context: WebContext = {
   pending: () => [],
   peers: () => Promise.resolve([]),
   fleet: () => ({ self: "testhost", generatedAt: "2026-09-28T09:00:00.000Z", hosts: [], lastRuns: [], lastSweeps: [], openRuns: [], recentRuns: [] }),
+  keys: () => ({ host: "testhost", providers: [], workspaces: [], keys: [], unreadable: null }),
   workspaces: () => ({ self: "testhost", generatedAt: "2026-09-28T09:00:00.000Z", hosts: ["testhost"], workspaces: [], mirrorFailures: [] }),
 };
 

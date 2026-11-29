@@ -85,6 +85,7 @@ const RESERVED_ARGS: readonly string[] = [
   "--model",
   "--fallback-model",
   "--max-turns",
+  "--max-budget-usd",
   "--effort",
   "--permission-mode",
   "--permission-prompts",
@@ -200,6 +201,8 @@ function buildArgv(input: PlanInput, settings: string, mode: "headless" | "inter
   if (input.sessionId !== undefined) argv.push("--resume", input.sessionId);
   if (profile.model !== undefined && profile.model !== "") argv.push("--model", profile.model);
   if (mode === "headless") argv.push("--max-turns", String(profile.maxTurns ?? DEFAULT_MAX_TURNS));
+  // `max_usd` (0.146.0): Claude Code stops a print-mode session at this spend; the flag works with -p only.
+  if (mode === "headless" && profile.maxUsd !== undefined) argv.push("--max-budget-usd", String(profile.maxUsd));
   if (profile.effort !== undefined) argv.push("--effort", profile.effort);
   if (profile.permissions === "skip") argv.push("--dangerously-skip-permissions");
   else {
@@ -376,6 +379,8 @@ export const claudeHarness: HarnessAdapter = {
     const facts: ResultFacts = { result };
     if (result !== null && isJsonText(result.session_id)) facts.sessionId = result.session_id;
     if (result !== null && isJsonNumber(result.total_cost_usd)) facts.costUsd = result.total_cost_usd;
+    if (result !== null && isJsonNumber(result.num_turns)) facts.turns = result.num_turns;
+    if (result !== null && isJsonNumber(result.duration_ms)) facts.durationMs = result.duration_ms;
     return facts;
   },
 

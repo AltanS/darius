@@ -36,6 +36,8 @@ export interface LaunchPlan {
   timeoutMs: number;
   /** The argv of the sandbox to run the harness in (src/core/sandbox.ts), when it is masked. */
   sandbox?: readonly string[] | undefined;
+  /** What the child reads on stdin, then end of file; absent: no stdin. A boxed key run's secret hand-over. */
+  stdin?: string | undefined;
 }
 
 export interface LaunchResult {
@@ -131,12 +133,16 @@ export async function launchHeadless(plan: LaunchPlan): Promise<LaunchResult> {
   let timedOut = false;
   let spawnError: string | undefined;
   const [program = plan.bin, ...args] = launchLine(plan);
-  const child = spawn(program, args, {
-    cwd: plan.cwd,
-    env: plan.env,
-    detached: true,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const options = { cwd: plan.cwd, env: plan.env, detached: true };
+  const child =
+    plan.stdin === undefined ? spawn(program, args, { ...options, stdio: ["ignore", "pipe", "pipe"] }) : spawn(program, args, { ...options, stdio: ["pipe", "pipe", "pipe"] });
+  // The secret hand-over of a boxed key run (src/core/box-inside.ts): written once, then the pipe closes.
+  if (plan.stdin !== undefined && child.stdin !== null) {
+    child.stdin.on("error", () => {
+      // A harness that exits before it reads stdin closes the pipe; its exit says what happened.
+    });
+    child.stdin.end(plan.stdin);
+  }
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
   child.stdout.on("data", (chunk: string) => {

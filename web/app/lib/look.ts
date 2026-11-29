@@ -53,7 +53,7 @@ const LEADS = { waits: "Waits for your answer", failed: "Failed", late: "Late" }
 const PROBLEM_STATES = { waits: "waits", failed: "failed", late: "late" } as const satisfies Record<RitualProblem, StateKey>;
 
 /** The state of each problem of a machine itself. */
-const CAUSE_STATES = { unreachable: "offline", retired: "quiet", version: "late", sandbox: "failed", "backup-stale": "late", "backup-failed": "failed" } as const satisfies Record<AttentionKey, StateKey>;
+const CAUSE_STATES = { unreachable: "offline", retired: "quiet", version: "late", sandbox: "failed", "backup-stale": "late", "backup-failed": "failed", key: "failed" } as const satisfies Record<AttentionKey, StateKey>;
 
 /** "complete" reads "completed", "abandoned" reads "was abandoned". */
 function endedPhrase(outcome: string | null): string {
@@ -74,7 +74,7 @@ function runTarget(placed: PlacedRitual): Target | null {
 }
 
 function anchor(...words: string[]): string {
-  return ["look", ...words].join("-").replaceAll(/[^A-Za-z0-9_-]+/gu, "_");
+  return ["look", ...words].filter((word) => word !== "").join("-").replaceAll(/[^A-Za-z0-9_-]+/gu, "_");
 }
 
 /** Since when a late ritual is late: its due time, or the start of its due day; null when it is not late. */
@@ -160,18 +160,29 @@ export function reasonParts(reasons: readonly string[], ws: string, capitalFirst
   return { parts, glossed, more };
 }
 
+/** A budget that is used up is a wait for you; the other key problems are failures. */
+function causeState(item: Attention): StateKey {
+  return item.row?.state === "budget" ? "attention" : CAUSE_STATES[item.key];
+}
+
+/** The next step of a machine item: from the Machines page, the machine; for a key of this machine, the Keys page where every fix is. */
+function machineAction(machine: string, item: Attention, page: "machines" | "machine"): LookItem["action"] {
+  if (item.row?.self === true) return { text: "Open the keys", to: { to: "host", page: "settings/keys" } };
+  return page === "machine" ? null : { text: "Open machine", to: { to: "machine", host: machine, hash: "look" } };
+}
+
 function machineItem(machine: string, item: Attention, page: "machines" | "machine"): LookItem {
   return {
     kind: "machine",
     machine,
     cause: item.key,
-    id: anchor(machine, item.key),
+    id: anchor(machine, item.key, item.row?.provider ?? "", item.row?.workspace ?? ""),
     lead: item.lead,
-    state: CAUSE_STATES[item.key],
+    state: causeState(item),
     subject: null,
     parts: [plain(item.text)],
     command: item.command,
-    action: page === "machine" ? null : { text: "Open machine", to: { to: "machine", host: machine, hash: "look" } },
+    action: machineAction(machine, item, page),
     glossed: item.key === "sandbox" ? ["sandboxCheck"] : [],
   };
 }
@@ -246,6 +257,7 @@ const NEED_WORDS = {
   stuck: { term: "run", icon: STATE_MARKS.stuck.icon, state: "stuck", after: false, section: "runs" },
   vigil: { term: "vigil", icon: null, state: "flagged", after: false, section: "vigils" },
   candle: { term: "candle", icon: null, state: "lit", after: false, section: "candles" },
+  key: { term: "key", icon: STATE_MARKS.failed.icon, state: "to fix", after: true, section: null },
   unreadable: { term: null, icon: null, state: null, after: false, section: null },
 } as const satisfies Record<NeedPart["kind"], { term: TermKey | null; icon: GlyphName | null; state: string | null; after: boolean; section: Section | null }>;
 
@@ -257,7 +269,8 @@ const NEED_WORDS = {
 export function needItems(parts: readonly NeedPart[], ws: string): CountItem[] {
   return parts.map((part) => {
     const words = NEED_WORDS[part.kind];
-    const to: Target | null = words.section === null ? null : { to: "section", ws, section: words.section };
+    // A key has no list of its own among the sections: its fix is on the Keys page.
+    const to: Target | null = part.kind === "key" ? { to: "host", page: "settings/keys" } : words.section === null ? null : { to: "section", ws, section: words.section };
     if (words.term === null) return { kind: part.kind, count: part.count, term: null, icon: null, state: null, after: false, text: `${String(part.count)} ${part.count === 1 ? "unreadable store" : "unreadable stores"}`, to };
     return { kind: part.kind, count: part.count, term: words.term, icon: words.icon, state: words.state, after: words.after, text: termPhrase({ key: words.term, count: part.count, state: words.state, after: words.after }), to };
   });
@@ -309,6 +322,7 @@ const PROBLEM_WORDS = {
   sandbox: (machine) => `${machine} failed its sandbox check`,
   "backup-stale": (machine) => `The backup of ${machine} is stale`,
   "backup-failed": (machine) => `The last backup of ${machine} failed`,
+  key: (machine) => `A key of ${machine} needs a look`,
 } as const satisfies Record<AttentionKey, (machine: string) => string>;
 
 /** At most this many machine problems are named one sentence each; more are one sentence that names the machines. */

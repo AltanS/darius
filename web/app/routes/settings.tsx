@@ -1,7 +1,7 @@
 /**
  * The settings page: how this browser shows darius, and the backups of this
  * host. It is a layout: the title, a row of tabs and the tab that is open.
- * The tabs are routes (General, Notifications, Backups, About), so each has
+ * The tabs are routes (General, Notifications, Backups, Keys, About), so each has
  * an address and loads only its own data.
  */
 
@@ -22,6 +22,7 @@ const TABS: readonly TabSpec[] = [
   { page: "settings", label: "General", end: true },
   { page: "settings/notifications", label: "Notifications", end: false },
   { page: "settings/backups", label: "Backups", end: false },
+  { page: "settings/keys", label: "Keys", end: false },
   { page: "settings/about", label: "About", end: false },
 ];
 
@@ -30,7 +31,7 @@ export default function SettingsLayout(): React.ReactNode {
     <div className="st">
       <header className="page-head st-head">
         <h1 className="page-title">Settings</h1>
-        <p className="lede">How darius looks on this device, and how this machine backs up. The look stays in this browser.</p>
+        <p className="lede">How darius looks on this device, how this machine backs up, and which keys it holds. The look stays in this browser.</p>
       </header>
       <nav aria-label="Settings sections" className="st-tabs">
         {TABS.map(({ page, label, end }) => (

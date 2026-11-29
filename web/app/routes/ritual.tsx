@@ -19,6 +19,7 @@ import { Report } from "../components/board.tsx";
 import { ResultChips, ResultQuestions } from "../components/result.tsx";
 import { Questions, RunList } from "../components/runs.tsx";
 import { Chips, Facts, Fold, Section, TitleText } from "../components/ui.tsx";
+import { costLast30Days, costNumber } from "../lib/cost.ts";
 import { markOf, ritualHeadline, ritualHeadlineLinks } from "../lib/detail-marks.ts";
 import { stateLabel } from "../lib/state-marks.ts";
 import { useClock } from "../lib/clock.tsx";
@@ -74,6 +75,7 @@ export function loader({ context, params, request }: Route.LoaderArgs) {
   const pending = context.pending(ritual.project).filter((start) => start.ritual === params.slug && start.state !== "started");
   const clock = { offset: status.utcOffset };
   return {
+    cost30: costLast30Days(ritual.runs, Date.parse(status.generatedAt)),
     ritual,
     held,
     finished,
@@ -213,7 +215,7 @@ function modeText(mode: string): string {
 }
 
 export default function Ritual({ loaderData }: Route.ComponentProps): React.ReactNode {
-  const { ritual, held, finished, next, asks, report, canWrite, nextRun, activity, pending, olderHref, isCapped, allRuns, decision, notes } = loaderData;
+  const { cost30, ritual, held, finished, next, asks, report, canWrite, nextRun, activity, pending, olderHref, isCapped, allRuns, decision, notes } = loaderData;
   const { row, policy, project } = ritual;
   const manual = isManual(row);
   const runs = ritual.runs.map((run) => ({ ...run, project, label: row.title, slug: row.slug, kind: "ritual" as const, manual }));
@@ -355,6 +357,12 @@ export default function Ritual({ loaderData }: Route.ComponentProps): React.Reac
                       Git owns this definition. To change it, edit <code className="inline-code">.darius.toml</code> and commit. Pause, resume, machine and due stay with <code className="inline-code">darius ritual set</code>.
                     </p>
                   ) : null}
+                </Fold>
+              )}
+              {cost30 === null ? null : (
+                <Fold summary="Cost" open>
+                  <FactsTable facts={[{ label: "Cost, last 30 days", value: { kind: "text", text: `${costNumber(cost30)} USD` } }]} />
+                  <p className="rail-note">The sum of what keys paid for the runs of this ritual. A plan run is not billed and is not counted.</p>
                 </Fold>
               )}
               <Fold summary="How it runs" open>

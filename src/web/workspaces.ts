@@ -17,11 +17,11 @@ import { loadConfigIfPresent } from "../core/config.ts";
 import { RETIRED_AFTER_MS } from "../core/host-versions.ts";
 import { hostId, readLedger } from "../core/ledger.ts";
 import { readMirrorFailures } from "../core/mirror.ts";
-import type { JsonValue, LedgerLine } from "../core/model.ts";
+import type { LedgerLine } from "../core/model.ts";
 import { openProject } from "../core/store.ts";
 import { HOST_VERSION_TYPE, SYNC_WHO } from "../core/sync.ts";
 import { readTreeConflicts } from "../core/tree-conflicts.ts";
-import { checkoutDir, LINKED_LINE } from "../core/workdir.ts";
+import { checkoutDir, checkoutHosts } from "../core/workdir.ts";
 import type { FleetDjinn, FleetMirrorFailure, FleetWorkspace, FleetWorkspaces, HostStatus, ProjectStatus, RitualRow, WorkspaceCounts, WorkspacePlace } from "./api.ts";
 import { collectCandleRows } from "./candles.ts";
 import { runStates } from "./fleet.ts";
@@ -201,10 +201,6 @@ function isHousekeeping(line: LedgerLine): boolean {
   return line.type === HOST_VERSION_TYPE || line.type.startsWith("alert.") || line.who === SYNC_WHO;
 }
 
-function isText(value: JsonValue | undefined): value is string {
-  return typeof value === "string" && value !== "";
-}
-
 /** The newest run of each ritual and its failed streak, from the ritual's own runs (not the newest 20 of the project). */
 export function ritualRuns(lines: readonly LedgerLine[]): RitualRuns[] {
   const bySlug = new Map<string, ReturnType<typeof runStates>>();
@@ -226,9 +222,9 @@ export function ritualRuns(lines: readonly LedgerLine[]): RitualRuns[] {
   });
 }
 
-/** The hosts that hold a workspace: a checkout where a host linked it (or imported it), a copy where a host only wrote lines. */
+/** The hosts that hold a workspace: a checkout where a host linked it (or imported it) and has not unlinked it since, a copy where a host only wrote lines or unlinked it. */
 export function placesFromLedger(lines: readonly LedgerLine[], self: string, selfCheckout: boolean): Omit<WorkspacePlace, "pinned">[] {
-  const checkouts = new Set(lines.filter((line) => (line.type === LINKED_LINE && isText(line.path)) || (line.type === "import" && isText(line.source))).map((line) => line.host));
+  const checkouts = checkoutHosts(lines);
   const writers = new Set(lines.map((line) => line.host));
   const others = [...writers, ...checkouts].filter((host, index, all) => host !== self && all.indexOf(host) === index);
   return [{ host: self, kind: selfCheckout ? "checkout" : "copy" }, ...others.map((host) => ({ host, kind: checkouts.has(host) ? ("checkout" as const) : ("copy" as const) }))];

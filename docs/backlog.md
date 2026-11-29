@@ -7,19 +7,18 @@ out of this file.
 
 ## Spend caps
 
-A limit on what unattended runs may spend, per project and per day. Off by default: a cap of `0`
-means no cap, so existing setups do not change when it ships.
+Partly built in 0.146.0 (see "Keys and cost" in the concept and `docs/keys.md`): cost is a
+`run.cost` line per harness exit, a key has a monthly budget (an alert at 80 percent, a block at
+100 percent), and a profile's `max_usd` caps one run. What is left:
 
-- **Where the limit lives:** a key in the repo's `.darius.toml`, next to `max_mode`, because it is
-  a limit and decision 9 lets the repo hold limits. For example `daily_usd = 0`. Maybe also a
-  store-wide default in `_global`.
-- **What it needs first:** cost tracking. Today a run's cost exists only in the batch report
-  (`RitualEntry.costUsd`, from Claude's `total_cost_usd`). A cap needs it in the ledger, for
-  example as `cost_usd` on `run.completed`, so that every host can add up one day's spend.
-- **How run-due uses it:** before a run, add up today's `cost_usd` for the project. At or over the
-  cap, skip the ritual with a new skip reason, `budget-exhausted`, which the report counts as news.
-- **Subscription note:** on a flat subscription `total_cost_usd` is the API-equivalent figure, not
-  a bill. A cap still limits how much of the shared usage window unattended runs may take.
+- **A cap per project and day,** for plan runs too: `daily_usd` in the repo's `.darius.toml`, next
+  to `max_mode`, because decision 9 lets the repo hold limits. Off by default (`0`). Before a run,
+  add up today's `run.cost` lines of the project; at or over the cap, skip with a new reason.
+- **A cap per ritual,** from the design's "Limits and backoff": a default USD limit per run,
+  checked before each model request. `max_usd` does this only for Claude Code's headless runs.
+- **Backoff:** three failed runs in a row with the same reason block the ritual, with one candle.
+- **Notional spend on the plan:** a plan run's `cost_source` is `notional`. A cap on it would limit
+  how much of the shared usage window unattended runs may take.
 
 ## Harnesses and surfaces
 

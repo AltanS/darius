@@ -32,7 +32,7 @@ import { delimiter, join } from "node:path";
 import { boxMarkerPath } from "./box-inside.ts";
 import { DEFAULT_RUN_SANDBOX, loadConfigIfPresent, type Config } from "./config.ts";
 import { isMaskedFile } from "./credentials.ts";
-import { configDir } from "./paths.ts";
+import { configDir, ensureKeysDir, KEYS_DIR_NAME } from "./paths.ts";
 import { errorMessage } from "../runtime.ts";
 
 /**
@@ -53,7 +53,6 @@ const PROBE_TIMEOUT_MS = 10_000;
 const BASE_ARGS: readonly string[] = ["--dev-bind", "/", "/"];
 /** What stays visible in the config dir: a run needs the host id and its checkout links. `config.toml` can hold `notify.webhook`, a URL that may act as a key; the gate's text rule is all that stands before it. */
 const KEPT_FILE = /^(?:config|links)\.toml(?:$|[.~])/u;
-const KEYS_DIR = "keys";
 /** Where a run's launcher writes what the report does not need. */
 const RUN_LOG = "run.log";
 const FIX = 'Install bubblewrap and allow unprivileged user namespaces, or set [run] sandbox = "off" in config.toml.';
@@ -111,10 +110,23 @@ function realEntry(path: string): { real: string; isFile: boolean; isDir: boolea
  * regular file directly in the config dir but config.toml, links.toml and
  * their backups, `<config>/keys/`, and `remote.credentials` wherever it lies.
  * `~/.ssh` and `~/.claude` stay: runs need ssh, and the harness its login.
+ *
+ * `<config>/keys/` (the API keys, docs/keys.md) is made here, mode 0700, when
+ * it is missing, and hidden as a whole on every launch, so a key that is set
+ * or renamed into place while the run goes on is never visible inside it. A
+ * folder that cannot be made is still listed: the box then fails to build and
+ * the ritual skips as box-broken, it never runs with the folder in view.
  */
 export function maskedPaths(cfg: Config | null): MaskedPaths {
   const files = new Set<string>();
   const dirs = new Set<string>();
+  let keys = join(configDir(), KEYS_DIR_NAME);
+  try {
+    keys = realEntry(ensureKeysDir())?.real ?? keys;
+  } catch {
+    // Listed as written: a tmpfs on a path that cannot be made fails the launch, closed.
+  }
+  dirs.add(keys);
   let names: string[] = [];
   try {
     names = readdirSync(configDir());
@@ -125,7 +137,6 @@ export function maskedPaths(cfg: Config | null): MaskedPaths {
     if (KEPT_FILE.test(name)) continue;
     const entry = realEntry(join(configDir(), name));
     if (entry?.isFile === true) files.add(entry.real);
-    if (entry?.isDir === true && name === KEYS_DIR) dirs.add(entry.real);
   }
   const credentials = cfg?.remote === undefined ? undefined : realEntry(cfg.remote.credentials);
   if (credentials?.isFile === true) files.add(credentials.real);

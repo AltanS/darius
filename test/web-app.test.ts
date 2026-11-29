@@ -14,7 +14,7 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { ActivityEntry, Acknowledgement, BackupsStatus, FleetView, HostLive, PeerHost, FindingRow, CandleDetail, CandleRow, FollowUpReadiness, HostStatus, MilestoneDetail, PendingPollEntry, PendingStart, ProjectStatus, RitualDetail, RitualRow, RunDetail, RunResult, ResultQuestion, RunOrigin, RunResultSummary, RunRow, SystemStatus, VigilDetail, VigilRow, WebContext, WebHandler, WorkspaceIcon } from "../src/web/api.ts";
+import type { ActivityEntry, Acknowledgement, BackupsStatus, FleetView, HostLive, PeerHost, FindingRow, CandleDetail, CandleRow, FollowUpReadiness, HostStatus, KeysStatus, MilestoneDetail, PendingPollEntry, PendingStart, ProjectStatus, RitualDetail, RitualRow, RunDetail, RunResult, ResultQuestion, RunOrigin, RunResultSummary, RunRow, SystemStatus, VigilDetail, VigilRow, WebContext, WebHandler, WorkspaceIcon } from "../src/web/api.ts";
 
 const SANDBOX = mkdtempSync(join(tmpdir(), "darius-web-app-"));
 process.env.DARIUS_STATE_DIR = join(SANDBOX, "state");
@@ -46,6 +46,10 @@ function runRow(run: string, phase: RunRow["phase"], outcome: string | null): Ru
     followUpOf: null,
     startedBy: "timer",
     ackKind: null,
+    cost: null,
+    login: null,
+    key: null,
+    failure: null,
   };
 }
 
@@ -129,6 +133,22 @@ const STATUS: HostStatus = {
     { host: "testhost", self: true, backup: { state: "ok", lastOkAt: "2026-09-28T06:00:00.000Z", ageMs: 3 * 3600_000, name: "darius-testhost-20260928T060000Z.tar.gz", error: null, reason: null, bucket: "s3.example.com/backups" } },
     { host: "other-host", self: false, backup: null },
   ],
+  keys: [],
+};
+
+/** The keys of the fake store: one accepted key here for all workspaces, and one on host-b for a workspace. Placeholders, no real key. */
+const KEYS: KeysStatus = {
+  host: "testhost",
+  providers: [
+    { id: "anthropic", label: "Anthropic" },
+    { id: "openai", label: "OpenAI" },
+  ],
+  workspaces: ["demo"],
+  keys: [
+    { host: "testhost", self: true, provider: "anthropic", providerLabel: "Anthropic", workspace: null, label: "team", fingerprint: "a1b2c3d4e5f6", state: "accepted", words: "accepted, credit unknown", checkedAt: "2026-09-28T08:00:00.000Z", blockedUntil: null, budget: { monthlyUsd: 200, resetDay: 1, spendUsd: 40, nextReset: "2026-10-01T00:00:00.000Z" } },
+    { host: "host-b", self: false, provider: "openai", providerLabel: "OpenAI", workspace: "demo", label: "", fingerprint: "0f9e8d7c6b5a", state: "accepted", words: "accepted", checkedAt: "2026-09-28T07:00:00.000Z", blockedUntil: null, budget: null },
+  ],
+  unreadable: null,
 };
 
 function finding(key: string, extra: Partial<FindingRow>): FindingRow {
@@ -470,6 +490,7 @@ const context: WebContext = {
   peers: () => Promise.resolve(PEERS),
   fleet: () => FLEET,
   // From the status of the context it is called on, so a test that swaps the status swaps the fleet too.
+  keys: () => KEYS,
   workspaces() {
     const status = this.status();
     return buildWorkspaces({ self: "testhost", now: Date.parse(status.generatedAt), today: status.today, generatedAt: status.generatedAt, projects: status.projects, ledgers: [], litCandles: [], hosts: ["testhost", "host-b"], mirrorFailures: [] });
@@ -540,6 +561,7 @@ const PAGES: ReadonlyArray<readonly [string, readonly string[]]> = [
   ["/settings", ["Settings", "Appearance"]],
   ["/settings/notifications", ["Settings", "Notifications"]],
   ["/settings/backups", ["Settings", "Backups", "Back up now"]],
+  ["/settings/keys", ["Settings", "Keys", "1 key on this machine: 1 accepted.", "Keys on this machine", "team", "a1b2c3d4e5f6", "40.00 of 200 USD, resets on the 1st", "Add or replace a key", "Other machines", "host-b", "/machines/host-b"]],
   ["/settings/about", ["Settings", "About", "testhost"]],
   ["/w/demo/rituals/daily-report", ["Rules", "git fetch", "git push", "Be brief.", "Read the log", "darius due", "History", "report mode"]],
   [`/w/demo/runs/${DONE}`, ["Findings heading", "site-a", "2281", '<ol start="3">', "Run completed", "Run started by timer", "5 min", "Complete"]],
@@ -2098,10 +2120,10 @@ function settingsTab(body: string, href: string): string | null {
   return linkTo(body.slice(from, body.indexOf("</nav>", from)), href);
 }
 
-test("the settings tabs: a row of four, one lit, the other tabs' content not drawn", async () => {
+test("the settings tabs: a row of five, one lit, the other tabs' content not drawn", async () => {
   const general = (await get("/settings")).body;
-  const hrefs = [...general.slice(general.indexOf('aria-label="Settings sections"')).matchAll(/href="([^"]+)"/gu)].slice(0, 4).map((match) => match[1]);
-  assert.deepEqual(hrefs, ["/settings", "/settings/notifications", "/settings/backups", "/settings/about"], "the four tabs in order");
+  const hrefs = [...general.slice(general.indexOf('aria-label="Settings sections"')).matchAll(/href="([^"]+)"/gu)].slice(0, 5).map((match) => match[1]);
+  assert.deepEqual(hrefs, ["/settings", "/settings/notifications", "/settings/backups", "/settings/keys", "/settings/about"], "the five tabs in order");
   assert.ok(settingsTab(general, "/settings")?.includes('aria-current="page"'), "General is lit on /settings");
   assert.equal(settingsTab(general, "/settings/backups")?.includes("aria-current"), false, "Backups is not lit on /settings");
   for (const text of ["Appearance", "Default workspace"]) assert.ok(general.includes(text), `General shows: ${text}`);

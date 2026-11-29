@@ -3,7 +3,7 @@
  * the trail "Machines / name"; the name with its state and the "this
  * machine" mark; short sentences on what it runs and starts and what runs
  * now; the line that defines ritual and workspace; Needs a look (the
- * rituals, then the machine itself, one button each); one line of facts;
+ * rituals, then the machine itself, one button each); one line of facts (darius, up, load, sandbox check, last activity, last backup, keys);
  * the workspaces it runs (Why starts with the need-you count of Places) and
  * the copies it keeps; the rituals on schedule; what runs there now; its
  * recent runs. The page of this machine adds "Store and disks" (`/status`
@@ -32,6 +32,7 @@ import { Empty, Fold, Section } from "../components/ui.tsx";
 import { groupByWorkspace, LEGEND, type Group } from "../lib/fleet.ts";
 import { uptimeText } from "../lib/format.ts";
 import { copyRows, onSchedule, onScheduleCount, runsHereRows } from "../lib/lists.ts";
+import { machineKeys } from "../lib/keys.ts";
 import { lookItems } from "../lib/look.ts";
 import { machineAttention, machineFacts, machineRituals, machineSentence, type MachineFacts } from "../lib/machines.ts";
 import { needCounts } from "../lib/home.ts";
@@ -68,7 +69,7 @@ export async function loader({ context, params }: Route.LoaderArgs) {
   const open = peer?.live?.openRuns ?? fleet.openRuns.filter((run) => run.host === name).map(({ host: _host, ...run }) => run);
   const running: TitledRun[] = open.map((run) => Object.assign({ title: titleOf(run.project, run.item) }, run));
   const selfVersion = peers.find((entry) => entry.self)?.version ?? fleet.hosts.find((entry) => entry.self)?.version ?? null;
-  const facts = machineFacts({ name, peer: peer ?? undefined, host: host ?? undefined, workspaces, selfVersion });
+  const facts = machineFacts({ name, peer: peer ?? undefined, host: host ?? undefined, workspaces, selfVersion, keys: context.keys().keys });
   const asks = openAsks(projects);
   const rituals = machineRituals(name, workspaces, asks);
   return {
@@ -136,6 +137,7 @@ function RunGroups({ groups }: { groups: readonly Group<TitledRun>[] }): React.R
 /** One line of labelled values: darius, up, load, box check, last seen, last backup. */
 function FactsRow({ facts }: { facts: MachineFacts }): React.ReactNode {
   const backup = facts.backup === null ? null : backupWord(facts.backup.state);
+  const keys = machineKeys(facts.keys);
   return (
     <dl className="mp-facts">
       <div>
@@ -171,6 +173,18 @@ function FactsRow({ facts }: { facts: MachineFacts }): React.ReactNode {
             <>
               <StateMark {...badgeMark(backup)} /> <RelTime iso={facts.backup.lastOkAt} />
             </>
+          )}
+        </dd>
+      </div>
+      <div>
+        <dt>Keys</dt>
+        <dd>
+          {keys.count === 0 ? (
+            <span className="text-muted">{keys.text}</span>
+          ) : facts.self ? (
+            <Link to={href({ to: "host", page: "settings/keys" })}>{keys.text}</Link>
+          ) : (
+            keys.text
           )}
         </dd>
       </div>

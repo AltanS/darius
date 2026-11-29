@@ -16,7 +16,7 @@ import { lastDecision, nestRuns, runNotes, timelineDays } from "../web/app/lib/r
 import { filterSentence, runCounts, runMatches } from "../web/app/lib/runs-filter.ts";
 
 function run(id: string, startedAt: string, extra: Partial<RunRow> = {}): RunRow {
-  return { run: id, item: "ritual/report", phase: "closed", outcome: "complete", startedAt, endedAt: startedAt, who: "timer", questions: [], findingsSha: null, result: null, acknowledged: null, followUpOf: null, startedBy: "timer", ackKind: null, ...extra };
+  return { run: id, item: "ritual/report", phase: "closed", outcome: "complete", startedAt, endedAt: startedAt, who: "timer", questions: [], findingsSha: null, result: null, acknowledged: null, followUpOf: null, startedBy: "timer", ackKind: null, cost: null, login: null, key: null, failure: null, ...extra };
 }
 
 function entry(kind: ActivityEntry["kind"], at: string, extra: Partial<ActivityEntry> = {}): ActivityEntry {

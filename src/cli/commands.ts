@@ -20,6 +20,7 @@ import { candleCommand } from "./candle.ts";
 import { harnessCommand } from "./harness.ts";
 import { importCommand } from "./import.ts";
 import { initCommand } from "./init.ts";
+import { keyCommand } from "./key.ts";
 import { linkCommand } from "./link.ts";
 import { markerCommand } from "./marker.ts";
 import { milestoneCommand } from "./milestone.ts";
@@ -41,6 +42,7 @@ import { specCommand } from "./spec.ts";
 import { syncCommand } from "./sync.ts";
 import { treeCommand } from "./tree.ts";
 import { tuiCommand } from "./tui.ts";
+import { unlinkCommand } from "./unlink.ts";
 import { updateCommand } from "./update.ts";
 import { vigilCommand } from "./vigil.ts";
 import { workCommand } from "./work.ts";
@@ -54,7 +56,9 @@ const COMMANDS: readonly Command[] = [
   harnessCommand,
   importCommand,
   initCommand,
+  keyCommand,
   linkCommand,
+  unlinkCommand,
   markerCommand,
   milestoneCommand,
   onboardCommand,

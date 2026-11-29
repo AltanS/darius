@@ -37,7 +37,12 @@ export interface Whois {
 /** Asks tailscaled about one tailnet address; null when it does not know it. Throws when it cannot ask. */
 export type WhoisLookup = (address: string) => Promise<Whois | null>;
 
-/** `local` marks the loopback caller, "this host": any process here, so not a person the tailnet vouches for. */
+/**
+ * `local` marks the loopback caller, "this host": any process here, so not a person the
+ * tailnet vouches for. A process here can also call through this machine's own tailnet
+ * address and then passes as the owner of this node: the tailnet vouches for the machine,
+ * not for the process. Every process that runs as the operator is inside that boundary.
+ */
 export type Access = { allowed: true; who: string; local?: true } | { allowed: false; reason: string };
 
 const TAILSCALE_TIMEOUT_MS = 5_000;
