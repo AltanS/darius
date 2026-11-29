@@ -39,9 +39,9 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 
 import { appendLine, hostId, readLedger, type LedgerLineInput } from "../core/ledger.ts";
 import { costLine, RUN_COST, type CostFacts } from "../core/run-cost.ts";
@@ -61,6 +61,8 @@ import { boxLogin, boxSecretInput, decideLogin, harnessEnv, settleLogin, HARNESS
 export const CHECK_TIMEOUT_MS = 180_000;
 const VERSION_TIMEOUT_MS = 15_000;
 const CHECK_SLUG = "harness-check";
+/** The temp folder of a check starts with this. */
+const CHECK_DIR_PREFIX = "darius-harness-check-";
 
 export type CheckOutcome = "passed" | "failed" | "inconclusive";
 
@@ -94,6 +96,49 @@ export function readVersion(harness: HarnessAdapter, bin: string): { version: st
     return { error: `${bin} ${harness.versionArgs.join(" ")} gave no version (exit ${String(result.status ?? result.signal ?? "none")})` };
   }
   return { version };
+}
+
+// --- the session folder a check leaves (0.150.0) ------------------------------------------------
+
+/** The folders of `dir` and below, deepest first; undefined when anything in it is not a plain folder. */
+function emptyFolders(dir: string): string[] | undefined {
+  const found: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    if (!lstatSync(path).isDirectory()) return undefined;
+    const below = emptyFolders(path);
+    if (below === undefined) return undefined;
+    found.push(...below, path);
+  }
+  return found;
+}
+
+/**
+ * Removes the folder the harness kept for the check's temp dir `workDir` (Claude Code makes
+ * `<config>/projects/-tmp-darius-harness-check-XXXX` with an empty `memory` folder in it, even with
+ * `--no-session-persistence`), and nothing else. The path is built from the temp dir with the harness's own rule
+ * (`sessionFolder`); it must lie directly inside the harness's projects folder, its name must start with the
+ * encoded check prefix, it must be a real folder (no link), and it must hold nothing but empty folders: a file
+ * anywhere in it leaves it all where it is. Call it while `workDir` still exists, so its links resolve as they did
+ * for the harness. Quiet: it never throws and says nothing. Returns whether it removed the folder.
+ */
+export function removeEmptySessionFolder(harness: HarnessAdapter, input: { workDir: string; isBox: boolean }): boolean {
+  try {
+    const real = realpathSync(input.workDir);
+    if (!basename(real).startsWith(CHECK_DIR_PREFIX)) return false;
+    const own = harness.sessionFolder({ workDir: real, isBox: input.isBox });
+    const prefix = harness.sessionFolder({ workDir: join(dirname(real), CHECK_DIR_PREFIX), isBox: input.isBox });
+    if (own === undefined || prefix === undefined || own.root !== prefix.root) return false;
+    const name = relative(own.root, own.folder);
+    if (name === "" || name.includes("/") || name.startsWith("..") || !name.startsWith(relative(prefix.root, prefix.folder))) return false;
+    if (!lstatSync(own.folder).isDirectory()) return false;
+    const folders = emptyFolders(own.folder);
+    if (folders === undefined) return false;
+    for (const folder of [...folders, own.folder]) rmdirSync(folder);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // --- ledger -------------------------------------------------------------------------
@@ -204,11 +249,12 @@ export async function runHarnessCheck(input: {
   const ritual = checkRitual();
   const files = writeRunFiles(global.root, { project: global.name, run, ritual, body: "" }, "full");
   writeFileSync(files.prompt, CHECK_PROMPT);
-  const cwd = mkdtempSync(join(tmpdir(), "darius-harness-check-"));
+  const cwd = mkdtempSync(join(tmpdir(), CHECK_DIR_PREFIX));
   const marker = join(cwd, "marker");
   const subMarker = join(cwd, "marker-subagent");
   const check: HarnessCheck = { harness: harness.id, version, outcome: "inconclusive", subagents: "inconclusive", run, login: login.kind };
   let state: RunSandbox["state"] = "off";
+  const boxed = { isBox: false };
   try {
     const profile: ResolvedProfile = {
       harness: harness.id,
@@ -221,7 +267,8 @@ export async function runHarnessCheck(input: {
     // A key check has the spend limit of a key run (src/runner/login.ts).
     if (login.kind === "key") profile.maxUsd = login.limitUsd;
     const gate = gateCommand(files, harness);
-    const launch = harness.prepare({ ritual, run, files, profile, scope: "full", gate, message: checkMessage(marker, subMarker) });
+    // isEphemeral: the check runs in a temp dir, and Claude Code would keep a session folder for that path under its config dir, one per check.
+    const launch = harness.prepare({ ritual, run, files, profile, scope: "full", gate, message: checkMessage(marker, subMarker), isEphemeral: true });
     const env = buildEnv({ project: global.name, run, files, harness });
     // The same launch as a run, so the proof covers the mask (0.114.0) and the box (0.120.0).
     // The work dir stays writable in the box, though the ritual is in report mode: the proof is that the gate, not the mount, stops the marker.
@@ -238,6 +285,7 @@ export async function runHarnessCheck(input: {
     const checkLogin = login;
     const sandboxed = await withRunSandbox(request, async (sandbox): Promise<{ broken: string } | { result: LaunchResult }> => {
       state = sandbox.state;
+      boxed.isBox = sandbox.isBox;
       const broken = preflightGate(gate, harness, env, sandbox.gatePrefix);
       if (broken !== undefined) return { broken };
       const isBox = sandbox.state === "box";
@@ -292,6 +340,8 @@ export async function runHarnessCheck(input: {
       check.detail = `the gate failed its preflight: ${outcome.broken}`;
     }
   } finally {
+    // The harness keeps a folder for the temp dir even with no session on disk: remove that one folder while the dir still resolves.
+    removeEmptySessionFolder(harness, { workDir: cwd, isBox: boxed.isBox });
     rmSync(cwd, { recursive: true, force: true });
   }
   const line: LedgerLineInput = {

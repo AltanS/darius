@@ -9,12 +9,11 @@
  * candle index (src/core/candle-index.ts) derives the candle from them.
  */
 
-import { collectCandles, CANDLE_BLOWN_OUT, CANDLE_LIT } from "./candle-index.ts";
-import { appendLine } from "./ledger.ts";
+import { blowOutOwnCandle, lightCandle } from "./candle-light.ts";
 import { maskSecrets } from "./mask-secrets.ts";
 import { UsageError, type Vigil } from "./model.ts";
 import { clean, KEY_MAX, normalizeKey, SEVERITIES, TEXT_LIMITS, type Severity } from "./result.ts";
-import { putBlob, type Project } from "./store.ts";
+import type { Project } from "./store.ts";
 
 /** The key and the source of a vigil's candle are `vigil:<slug>`. */
 const PREFIX = "vigil:";
@@ -211,17 +210,15 @@ export function lightVigilCandle(project: Project, input: LightInput): void {
   const { header, failure, who } = input;
   if (header.candle === undefined) throw new Error(`vigil '${header.slug}' has no candle to light`);
   assertCandleKey(header.slug);
-  const bodySha = putBlob(project, vigilCandleBody(failure, input.vigilBody));
-  appendLine(project, {
+  lightCandle(project, {
     who,
-    type: CANDLE_LIT,
     key: vigilCandleKey(header.slug),
-    title: clean(header.title, TEXT_LIMITS.title),
+    title: header.title,
     severity: header.candle,
     source: vigilCandleKey(header.slug),
     deliver: header.candle_deliver,
     target: targetOf(failure),
-    body_sha: bodySha,
+    body: vigilCandleBody(failure, input.vigilBody),
   });
 }
 
@@ -238,11 +235,5 @@ export interface BlowOutInput {
  * inside the lock of the close that asks for it.
  */
 export function blowOutVigilCandle(project: Project, input: BlowOutInput): boolean {
-  const key = vigilCandleKey(input.slug);
-  return project.withLock((): boolean => {
-    const candle = collectCandles(project).find((candidate) => candidate.key === key);
-    if (candle === undefined || candle.status === "out" || candle.source !== key) return false;
-    appendLine(project, { who: input.who, type: CANDLE_BLOWN_OUT, key, note: input.note });
-    return true;
-  });
+  return blowOutOwnCandle(project, { key: vigilCandleKey(input.slug), who: input.who, note: input.note });
 }

@@ -187,7 +187,11 @@ export default function Run({ loaderData }: Route.ComponentProps): React.ReactNo
           </div>
         )}
         {stuck === null ? null : <p className="page-warn tone-late">{stuckText(stuck)}</p>}
-        {failureSentence(row.failure) === null ? null : <p className="page-warn tone-bad">{failureSentence(row.failure)}</p>}
+        {failureSentence(row.reason ?? row.failure) === null ? null : (
+          <p className="page-warn tone-bad">
+            <code>{row.reason ?? row.failure}</code> {failureSentence(row.reason ?? row.failure)}
+          </p>
+        )}
       </header>
 
       <div className="board">

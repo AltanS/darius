@@ -52,8 +52,9 @@ export function runHeadline(run: Pick<RunRow, "phase" | "outcome" | "acknowledge
 }
 
 /** What a ritual page says first: the run that waits, the failure, then the schedule. */
-export function ritualHeadline(row: Pick<RitualRow, "heldRun" | "openRun" | "failedToday" | "overdueDays" | "lifecycle">, asks: number, manual: boolean): string {
+export function ritualHeadline(row: Pick<RitualRow, "heldRun" | "openRun" | "failedToday" | "overdueDays" | "lifecycle"> & { blocked?: RitualRow["blocked"] }, asks: number, manual: boolean): string {
   const problems: string[] = [];
+  if (row.blocked !== undefined && row.blocked !== null) problems.push("three equal failures blocked it");
   if (row.heldRun !== null) problems.push("a run waits for your answer");
   else if (asks > 0) problems.push(`the last report asks ${questionsText(asks)}`);
   if (row.failedToday !== null && row.failedToday.acknowledged === null) problems.push("a run failed today");

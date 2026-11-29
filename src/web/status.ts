@@ -20,6 +20,7 @@ import { linkedDir } from "../core/links.ts";
 import { readMarker, type Marker } from "../core/marker.ts";
 import { maskSecrets } from "../core/mask-secrets.ts";
 import { ritualWarnings } from "../core/reconcile.ts";
+import { blockedRituals } from "../core/ritual-block.ts";
 import type { Document, JsonValue, LedgerLine, Profile, Ritual, Vigil } from "../core/model.ts";
 import { projectDir } from "../core/paths.ts";
 import { parseResult, readSummary } from "../core/result.ts";
@@ -27,6 +28,7 @@ import { addCost, RUN_COST } from "../core/run-cost.ts";
 import { GLOBAL_PROJECT, getBlobText, itemRef, listProjects, openProject, type Project } from "../core/store.ts";
 import { lastFailure, localToday, outputTail, plainOutput, readFailKind, vigilStatus } from "../core/sweep.ts";
 import { treeDir } from "../core/tree.ts";
+import { readReason } from "../runner/failure.ts";
 import { followUpOf, followUpsOf } from "../runner/follow-up.ts";
 import { failedToday, viewRun } from "../runner/run-due.ts";
 import { errorMessage } from "../runtime.ts";
@@ -112,6 +114,7 @@ export function runRows(ledger: readonly LedgerLine[]): RunRow[] {
         login: null,
         key: null,
         failure: null,
+        reason: null,
       };
       byRun.set(run, row);
     }
@@ -143,6 +146,7 @@ export function runRows(ledger: readonly LedgerLine[]): RunRow[] {
       row.findingsSha = text(line.findings_sha);
       row.result = readSummary(line.result);
       row.failure = text(line.failure);
+      row.reason = row.outcome === "failed" ? readReason(line) : null;
     }
   }
   return [...byRun.values()].toSorted((left, right) => right.startedAt.localeCompare(left.startedAt));
@@ -205,10 +209,12 @@ function ritualRows(project: Project, ledger: LedgerLine[], now: Date, checkout:
   // One pass over the ledger for all rituals: `ritualState` and `failedToday` read only these groups.
   const byItem = linesBy(ledger, "item");
   const byRun = linesBy(ledger, "run");
+  const blocks = new Map(blockedRituals(ledger, hostId()).map((block) => [block.slug, block]));
   return slugs.flatMap((slug) => {
     const doc = project.readItem<Ritual>("ritual", slug);
     if (doc === null) return [];
     const itemLines = byItem.get(`ritual/${slug}`) ?? [];
+    const block = blocks.get(slug);
     const state = ritualState(doc, byItem.get(`ritual/${doc.header.slug}`) ?? [], { now });
     const { header } = doc;
     return [
@@ -239,6 +245,7 @@ function ritualRows(project: Project, ledger: LedgerLine[], now: Date, checkout:
         timeout: header.timeout ?? null,
         nextDueAt: state.nextDueAt ?? null,
         warnings: ritualWarnings(doc, state.lifecycle, marker),
+        blocked: block === undefined ? null : { reason: block.reason, since: block.since },
       },
     ];
   });

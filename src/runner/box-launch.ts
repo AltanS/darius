@@ -147,6 +147,11 @@ export interface RunSandbox {
   prefix: readonly string[] | undefined;
   /** The argv in front of the gate preflight: the same sandbox, and in the box a scope unit of its own. */
   gatePrefix: readonly string[] | undefined;
+  /**
+   * The same prefix again with a scope unit of its own (0.150.0), for the next spawn after the preflight: two spawns must not
+   * share one unit name. Absent where the prefix has no scope (no box, or no slice): `gatePrefix` serves again.
+   */
+  freshGatePrefix?: () => readonly string[] | undefined;
   /** In the box: a surface that cannot prove it must end the launch, not go on. */
   isBox: boolean;
   /** The marker's `sandbox = "off"` took this launch out of the host's box (0.124.0); the run's start line records it. */
@@ -166,6 +171,8 @@ export interface OpenBox {
   prefix: string[];
   /** The gate preflight's prefix: the same box, in a scope unit of its own. */
   gatePrefix: string[];
+  /** `gatePrefix` with a new scope unit (`RunSandbox.freshGatePrefix`). */
+  freshGatePrefix: () => string[];
   /** The bwrap argv alone, with no scope in front. */
   layout: string[];
   scope: BoxScope;
@@ -400,6 +407,7 @@ export async function openBox(request: SandboxRequest): Promise<OpenBox> {
   return {
     prefix: launchPrefix(scope, run, harnessArgv),
     gatePrefix: launchPrefix(scope, run, plan.argv),
+    freshGatePrefix: () => launchPrefix(scope, run, plan.argv),
     layout: plan.argv,
     scope,
     policy,
@@ -639,7 +647,7 @@ async function inBox<T>(request: SandboxRequest, held: { workDir: string; lock: 
     held.lock.release();
   });
   try {
-    return { ran: await body({ state: "box", prefix: box.prefix, gatePrefix: box.gatePrefix, isBox: true, isRitualOff: false }) };
+    return { ran: await body({ state: "box", prefix: box.prefix, gatePrefix: box.gatePrefix, freshGatePrefix: box.freshGatePrefix, isBox: true, isRitualOff: false }) };
   } finally {
     await finish();
     untrack();

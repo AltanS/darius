@@ -83,6 +83,8 @@ test("every kind of the union has an entry, with its who, actor and links", () =
     ["candle-relit", [line("candle.relit", "robin", { key: "cert" })]],
     ["ritual-lifecycle", [line("ritual.lifecycle", "robin", { item: RITUAL, state: "paused" })]],
     ["ritual-rescheduled", [line("ritual.rescheduled", "robin", { item: RITUAL, due: "2026-10-20" })]],
+    ["ritual-blocked", [line("ritual.blocked", "timer", { item: RITUAL, reason: "no-hand-in", runs: [] })]],
+    ["ritual-unblocked", [line("ritual.unblocked", "robin", { item: RITUAL, block_host: "host-b" })]],
   ];
   const seen = new Set<ActivityKind>();
   for (const [kind, lines] of cases) {
@@ -94,7 +96,7 @@ test("every kind of the union has an entry, with its who, actor and links", () =
     assert.ok(entry.text.includes(entry.who) || kind === "run-failed" || kind === "run-completed" || kind === "run-held", `${kind}: ${entry.text}`);
     seen.add(kind);
   }
-  assert.equal(seen.size, 25, "the union has 25 kinds, each tried once");
+  assert.equal(seen.size, 27, "the union has 27 kinds, each tried once");
   const source = readFileSync(new URL("../src/web/api.ts", import.meta.url), "utf8");
   for (const kind of seen) assert.ok(source.includes(`"${kind}"`), `${kind} is in the union`);
 });

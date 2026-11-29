@@ -44,8 +44,10 @@ import { isAbsolute, join, resolve } from "node:path";
 import { OLD_HARNESS_ENV_PATH } from "../core/box-inside.ts";
 import { loadConfigIfPresent } from "../core/config.ts";
 import { PROVIDERS } from "../core/key-providers.ts";
+import { UsageError } from "../core/model.ts";
 import type { Policy } from "../core/model.ts";
 import { claudeDir, configDir } from "../core/paths.ts";
+import { parseArgs } from "../cli/args.ts";
 import type { ToolCall } from "./contract.ts";
 
 /** What `policy.json` holds; `darius policy-check` reads it back. */
@@ -702,13 +704,7 @@ const LOGIN_READ_VERB = /^(?:--json |--project[= ]\S+ )*(?:show|--help|-h)(?: |$
  * well (DARIUS_RUN).
  */
 export function changesLogin(command: string): boolean {
-  const plain = plainShell(command);
-  for (const match of plain.matchAll(LOGIN_WORD)) {
-    const words = (plain.slice(match.index + "login".length).split(SHELL_BREAK)[0] ?? "").trim();
-    if (LOGIN_READ_VERB.test(words)) continue;
-    if (DARIUS_BEFORE.test(plain.slice(0, match.index))) return true;
-  }
-  return false;
+  return bothReadings(command).some((plain) => changesDefault(plain, LOGIN_WORD, LOGIN_READ_VERB));
 }
 
 /** The word `watch` as a darius verb, not `watch ls` of procps (that needs `darius` right before it) or `darius run watch`. */
@@ -723,13 +719,79 @@ const WATCH_READ_VERB = /^(?:--json |--project[= ]\S+ )*(?:show|--help|-h)(?: |$
  * which runs get a viewer. The CLI refuses inside a run as well (DARIUS_RUN).
  */
 export function changesWatch(command: string): boolean {
-  const plain = plainShell(command);
-  for (const match of plain.matchAll(WATCH_WORD)) {
-    const words = (plain.slice(match.index + "watch".length).split(SHELL_BREAK)[0] ?? "").trim();
-    if (WATCH_READ_VERB.test(words)) continue;
+  return bothReadings(command).some((plain) => changesDefault(plain, WATCH_WORD, WATCH_READ_VERB));
+}
+
+/** A bare `--` as a word: after it the CLI sees no `--help` or `-h`, so a read word after it is no read. */
+const BARE_DOUBLE_DASH = /(?:^| )--(?: |$)/u;
+
+/**
+ * The shared body of changesLogin, changesWatch and changesCollie on one reading of the line: true when `word` comes
+ * right after `darius` or the CLI entry and the words up to the end of the command are no read (`read`). A bare
+ * `--` makes them no read, because the CLI stops looking for help there (`darius watch --project -- --help set hc`).
+ */
+function changesDefault(plain: string, word: RegExp, read: RegExp): boolean {
+  for (const match of plain.matchAll(word)) {
+    const words = (plain.slice(match.index + match[0].length).split(SHELL_BREAK)[0] ?? "").trim();
+    if (read.test(words) && !BARE_DOUBLE_DASH.test(words)) continue;
     if (DARIUS_BEFORE.test(plain.slice(0, match.index))) return true;
   }
   return false;
+}
+
+/** The word `ritual` as a darius verb (it needs `darius` right before it, so `grep -n ritual src/cli/ritual.ts` passes). */
+const RITUAL_WORD = /\britual(?=[ ;&|()`<>]|$)/gu;
+/** The verbs of `darius ritual` a run may use. `unblock` is not one: a run must not lift a stop darius put on it. Every other verb of the CLI is here, and the gate denies what it must elsewhere (`reconcile --force`, a candle, a follow-up). */
+const RITUAL_RUN_VERBS: ReadonlySet<string> = new Set(["add", "list", "show", "set", "pause", "resume", "retire", "reconcile", "export"]);
+
+/** True when the CLI prints help for these words and runs nothing: a `--help` or `-h` before any bare `--` (helpAsk in src/cli.ts). */
+function asksHelp(words: readonly string[]): boolean {
+  for (const word of words) {
+    if (word === "--") return false;
+    if (word === "--help" || word === "-h") return true;
+  }
+  return false;
+}
+
+/**
+ * The verb the CLI reads from the words after `ritual`: the first positional word of the CLI's own parser
+ * (src/cli/args.ts), so a flag takes the next word exactly when the CLI says so (`--note list unblock x` has the verb
+ * `unblock`). Undefined when the parser refuses the words: then the CLI runs nothing.
+ */
+function ritualVerb(words: readonly string[]): string | undefined {
+  try {
+    return parseArgs([...words]).positional[0];
+  } catch (error) {
+    if (error instanceof UsageError) return undefined;
+    throw error;
+  }
+}
+
+/** changesRitualBlock on one reading of the line. */
+function liftsRitualBlock(plain: string): boolean {
+  for (const match of plain.matchAll(RITUAL_WORD)) {
+    if (!DARIUS_BEFORE.test(plain.slice(0, match.index))) continue;
+    const words = (plain.slice(match.index + "ritual".length).split(SHELL_BREAK)[0] ?? "").trim().split(" ").filter((word) => word !== "");
+    if (words.includes("unblock")) return true;
+    if (asksHelp(words)) continue;
+    const verb = ritualVerb(words);
+    if (verb !== undefined && RITUAL_RUN_VERBS.has(verb)) continue;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * True when the line may lift the block that three equal failures put on a ritual (`darius ritual unblock`,
+ * 0.150.0), under any prefix. Built as changesCollie, with the list turned round: the word `ritual` right after
+ * `darius` or the CLI entry, and the words up to the end of the command. The word `unblock` anywhere in them is
+ * denied. Else the line passes when the CLI would print help, or when the verb the CLI's parser reads is one a run
+ * may use (`RITUAL_RUN_VERBS`). Anything else is denied: a verb built by the shell (`$V`, `$(echo unblock)`, a pipe
+ * into `xargs darius ritual`) and an unknown word. Both readings of the line must pass (bothReadings). A false match
+ * is only a deny. The CLI refuses inside a run as well (DARIUS_RUN).
+ */
+export function changesRitualBlock(command: string): boolean {
+  return bothReadings(command).some((plain) => liftsRitualBlock(plain));
 }
 
 /** The word `collie` as a darius verb, not the Collie app's own CLI (`collie durable attach ...`: that needs `darius` right before it). */
@@ -743,13 +805,7 @@ const COLLIE_READ_VERB = /^(?:--json |--project[= ]\S+ )*(?:status|--help|-h)(?:
  * passes. A run must not choose what the phone shows. The CLI refuses inside a run as well (DARIUS_RUN).
  */
 export function changesCollie(command: string): boolean {
-  const plain = plainShell(command);
-  for (const match of plain.matchAll(COLLIE_WORD)) {
-    const words = (plain.slice(match.index + "collie".length).split(SHELL_BREAK)[0] ?? "").trim();
-    if (COLLIE_READ_VERB.test(words)) continue;
-    if (DARIUS_BEFORE.test(plain.slice(0, match.index))) return true;
-  }
-  return false;
+  return bothReadings(command).some((plain) => changesDefault(plain, COLLIE_WORD, COLLIE_READ_VERB));
 }
 
 /**
@@ -775,6 +831,36 @@ export function forwardsRun(command: string): boolean {
 /** The line without quotes, backslashes and `$` (so `$'follow-up'` reads as `follow-up`), runs of blanks as one space: what the shell would read as words. */
 function plainShell(command: string): string {
   return command.replaceAll(/["'\\$]/gu, "").replaceAll(/\s+/gu, " ");
+}
+
+/** A long flag and its quoted value (`--who 'a b'`, `--project="a b"`). A short flag is not matched: `bash -c 'darius ...'` holds a command. */
+const LONG_FLAG_QUOTED = /(--[\w-]+(?:=|\s+))(?:'([^']*)'|"([^"]*)")/gu;
+/** A long flag and an unquoted value with an escaped blank in it (`--who=a\ b`). `\\` is a backslash and ends nothing. */
+const LONG_FLAG_ESCAPED = /(--[\w-]+(?:=|\s+))((?:\\.|[^\s"'\\])*\\ (?:\\.|[^\s"'\\])*)/gu;
+/** Stands for a blank inside a flag value, so `\S` still matches it. */
+const GLUED_BLANK = "\u0001";
+
+function keepQuotedTogether(_whole: string, flag: string, single: string | undefined, double: string | undefined): string {
+  return `${flag}${(single ?? double ?? "").replaceAll(/\s/gu, GLUED_BLANK)}`;
+}
+
+function keepEscapedTogether(_whole: string, flag: string, value: string): string {
+  return `${flag}${value.replaceAll(/\\./gu, (pair) => (pair === "\\ " ? GLUED_BLANK : pair))}`;
+}
+
+/**
+ * The line as plainShell reads it, but a blank inside a long flag's value is no word break: `--who 'a b'`,
+ * `--project="a b"`, `--who=a\ b`. This reading does not follow the shell's quotes (a `'` inside `"..."` can pair
+ * with a later one), so it never stands alone: a rule tests it beside plainShell and denies when either matches
+ * (bothReadings). It can only add a deny.
+ */
+function gluedShell(command: string): string {
+  return plainShell(command.replaceAll(LONG_FLAG_QUOTED, keepQuotedTogether).replaceAll(LONG_FLAG_ESCAPED, keepEscapedTogether));
+}
+
+/** Both readings of the line, plainShell first. A rule that tests both denies when either matches. */
+function bothReadings(command: string): readonly string[] {
+  return [plainShell(command), gluedShell(command)];
 }
 
 /**
@@ -1290,7 +1376,7 @@ function hold(reason: string): GateDecision {
  * (isGranted) passes the hold list, `may` and the report-mode verbs; a run
  * that is held stays held (decide checks that first). A line that starts a
  * follow-up, writes a candle (0.107.0), writes or tests the email channel
- * (0.109.0), calls `darius key` or `darius login set|unset` (0.147.0), names a secret path or a web write path (0.114.0, both only
+ * (0.109.0), calls `darius key` or `darius login set|unset` (0.147.0), lifts a ritual's block with `darius ritual unblock` (0.150.0), names a secret path or a web write path (0.114.0, both only
  * heuristics for a confused run) or clears the run's markers is denied in
  * every run, whatever `may` says (0.47.1).
  */
@@ -1310,6 +1396,7 @@ function decideShell(command: string, policy: RunPolicy, scope: GateScope, call:
   if (callsKey(command)) return deny(`a run never uses darius key; API keys are for a person, outside the run: ${clip(command)}`);
   if (changesLogin(command)) return deny(`a run never changes the login default; a person does, outside the run: ${clip(command)}`);
   if (changesWatch(command)) return deny(`a run never changes the watch default; a person does, outside the run: ${clip(command)}`);
+  if (changesRitualBlock(command)) return deny(`a run never lifts the block on a ritual; a person does, outside the run: ${clip(command)}`);
   if (changesCollie(command)) return deny(`a run never changes the Collie agent's switch; a person does, outside the run: ${clip(command)}`);
   if (readsKeyVariable(command)) return deny(`a run does not read its API key from the environment; the harness uses it, and the run needs nothing more: ${clip(command)}`);
   if (namesSecretPath(command, secrets)) return deny(`a run does not read secret paths; use a darius verb, or report what is missing in the result block: ${clip(command)}`);

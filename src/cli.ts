@@ -32,6 +32,7 @@ import { boxDoctorLines } from "./runner/box-check.ts";
 import { keyDoctorLines } from "./core/key-doctor.ts";
 import { planDoctorLines } from "./runner/plan-login.ts";
 import { watchDoctorLines } from "./cli/watch.ts";
+import { blockedDoctorLinesAt } from "./cli/ritual-block.ts";
 import { collieDoctorLines } from "./cli/collie.ts";
 import { readCollieAgent } from "./collie/switch.ts";
 import { syncGuardLines, type SyncGuardLines } from "./core/host-versions.ts";
@@ -404,6 +405,15 @@ function keyLines(): string[] {
   }
 }
 
+/** A ritual that three equal failures blocked on this host (0.150.0), in the project at cwd, with the command that ends the block. */
+function blockedLines(): string[] {
+  try {
+    return blockedDoctorLinesAt(process.cwd());
+  } catch (cause) {
+    return [`WARN: cannot read the blocked rituals: ${errorMessage(cause)}`];
+  }
+}
+
 /** Which darius each host synced with, and how far this checkout was behind at the last run-due (0.126.0). */
 function syncLines(): SyncGuardLines {
   try {
@@ -436,6 +446,7 @@ function printDoctorText(project: Project | null): void {
       section("Alert channels", channelFindings().map((finding) => finding.text)),
       section("Box", boxLines()),
       section("Keys", keyLines()),
+      section("Blocked rituals", blockedLines()),
       section("Hosts", sync.hosts),
       section("Checkout", sync.checkout),
       section("Tracker location", doctorNotes(process.cwd())),
@@ -456,6 +467,7 @@ function doctorParts(project: Project | null): DoctorParts {
     channels: channelFindings().map((finding) => `WARN: ${finding.problem}`),
     box: boxLines(),
     keys: keyLines(),
+    blocked: blockedLines(),
     hosts: sync.hosts,
     checkout: sync.checkout,
     notes: doctorNotes(process.cwd()),
@@ -468,6 +480,7 @@ function printPartsToStderr(parts: DoctorParts): void {
   for (const line of parts.channels) console.error(`darius: ${line}`);
   for (const line of parts.box) console.error(`darius: box: ${line}`);
   for (const line of parts.keys) console.error(`darius: keys: ${line}`);
+  for (const line of parts.blocked) console.error(`darius: blocked rituals: ${line}`);
   for (const line of parts.hosts) console.error(`darius: hosts: ${line}`);
   for (const line of parts.checkout) console.error(`darius: checkout: ${line}`);
   for (const line of parts.notes) console.error(`darius: ${line}`);

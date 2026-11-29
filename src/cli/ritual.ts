@@ -24,6 +24,10 @@
  *   other host skip it as `other-host` (docs/concept.md, "Host pin"). NAME is
  *   the host id, `host` in that host's config.toml. `--host ""` clears it.
  *   ritual pause|resume|retire <slug> [--who W]
+ *   ritual unblock <slug> [--project P] [--json] [--who W]
+ *              ends the block that three equal failures put on the ritual on this host
+ *              (0.150.0, src/cli/ritual-block.ts); for a person only. pause, resume and retire
+ *              do not clear a block.
  *   ritual reconcile [--project P] [--dry-run] [--force] [--json]
  *   ritual export [--project P] [--write] [--json]
  *
@@ -63,6 +67,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { appendLine, defaultWho, hostId, isHostId, readLedger } from "../core/ledger.ts";
+import { activeBlock, blockedRituals } from "../core/ritual-block.ts";
 import { parseDate, ritualLifecycle, ritualState, rollCadence, type RitualState } from "../core/due.ts";
 import { handoffLines, lapsedAnswers, latestHandoff } from "../core/handoff.ts";
 import { findMarker, isAboveCap, MARKER_FILE, PERMISSION_RULE_RE, type Marker } from "../core/marker.ts";
@@ -77,9 +82,12 @@ import { ulid } from "../core/ulid.ts";
 import { checkoutDir, projectWorkdir } from "../core/workdir.ts";
 import { errorMessage } from "../runtime.ts";
 import { runExport } from "./ritual-export.ts";
+import { blockSentence, runUnblock } from "./ritual-block.ts";
 import { NotFoundError, UsageError, type Command, type ParsedArgs } from "./registry.ts";
 
-const VERBS = "add | list | show | set | pause | resume | retire | reconcile | export";
+const VERBS = "add | list | show | set | pause | resume | retire | unblock | reconcile | export";
+/** The verbs the skill lists (src/cli/skill.ts): `unblock` is a person's verb, and a run must not lift a block, so the skill does not teach it. */
+const SESSION_VERBS = "add | list | show | set | pause | resume | retire | reconcile | export";
 
 function stringFlag(args: ParsedArgs, name: string): string | undefined {
   const value = args.flags[name];
@@ -331,6 +339,8 @@ interface ListedRitual {
   sandbox?: "off";
   /** What the operator should see: a stale mirror, a retired slug named again. */
   warnings?: string[];
+  /** Three equal failures stopped it on this host (0.150.0): the reason and since when; absent when it is not blocked here. */
+  blocked?: { reason: string; since: string };
 }
 
 function listRituals(project: Project): ListedRitual[] {
@@ -339,6 +349,7 @@ function listRituals(project: Project): ListedRitual[] {
   const marker = v3Marker(project);
   const isStale = readStaleRecord(project) !== null;
   const isHeld = readHeldRecord(project) !== null;
+  const blocks = new Map(blockedRituals(ledger, hostId()).map((block) => [block.slug, block]));
   return project.listItems("ritual").flatMap((slug) => {
     const doc = project.readItem<Ritual>("ritual", slug);
     if (doc === null) return [];
@@ -357,6 +368,8 @@ function listRituals(project: Project): ListedRitual[] {
     if (doc.header.tz !== undefined) listed.tz = doc.header.tz;
     if (doc.header.args !== undefined) listed.args = doc.header.args;
     if (markerSandbox(slug, marker) === "off") listed.sandbox = "off";
+    const block = blocks.get(slug);
+    if (block !== undefined) listed.blocked = { reason: block.reason, since: block.since };
     const warnings = ritualWarnings(doc, ritualLifecycle(ledger, doc.header.slug), marker, isStale, isHeld);
     if (warnings.length > 0) listed.warnings = warnings;
     return [listed];
@@ -376,8 +389,9 @@ function runList(args: ParsedArgs): number {
     const at = ritual.at === undefined ? "" : ` at=${ritual.at}${ritual.tz === undefined ? "" : ` ${ritual.tz}`}`;
     const source = ritual.source === undefined ? "" : ` ${ritual.source}`;
     const sandbox = ritual.sandbox === undefined ? "" : ` sandbox=${ritual.sandbox}`;
+    const blocked = ritual.blocked === undefined ? "" : ` blocked=${ritual.blocked.reason}`;
     console.log(
-      `${ritual.slug.padEnd(28)} ${ritual.lifecycle.padEnd(8)} cadence=${ritual.cadence ?? "-"}${at} anchor=${ritual.anchor}${host}${sandbox}${source}  ${ritual.title}`,
+      `${ritual.slug.padEnd(28)} ${ritual.lifecycle.padEnd(8)} cadence=${ritual.cadence ?? "-"}${at} anchor=${ritual.anchor}${host}${sandbox}${blocked}${source}  ${ritual.title}`,
     );
     for (const warning of ritual.warnings ?? []) console.log(`! ${warning}`);
   }
@@ -406,8 +420,9 @@ function runShow(args: ParsedArgs): number {
   const state = ritualState(doc, ledger, { now: new Date() });
   const handoff = latestHandoff(project, ledger, slug);
   const lapsed = lapsedAnswers(ledger, slug);
+  const block = activeBlock(ledger, slug, hostId());
   if (args.json) {
-    printJson({ project: project.name, header: doc.header, body: doc.body, status: state, handoff, lapsed_answers: lapsed });
+    printJson({ project: project.name, header: doc.header, body: doc.body, status: state, handoff, lapsed_answers: lapsed, blocked: block ?? null });
     return 0;
   }
   console.log(`${doc.header.title} (${slug})`);
@@ -416,6 +431,7 @@ function runShow(args: ParsedArgs): number {
   console.log(`nextDue: ${state.nextDue ?? "-"}${when}  isDue: ${String(state.isDue)}  overdueDays: ${String(state.overdueDays)}`);
   if (state.heldRun !== undefined) console.log(`held run: ${state.heldRun}`);
   if (state.openRun !== undefined) console.log(`open run: ${state.openRun}`);
+  if (block !== undefined) console.log(`blocked: ${blockSentence(block, project.name)}`);
   if (doc.header.skill !== undefined) console.log(`skill: ${doc.header.skill}`);
   if (doc.header.args !== undefined) console.log(`args: ${doc.header.args}`);
   if (doc.header.timeout !== undefined) console.log(`timeout: ${doc.header.timeout}`);
@@ -608,7 +624,8 @@ export const ritualCommand: Command = {
   summary: "rituals and their lifecycle; reconcile mirrors .darius.toml into the store; export builds one",
   audience: "session",
   // In a v3 project add and retire are refused for repo rituals, and set takes host, owner, agent, tag and due only.
-  usage: `ritual ${VERBS.replaceAll(" | ", "|")}`,
+  usage: `ritual ${SESSION_VERBS.replaceAll(" | ", "|")}`,
+  help: `usage: darius ritual ${VERBS.replaceAll(" | ", "|")}\nrituals and their lifecycle; reconcile mirrors .darius.toml into the store; export builds one; unblock ends the block that three equal failures put on a ritual on this host (for a person, not a run)`,
   async run(args: ParsedArgs): Promise<number> {
     const verb = args.positional[0];
     switch (verb) {
@@ -626,6 +643,8 @@ export const ritualCommand: Command = {
         return setLifecycle(args, "active");
       case "retire":
         return setLifecycle(args, "retired");
+      case "unblock":
+        return runUnblock(args);
       case "reconcile":
         return runReconcile(args);
       case "export":

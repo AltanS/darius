@@ -201,6 +201,8 @@ function buildArgv(input: PlanInput, settings: string, mode: "headless" | "inter
   if (input.sessionId !== undefined) argv.push("--resume", input.sessionId);
   // 0.148.0: a watched run names its new session, so the viewer knows the transcript before the run ends.
   if (mode === "headless" && input.sessionId === undefined && input.newSessionId !== undefined) argv.push("--session-id", input.newSessionId);
+  // 0.150.0: the harness check keeps no session folder behind (`claude --help`: print mode only).
+  if (mode === "headless" && input.isEphemeral === true) argv.push("--no-session-persistence");
   if (profile.model !== undefined && profile.model !== "") argv.push("--model", profile.model);
   if (mode === "headless") argv.push("--max-turns", String(profile.maxTurns ?? DEFAULT_MAX_TURNS));
   // `max_usd` (0.146.0): Claude Code stops a print-mode session at this spend; the flag works with -p only.
@@ -288,6 +290,17 @@ function sessionFile(input: { workDir: string; sessionId: string; isBox: boolean
   const name = projectDirName(realPath(input.workDir));
   if (name.length > MAX_PROJECT_DIR_NAME) return undefined;
   return join(projects, name, `${input.sessionId}.jsonl`);
+}
+
+/**
+ * The folder Claude Code keeps for a work dir, `<home>/projects/<dir>`, named as `sessionFile` names it (links
+ * resolved). Print mode creates it even with `--no-session-persistence`, with an empty `memory` folder in it.
+ */
+function sessionFolder(input: { workDir: string; isBox: boolean; home?: string }): { root: string; folder: string } | undefined {
+  const name = projectDirName(realPath(input.workDir));
+  if (name.length > MAX_PROJECT_DIR_NAME) return undefined;
+  const root = join(sessionHome(input), "projects");
+  return { root, folder: join(root, name) };
 }
 
 // --- JSON helpers --------------------------------------------------------------------
@@ -426,6 +439,7 @@ export const claudeHarness: HarnessAdapter = {
 
   canResume: hasSession,
   sessionFile,
+  sessionFolder,
 
   // `claude --version` prints `2.1.285 (Claude Code)`.
   versionArgs: ["--version"],

@@ -242,6 +242,18 @@ function rescheduledEntry(line: LedgerLine): Built {
   return { kind: "ritual-rescheduled", text: `Ritual rescheduled by ${line.who}${due === null ? "" : ` to ${shown(due)}`}`, tone: "idle" };
 }
 
+/** Three equal failures stopped the ritual on the host that wrote the line (0.150.0). */
+function blockedEntry(line: LedgerLine): Built {
+  const reason = shown(text(line.reason) ?? "unknown");
+  return { kind: "ritual-blocked", text: `Ritual blocked on ${line.host} by ${line.who} after 3 equal failures (${reason})`, tone: "bad" };
+}
+
+/** A person ended the block of one host; the line's own host is where the person was (0.150.0). */
+function unblockedEntry(line: LedgerLine): Built {
+  const host = text(line.block_host) ?? line.host;
+  return { kind: "ritual-unblocked", text: `Block on ${host} ended by ${line.who}`, tone: "ok" };
+}
+
 // --- candles (0.112.0) ----------------------------------------------------------------------
 
 /** Least to most severe; an unknown word counts as the least. */
@@ -407,6 +419,10 @@ function build(line: LedgerLine, evidence: readonly LedgerLine[]): Built | null 
       return lifecycleEntry(line);
     case "ritual.rescheduled":
       return rescheduledEntry(line);
+    case "ritual.blocked":
+      return blockedEntry(line);
+    case "ritual.unblocked":
+      return unblockedEntry(line);
     default:
       return null;
   }

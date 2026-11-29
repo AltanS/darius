@@ -28,6 +28,15 @@
  * able to block a key or a login with its own text. A run that darius stopped
  * at its timeout is never classified.
  *
+ * THE REASON OF EVERY FAILED RUN (0.150.0). `RunReason` is a superset of the five
+ * words above, and `decideReason` names one for any failed run that the runner
+ * ends itself, from the same facts the failure blob's prose uses
+ * (`failureBlob` in src/runner/run-due.ts reads it, so word and prose cannot
+ * disagree). The run.completed line carries it as `reason`; `failure` stays the
+ * trigger for key and login blocks. Three equal ritual-level reasons in a row block
+ * the ritual (src/runner/ritual-block.ts); `RITUAL_LEVEL_REASONS` and
+ * `NOT_RITUAL_LEVEL_REASONS` below are the two lists.
+ *
  * The reset time is read in the host's time zone, as the harness writes it for
  * the host. A text with no time it can read, or a time in the past or more than
  * 8 days ahead, blocks for 60 minutes. `text` is one plain sentence for the
@@ -214,4 +223,113 @@ function planFailure(at: ResultFields, now: Date): FailureClass | undefined {
       ? `The Claude plan login hit its usage limit and gave no reset time darius can use, so plan runs on this host wait until ${when}.`
       : `The Claude plan login hit its usage limit, so plan runs on this host wait until it resets at ${when}.`;
   return { reason: "plan-limit", said, text, until };
+}
+
+// --- the reason of every failed run (0.150.0) --------------------------------------------
+
+/**
+ * Why a run failed, in one word: the five of `FailureReason`, and what the runner knows
+ * beyond them. `no-hand-in`: the harness ended and the run neither completed nor held.
+ * `timeout`: darius stopped it at the run timeout. `auth-failed`: the harness could not
+ * log in. `box-broken`: the box could not run it. `not-started`: a spawn error or exit 127.
+ * `turn-limit`: the result's subtype is `error_max_turns` (Claude Code 2.1.332, measured: `is_error` true, no `result`
+ * key, an `errors` array, exit 1). `harness-error`: the subtype is `error_during_execution`, or the result says
+ * `is_error` and no other class matched. `unknown`: no word fits; only a
+ * reader of a line with no reason writes it down (the runner always has a better word).
+ */
+export type RunReason = FailureReason | "no-hand-in" | "timeout" | "auth-failed" | "box-broken" | "not-started" | "turn-limit" | "harness-error" | "unknown";
+
+/** Every word, in the order the docs list them. */
+export const RUN_REASONS: readonly RunReason[] = [
+  "key-rejected", "no-credit", "plan-limit", "rate-limit", "spend-limit",
+  "no-hand-in", "timeout", "auth-failed", "box-broken", "not-started", "turn-limit", "harness-error", "unknown",
+];
+
+/**
+ * The two lists that decide whether three equal failures block a ritual. A RITUAL-LEVEL reason says the ritual
+ * itself is the likely cause (it never hands in, runs too long, spends too much, needs too many turns), so the same run
+ * on the next day fails the same way and costs a model session each time: three in a row stop it. The others are faults
+ * of a login, a key, the provider or the host, and none of them says anything about the ritual: a limit that resets,
+ * a key that was rejected, a box that did not build (`box-broken`), a harness that is not installed (`not-started`), an error result
+ * that also covers a provider outage or a network fault (`harness-error`), and a word that says nothing (`unknown`). Some have their own
+ * blocks or alerts (src/runner/login.ts, the `box-broken` skip). Blocking the ritual on top of them would hide the real cause
+ * and leave the ritual stopped after the one fix outside it.
+ */
+export const RITUAL_LEVEL_REASONS: ReadonlySet<RunReason> = new Set<RunReason>(["no-hand-in", "timeout", "spend-limit", "turn-limit"]);
+export const NOT_RITUAL_LEVEL_REASONS: ReadonlySet<RunReason> = new Set<RunReason>(["plan-limit", "rate-limit", "key-rejected", "no-credit", "auth-failed", "box-broken", "not-started", "harness-error", "unknown"]);
+
+/** One plain sentence per reason, for the blob, the candle and `darius doctor`. */
+export const REASON_WORDS = {
+  "key-rejected": "The provider rejected the API key.",
+  "no-credit": "The API key has no credit left.",
+  "plan-limit": "The Claude plan login hit its usage limit.",
+  "rate-limit": "The provider limited the rate of requests.",
+  "spend-limit": "The run stopped at its spend limit.",
+  "no-hand-in": "The harness ended, and the run neither completed nor held.",
+  timeout: "darius stopped the run after the run timeout.",
+  "auth-failed": "The harness could not log in on this host.",
+  "box-broken": "The box could not run the harness.",
+  "not-started": "The harness did not start.",
+  "turn-limit": "The run used all its turns before it completed or held.",
+  "harness-error": "The harness ended with an error result.",
+  unknown: "darius could not tell why the run failed.",
+} satisfies Record<RunReason, string>;
+
+export function isRunReason(value: JsonValue | undefined): value is RunReason {
+  return typeof value === "string" && RUN_REASONS.some((reason) => reason === value);
+}
+
+const FAILURE_REASONS: ReadonlySet<RunReason> = new Set<RunReason>(["key-rejected", "no-credit", "plan-limit", "rate-limit", "spend-limit"]);
+
+function isFailureReason(value: JsonValue | undefined): value is FailureReason {
+  return isRunReason(value) && FAILURE_REASONS.has(value);
+}
+
+/** True when three equal failures of this reason block the ritual. */
+export function isRitualLevel(reason: RunReason): boolean {
+  return RITUAL_LEVEL_REASONS.has(reason);
+}
+
+/** What `decideReason` reads of a finished launch: the facts the failure blob's prose uses. */
+export interface ReasonFacts {
+  /** `classifyFailure`'s reason, when it named one. */
+  failure: FailureReason | undefined;
+  /** The harness's own words for a bad login were found (`authFailure` in src/runner/run-due.ts). */
+  isAuthFailure: boolean;
+  /** The surface could not prove the box (`LaunchResult.boxBroken`). */
+  isBoxBroken: boolean;
+  /** The harness did not start (`LaunchResult.spawnError`). */
+  isSpawnError: boolean;
+  exitCode: number | null;
+  timedOut: boolean;
+  /** The harness's final result object; only `subtype` and `is_error` are read. */
+  result: { readonly [key: string]: JsonValue } | null;
+}
+
+/**
+ * The one word for a run the runner ends as failed. The order is the order of the blob's
+ * prose: a login or limit class, a login failure, a broken box, a spawn error or exit 127,
+ * a timeout, then what the result says (the turn limit, or any other error), else the
+ * plain case, no hand-in. A login failure counts only when the harness started in a box
+ * that held.
+ */
+export function decideReason(facts: ReasonFacts): RunReason {
+  if (facts.failure !== undefined) return facts.failure;
+  if (facts.isAuthFailure && !facts.isBoxBroken && !facts.isSpawnError) return "auth-failed";
+  if (facts.isBoxBroken) return "box-broken";
+  if (facts.isSpawnError || facts.exitCode === 127) return "not-started";
+  if (facts.timedOut) return "timeout";
+  if (facts.result?.subtype === "error_max_turns") return "turn-limit";
+  if (facts.result?.subtype === "error_during_execution" || facts.result?.is_error === true) return "harness-error";
+  return "no-hand-in";
+}
+
+/**
+ * The reason a reader shows for a failed run: its own `reason` field, else `failure` (a line
+ * from before 0.150.0 that a login or limit failed), else `unknown`.
+ */
+export function readReason(line: { readonly [key: string]: JsonValue | undefined }): RunReason {
+  if (isRunReason(line.reason)) return line.reason;
+  if (isFailureReason(line.failure)) return line.failure;
+  return "unknown";
 }

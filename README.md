@@ -1031,7 +1031,7 @@ the full reference.
 
 - `darius setup [--systemd] [--remote]`: link the CLI, write the config, install the timers, create the bucket.
 - `darius update [vX.Y.Z] [--check] [--major] [--hosts h1,h2]`: move this host, or other hosts, to a release.
-- `darius ritual add|list|show|set|pause|resume|retire|reconcile|export`: recurring work with a cadence and a policy. In a v3 project the marker defines it, and `reconcile` mirrors it into the store (`--force` reconciles a checkout older than the store's marker, after a rebase). `export [--write]` builds a v3 marker from a v2 project's rituals.
+- `darius ritual add|list|show|set|pause|resume|retire|unblock|reconcile|export`: recurring work with a cadence and a policy. After three equal failures in a row the runner blocks a ritual on that host, and `unblock` (a person only) ends the block. In a v3 project the marker defines it, and `reconcile` mirrors it into the store (`--force` reconciles a checkout older than the store's marker, after a rebase). `export [--write]` builds a v3 marker from a v2 project's rituals.
 - `darius run start|hold|answer|complete|list`: one pass through a ritual.
 - `darius run watch <run> [--project <name>]`: the viewer of a headless run. The runner starts it in an hc terminal when the run is watched (see "Surfaces" in `docs/concept.md`), and you may run it by hand in any terminal. It follows the run, prints the sign-off at the end and exits 0. It takes no input.
 - `darius collie status|on|off|unset [--all-hosts] [--json]`: show each unattended run in the Collie phone app as one conversation, read only (0.149.0). The web service serves a private socket when it is on for this host; `status` prints the one command you run to attach it to Collie. See `docs/collie.md`.

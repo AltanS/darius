@@ -81,6 +81,7 @@ import { RUN_COST, runCost, type RunCost } from "../core/run-cost.ts";
 import { getBlobText, itemRef, openProject, putBlob, type Project } from "../core/store.ts";
 import { ulid } from "../core/ulid.ts";
 import { followUpOf } from "../runner/follow-up.ts";
+import { readReason, REASON_WORDS, type RunReason } from "../runner/failure.ts";
 import { parseAnswerFlags } from "../core/answers.ts";
 import { acknowledgeEarlier, acknowledgeRun, answerRun, answerRunMany } from "../runner/hold.ts";
 import { RUN_BOX_BLOCKED } from "../core/box-work.ts";
@@ -517,6 +518,8 @@ interface RunRow {
   login: string | null;
   /** The key fingerprint of a key run; null otherwise. */
   key: string | null;
+  /** Why a failed run failed (0.150.0, src/runner/failure.ts): its line's `reason`, else its `failure`, else `unknown`; null for a run that did not fail. */
+  reason: RunReason | null;
 }
 
 function groupByRun(ledger: readonly LedgerLine[]): Map<string, LedgerLine[]> {
@@ -549,7 +552,9 @@ function runRows(ledger: readonly LedgerLine[]): RunRow[] {
     const first = lines[0];
     if (item === undefined || phase === undefined || first === undefined) continue;
     const completedLine = lines.findLast((line) => line.type === "run.completed");
-    const row: RunRow = { run, item, phase, outcome: completedLine === undefined ? null : outcomeField(completedLine), startedAt: first.at, ...runCost(lines) };
+    const outcome = completedLine === undefined ? null : outcomeField(completedLine);
+    const reason = completedLine !== undefined && outcome === "failed" ? readReason(completedLine) : null;
+    const row: RunRow = { run, item, phase, outcome, startedAt: first.at, ...runCost(lines), reason };
     const result = readSummary(completedLine?.result);
     if (result !== null) row.result = result;
     const parent = followUpOf(lines, run);
@@ -571,10 +576,15 @@ function runList(args: ParsedArgs): number {
   }
   if (rows.length === 0) console.log("no runs");
   for (const row of rows) {
-    const outcomeText = row.outcome === null ? "" : ` (${row.outcome})`;
-    console.log(`${row.run}  ${row.item}  ${row.phase}${outcomeText}  started ${row.startedAt}${followUpTag(row, short)}`);
+    console.log(`${row.run}  ${row.item}  ${row.phase}${outcomeWords(row)}  started ${row.startedAt}${followUpTag(row, short)}`);
   }
   return 0;
+}
+
+/** ` (failed, no-hand-in)`: the outcome, and for a failed run its reason; empty before the run closes. */
+function outcomeWords(row: Pick<RunRow, "outcome" | "reason">): string {
+  if (row.outcome === null) return "";
+  return row.reason === null ? ` (${row.outcome})` : ` (${row.outcome}, ${row.reason})`;
 }
 
 /** The last six characters of a run id, as a herdr tab names the run. */
@@ -700,8 +710,8 @@ function runShow(args: ParsedArgs): number {
     printJson({ project: project.name, ...row, skill_hash: isText(skillHash) ? skillHash : undefined, sandbox, ...box, findings, result });
     return 0;
   }
-  const outcome = row.outcome === null ? "" : ` (${row.outcome})`;
-  show(`${row.run}  ${row.item}  ${row.phase}${outcome}  started ${row.startedAt}${followUpTag(row, (run) => run)}`);
+  show(`${row.run}  ${row.item}  ${row.phase}${outcomeWords(row)}  started ${row.startedAt}${followUpTag(row, (run) => run)}`);
+  if (row.reason !== null) show(`reason: ${row.reason}. ${REASON_WORDS[row.reason]}`);
   if (isText(skillHash)) show(`skill hash ${skillHash.slice(0, 12)}`);
   show(costWords(row));
   const passed = passedOverWords(lines);

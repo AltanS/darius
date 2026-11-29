@@ -41,6 +41,8 @@ export const KIND_WORDS = {
   "candle-relit": "candle relit",
   "ritual-lifecycle": "ritual state changed",
   "ritual-rescheduled": "ritual rescheduled",
+  "ritual-blocked": "ritual blocked",
+  "ritual-unblocked": "ritual unblocked",
   "start-requested": "starting",
   "start-refused": "start refused",
   "start-lost": "start lost",

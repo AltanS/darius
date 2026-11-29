@@ -121,6 +121,8 @@ export interface RitualRow {
   nextDueAt: string | null;
   /** The warnings of `darius ritual list`: a stale mirror, a retired slug named again. */
   warnings: string[];
+  /** Three equal failures stopped the ritual on this host (0.150.0): the reason word of the three runs, and since when (ISO). Null when it is not blocked here. */
+  blocked: { reason: string; since: string } | null;
 }
 
 // --- run results (0.22.0) ------------------------------------------------------------------
@@ -407,6 +409,8 @@ export interface RunRow {
   key: string | null;
   /** Why a failed run failed on its login or a limit: `key-rejected`, `no-credit`, `plan-limit` or `rate-limit`; null for any other run (0.146.0). */
   failure: string | null;
+  /** Why a failed run failed, in one word (0.150.0, `RunReason` in src/runner/failure.ts): its `reason`, else its `failure`, else `unknown`; null for a run that did not fail. */
+  reason: string | null;
 }
 
 /** The cost of one run as the pages show it (0.146.0). */
@@ -1208,6 +1212,8 @@ export type ActivityKind =
   | "candle-relit"
   | "ritual-lifecycle"
   | "ritual-rescheduled"
+  | "ritual-blocked"
+  | "ritual-unblocked"
   | "start-requested"
   | "start-refused"
   | "start-lost";

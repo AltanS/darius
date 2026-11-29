@@ -94,6 +94,8 @@ export const ACTIVITY_KINDS = [
   "candle-relit",
   "ritual-lifecycle",
   "ritual-rescheduled",
+  "ritual-blocked",
+  "ritual-unblocked",
   "start-requested",
   "start-refused",
   "start-lost",

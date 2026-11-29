@@ -34,7 +34,8 @@
  * session start.
  */
 
-import { readLedger } from "../core/ledger.ts";
+import { hostId, readLedger } from "../core/ledger.ts";
+import { blockedRituals } from "../core/ritual-block.ts";
 import type { LedgerLine } from "../core/model.ts";
 import { readTreeConflicts, type TreeConflict } from "../core/tree-conflicts.ts";
 import { ritualState, type RitualState } from "../core/due.ts";
@@ -77,9 +78,11 @@ interface DueRow {
   lastRun: string | null;
   heldRun: string | null;
   openRun: string | null;
+  /** Three equal failures stopped it on this host (0.150.0): the reason and since when; null when it is not blocked here. The ritual stays due. */
+  blocked: { reason: string; since: string } | null;
 }
 
-function toRow(project: Project, header: Ritual, state: RitualState): DueRow {
+function toRow(project: Project, header: Ritual, state: RitualState, blocked: DueRow["blocked"]): DueRow {
   return {
     project: project.name,
     slug: state.slug,
@@ -96,15 +99,17 @@ function toRow(project: Project, header: Ritual, state: RitualState): DueRow {
     lastRun: state.lastCompleted ?? null,
     heldRun: state.heldRun ?? null,
     openRun: state.openRun ?? null,
+    blocked,
   };
 }
 
 function collectRows(project: Project, ledger: LedgerLine[]): DueRow[] {
   const now = new Date();
+  const blocks = new Map(blockedRituals(ledger, hostId()).map((block) => [block.slug, { reason: block.reason, since: block.since }]));
   return project.listItems("ritual").flatMap((slug) => {
     const doc = project.readItem<Ritual>("ritual", slug);
     if (doc === null) return [];
-    return [toRow(project, doc.header, ritualState(doc, ledger, { now }))];
+    return [toRow(project, doc.header, ritualState(doc, ledger, { now }), blocks.get(slug) ?? null)];
   });
 }
 
@@ -112,6 +117,7 @@ function rowLine(row: DueRow): string {
   const flags = [
     row.isDue ? "DUE" : null,
     row.heldRun !== null ? "HELD" : null,
+    row.blocked === null ? null : `BLOCKED ${row.blocked.reason}`,
     row.lifecycle === "active" ? null : row.lifecycle.toUpperCase(),
   ].filter((flag): flag is string => flag !== null);
   const schedule =
@@ -194,19 +200,25 @@ function printVigils(vigils: VigilRows): void {
 }
 
 /** The one line `--brief` prints, or null when nothing waits. Pure. */
-export function briefLine(rows: readonly { slug: string; isDue: boolean; heldRun: string | null; mode: Ritual["policy"]["mode"] }[]): string | null {
-  const due = rows.filter((row) => row.isDue);
+export function briefLine(rows: readonly { slug: string; isDue: boolean; heldRun: string | null; mode: Ritual["policy"]["mode"]; isBlocked?: boolean }[]): string | null {
+  // A blocked ritual is due too, but `run now` refuses it (0.150.0): it gets its own part and its own next command.
+  const blocked = rows.filter((row) => row.isBlocked === true);
+  const due = rows.filter((row) => row.isDue && row.isBlocked !== true);
   const held = rows.filter((row) => row.heldRun !== null);
   const parts: string[] = [];
   if (due.length > 0) parts.push(`${listed(due.map((row) => row.slug))} due`);
   if (held.length > 0) parts.push(`${listed(held.map((row) => row.slug))} held with questions for the operator`);
+  if (blocked.length > 0) parts.push(`${listed(blocked.map((row) => row.slug))} blocked after 3 equal failures`);
   const first = due[0];
   const firstHeld = held[0];
+  const firstBlocked = blocked[0];
   let next: string;
   if (first !== undefined) {
     next = first.mode === "off" ? `darius run start ${first.slug}` : `darius run now ${first.slug}`;
   } else if (firstHeld !== undefined && firstHeld.heldRun !== null) {
     next = `darius run answer ${firstHeld.heldRun} <n> <text>`;
+  } else if (firstBlocked !== undefined) {
+    next = `darius ritual unblock ${firstBlocked.slug}`;
   } else {
     return null;
   }
@@ -226,11 +238,12 @@ function printBrief(args: ParsedArgs): number {
     const project = openProject(resolveProject(stringFlag(args, "project")));
     const ledger = readLedger(project);
     const now = new Date();
+    const blocked = new Set(blockedRituals(ledger, hostId()).map((block) => block.slug));
     const rows = project.listItems("ritual").flatMap((slug) => {
       const doc = project.readItem<Ritual>("ritual", slug);
       if (doc === null) return [];
       const state = ritualState(doc, ledger, { now });
-      return [{ slug, isDue: state.isDue, heldRun: state.heldRun ?? null, mode: doc.header.policy.mode }];
+      return [{ slug, isDue: state.isDue, heldRun: state.heldRun ?? null, mode: doc.header.policy.mode, isBlocked: blocked.has(slug) }];
     });
     const line = briefLine(rows);
     if (line !== null) console.log(line);

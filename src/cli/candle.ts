@@ -46,7 +46,6 @@ import {
   CANDLE_ACCEPTED,
   CANDLE_ANSWERED,
   CANDLE_BLOWN_OUT,
-  CANDLE_LIT,
   CANDLE_RELIT,
   CANDLE_STATUSES,
   candleSettleRefusal,
@@ -56,6 +55,7 @@ import {
   type CandleStatus,
   type CandleStep,
 } from "../core/candle-index.ts";
+import { candleLitLine, type LitInput } from "../core/candle-light.ts";
 import { appendLine, defaultWho, hostId, readLedger, type LedgerLineInput } from "../core/ledger.ts";
 import type { Ritual } from "../core/model.ts";
 import { resolveProject } from "../core/paths.ts";
@@ -63,7 +63,7 @@ import { clean, KEY_MAX, normalizeKey, SEVERITIES, TEXT_LIMITS, type Severity } 
 import { sshDariusLine } from "../core/ssh.ts";
 import { closeVigilForCandle } from "../core/sweep.ts";
 import { vigilOfSource } from "../core/vigil-candle.ts";
-import { getBlobText, openProject, putBlob, type Project } from "../core/store.ts";
+import { getBlobText, openProject, type Project } from "../core/store.ts";
 import { ritualHost } from "../core/workdir.ts";
 import { errorMessage } from "../runtime.ts";
 import { NotFoundError, UsageError, type Command, type ParsedArgs } from "./registry.ts";
@@ -283,22 +283,20 @@ function candleShow(args: ParsedArgs): number {
 
 /** The line of one report, with every flag checked. */
 function litLine(args: ParsedArgs, project: Project, key: string): LedgerLineInput {
-  const line: LedgerLineInput = {
+  const fields: LitInput = {
     who: stringFlag(args, "who") ?? defaultWho(),
-    type: CANDLE_LIT,
     key,
     title: requireText(args, "title", TEXT_LIMITS.title),
     severity: severityFlag(args),
     source: clean(stringFlag(args, "source") ?? DEFAULT_SOURCE, TEXT_LIMITS.target) || DEFAULT_SOURCE,
+    target: stringFlag(args, "target"),
+    deliver: deliverFlag(args),
   };
-  const target = clean(stringFlag(args, "target") ?? "", TEXT_LIMITS.target);
-  if (target !== "") line.target = target;
-  const deliver = deliverFlag(args);
-  if (deliver !== undefined) line.deliver = deliver;
-  if (args.flags.stdin !== true) return line;
-  if ((args.stdin ?? "").trim() === "") throw new UsageError("candle light: --stdin got an empty body");
-  line.body_sha = putBlob(project, args.stdin ?? "");
-  return line;
+  if (args.flags.stdin === true) {
+    if ((args.stdin ?? "").trim() === "") throw new UsageError("candle light: --stdin got an empty body");
+    fields.body = args.stdin ?? "";
+  }
+  return candleLitLine(project, fields);
 }
 
 /**

@@ -18,6 +18,8 @@ export interface DoctorParts {
   box: string[];
   /** This host's API keys and the plan login block (0.146.0, src/core/key-doctor.ts). */
   keys: string[];
+  /** The rituals three equal failures blocked on this host, in the project at cwd (0.150.0, src/cli/ritual-block.ts). */
+  blocked: string[];
   hosts: string[];
   checkout: string[];
   notes: string[];

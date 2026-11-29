@@ -26,7 +26,7 @@ export const QUIET_AFTER_MS = 14 * 24 * 3_600_000;
 export const STALE_COPY_MS = 45 * 60_000;
 
 /** The run outcomes and failing skip reasons that count as a failure: the same words the web app colours red. */
-export const FAILED_OUTCOMES: ReadonlySet<string> = new Set(["failed", "refused", "error", "box-broken", "gate-broken", "harness-unchecked", "profile-invalid", "subagents-unproven", "tool-missing", "no-key", "key-blocked", "key-unreadable", "budget-used-up", "plan-limit", "no-login"]);
+export const FAILED_OUTCOMES: ReadonlySet<string> = new Set(["failed", "refused", "error", "box-broken", "gate-broken", "harness-unchecked", "profile-invalid", "subagents-unproven", "tool-missing", "no-key", "key-blocked", "key-unreadable", "budget-used-up", "plan-limit", "no-login", "ritual-blocked"]);
 
 export function isFailedOutcome(outcome: string | null): boolean {
   return outcome !== null && FAILED_OUTCOMES.has(outcome);

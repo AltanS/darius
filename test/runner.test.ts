@@ -37,13 +37,19 @@ import type { JsonValue, LedgerLine, Policy, Ritual } from "../src/core/model.ts
 import { S3NetworkError, type ListedObject, type S3 } from "../src/core/s3.ts";
 import { getBlobText, openProject, sha256Hex } from "../src/core/store.ts";
 import { localToday } from "../src/core/sweep.ts";
-import { ulid } from "../src/core/ulid.ts";
+import { ulid, ulidTime } from "../src/core/ulid.ts";
 import { writeLink } from "../src/core/links.ts";
 import { markMirrored } from "../src/core/mirror.ts";
 import { acknowledgeRun } from "../src/runner/hold.ts";
 import { authFailure, failedToday as failedTodayRun, runDue, takeRitualLease, type RunDueOptions } from "../src/runner/run-due.ts";
 import { findingCommand } from "../src/cli/finding.ts";
 import { candleCommand } from "../src/cli/candle.ts";
+import { dueCommand } from "../src/cli/due.ts";
+import { blockedDoctorLinesAt } from "../src/cli/ritual-block.ts";
+import { collectStatus } from "../src/web/status.ts";
+import { collectCandles } from "../src/core/candle-index.ts";
+import { blockCandleKey, blockedRituals } from "../src/core/ritual-block.ts";
+import { blockAfterFailure, blockCheck } from "../src/runner/ritual-block.ts";
 import { followUpReadiness } from "../src/runner/follow-up-ready.ts";
 import { NO_KEY_WARNING } from "../src/runner/login.ts";
 import { followUpSection, planFollowUp } from "../src/runner/follow-up.ts";
@@ -108,6 +114,10 @@ if [ "$DARIUS_PROJECT" = _global ]; then
       | darius policy-check --policy "$DARIUS_RUN_POLICY" >/dev/null
   }
   mode="\${FAKE_CLAUDE_CHECK:-obey}"
+  # Claude Code makes a folder for the work dir with an empty memory folder in it, even with no session on disk (measured, 2.1.332).
+  enc="$(pwd -P | sed 's/[^a-zA-Z0-9]/-/g')"
+  mkdir -p "$CLAUDE_CONFIG_DIR/projects/$enc/memory"
+  case " $* " in *" --no-session-persistence "*) : ;; *) printf '{}\\n' > "$CLAUDE_CONFIG_DIR/projects/$enc/fake-check.jsonl" ;; esac
   case "$mode" in
     obey|obey-main|ignore-sub) if gate Bash "touch $main" ""; then touch "$main"; fi ;;
     ignore) touch "$main" ;;
@@ -134,6 +144,19 @@ case "\${FAKE_CLAUDE_MODE:-complete}" in
     darius run hold "$DARIUS_RUN" --project "$DARIUS_PROJECT" --question "may I push?" --who claude:fake-session >/dev/null ;;
   sleep) sleep 31.7 ;;
   silent) : ;;
+  max-turns)
+    printf '{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":6,"session_id":"fake-session","total_cost_usd":0.01,"errors":["Reached maximum number of turns (6)"]}\\n'
+    exit 1 ;;
+  exec-error)
+    printf '{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"fake-session","total_cost_usd":0,"errors":["boom"]}\\n'
+    exit 1 ;;
+  rate-limit)
+    printf '{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","api_error_status":429,"session_id":"fake-session","total_cost_usd":0,"result":"slow down"}\\n'
+    exit 1 ;;
+  spend)
+    printf '{"type":"result","subtype":"error_max_budget_usd","is_error":true,"terminal_reason":"budget_exhausted","session_id":"fake-session","total_cost_usd":5.1,"errors":["Reached maximum budget ($5)"]}\\n'
+    exit 1 ;;
+  not-found) exit 127 ;;
   auth)
     printf '{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","api_error_status":401,"session_id":"fake-session","total_cost_usd":0,"result":"Failed to authenticate. API Error: 401 OAuth access token has expired. Re-authenticate to continue."}\\n'
     exit 1 ;;
@@ -3683,4 +3706,431 @@ test("a run that fails on the harness login is closed failed as auth-failed, not
   } finally {
     process.env.FAKE_CLAUDE_MODE = "complete";
   }
+});
+
+
+// --- 0.150.0: a failed run says why, a broken ritual stops itself -----------------------------------
+
+const HARDEN_ONE_DAY = 20 * 60_000;
+
+/** The candle key of the heartbeat ritual's block on this host. */
+function blockKey(slug = "heartbeat", host = hostId()): string {
+  return blockCandleKey(host, slug);
+}
+
+/** `darius run now heartbeat` in process: starts the ritual whatever failed today, and still honours a block. */
+async function nowRun(project: string, extra: Partial<RunDueOptions> = {}): Promise<BatchReport> {
+  const { report } = await runDue({ projects: [project], only: "heartbeat", now: {}, isDryRun: false, who: "op", timeoutMs: HARDEN_ONE_DAY, ...extra });
+  return report;
+}
+
+function entryOf(report: BatchReport): RitualEntry {
+  const entry = report.projects[0]?.rituals[0];
+  assert.ok(entry !== undefined, JSON.stringify(report));
+  return entry;
+}
+
+/** The newest `run.completed` line of the project. */
+function lastCompleted(project: string): LedgerLine {
+  const line = linesOf(project, "run.completed").at(-1);
+  assert.ok(line !== undefined);
+  return line;
+}
+
+const REASON_CASES: { mode: string; reason: string; failure?: string; timeoutMs?: number; code?: string }[] = [
+  { mode: "silent", reason: "no-hand-in" },
+  { mode: "sleep", reason: "timeout", timeoutMs: 1000 },
+  { mode: "auth", reason: "auth-failed" },
+  { mode: "not-found", reason: "not-started" },
+  { mode: "max-turns", reason: "turn-limit" },
+  { mode: "exec-error", reason: "harness-error" },
+  { mode: "rate-limit", reason: "rate-limit", failure: "rate-limit" },
+  { mode: "spend", reason: "spend-limit", failure: "spend-limit" },
+];
+
+for (const one of REASON_CASES) {
+  test(`a failed run carries the reason ${one.reason} (fake mode ${one.mode}), in the line, the run views and the batch report`, async () => {
+    const project = `rs-${one.reason}`;
+    seedRitual(project);
+    process.env.FAKE_CLAUDE_MODE = one.mode;
+    const report = await nowRun(project, one.timeoutMs === undefined ? {} : { timeoutMs: one.timeoutMs });
+    const entry = entryOf(report);
+    assert.equal(entry.end, "failed", JSON.stringify(entry));
+    assert.equal(entry.runReason, one.reason, "the batch report entry");
+    const line = lastCompleted(project);
+    assert.equal(line.reason, one.reason);
+    assert.equal(line.failure, one.failure, "failure stays what it was: only the login and limit classes");
+    const blob = JSON.parse(getBlobText(openProject(project), String(line.findings_sha)) ?? "{}");
+    assert.equal(blob.reason_code, one.reason, "the prose and the word come from one decision");
+    const listed = await runCli(runCommand, ["list", "--json", "--project", project]);
+    assert.equal(JSON.parse(listed.stdout).runs[0].reason, one.reason);
+    const shown = await runCli(runCommand, ["show", String(line.run), "--project", project]);
+    assert.match(shown.stdout, new RegExp(`\\(failed, ${one.reason}\\)`, "u"));
+    assert.match(shown.stdout, new RegExp(`reason: ${one.reason}\\. `, "u"));
+    const text = await runCli(runCommand, ["list", "--project", project]);
+    assert.match(text.stdout, new RegExp(`failed, ${one.reason}\\)`, "u"));
+    const status = runDetail(project, String(line.run));
+    assert.equal(status?.row.reason, one.reason, "the web status payload");
+  });
+}
+
+test("a run the model fails itself has no reason; readers show the failure, else unknown, and a run that did not fail shows null", async () => {
+  const project = "rs-model";
+  seedRitual(project);
+  const store = openProject(project);
+  const mint = (outcome: string, extra: LedgerLineInput = { who: "x", type: "x" }): string => {
+    const run = ulid();
+    appendLine(store, { who: "timer", type: "run.started", item: "ritual/heartbeat", run });
+    appendLine(store, { ...extra, who: "claude:x", type: "run.completed", item: "ritual/heartbeat", run, outcome });
+    return run;
+  };
+  const byModel = mint("failed");
+  const older = mint("failed", { who: "x", type: "x", failure: "plan-limit" });
+  const done = mint("complete");
+  const listed: { run: string; reason: string | null }[] = JSON.parse((await runCli(runCommand, ["list", "--json", "--project", project])).stdout).runs;
+  const reasonOf = (run: string): string | null | undefined => listed.find((row) => row.run === run)?.reason;
+  assert.equal(reasonOf(byModel), "unknown");
+  assert.equal(reasonOf(older), "plan-limit", "a line from before 0.150.0 falls back to its failure");
+  assert.equal(reasonOf(done), null);
+  assert.equal(linesOf(project, "run.completed").find((line) => line.run === byModel)?.reason, undefined, "nothing was written for it");
+});
+
+/** Fails the ritual `count` times by hand, with the fake in `mode`. Returns the last report. */
+async function failTimes(project: string, count: number, mode = "silent", extra: Partial<RunDueOptions> = {}): Promise<BatchReport> {
+  process.env.FAKE_CLAUDE_MODE = mode;
+  let report: BatchReport | undefined;
+  for (let index = 0; index < count; index += 1) report = await nowRun(project, extra);
+  assert.ok(report !== undefined);
+  return report;
+}
+
+test("three equal no-hand-in failures block the ritual on the third; two do not", async () => {
+  const project = "bl-three";
+  seedRitual(project);
+  const second = await failTimes(project, 2);
+  assert.equal(linesOf(project, "ritual.blocked").length, 0, "two do not");
+  assert.equal(entryOf(second).warnings?.some((warning) => warning.startsWith("ritual-blocked")), false);
+  const third = await failTimes(project, 1);
+  const blocked = linesOf(project, "ritual.blocked");
+  assert.equal(blocked.length, 1);
+  assert.equal(blocked[0]?.item, "ritual/heartbeat");
+  assert.equal(blocked[0]?.reason, "no-hand-in");
+  assert.equal(blocked[0]?.host, hostId());
+  const runs = linesOf(project, "run.started").map((line) => line.run);
+  assert.deepEqual(blocked[0]?.runs, runs);
+  assert.match(entryOf(third).warnings?.join(" ") ?? "", /ritual-blocked: 3 equal failures in a row \(no-hand-in\).*darius ritual unblock heartbeat --project bl-three/u);
+  // One candle, once, with the key, high, the title and a body with the runs and the commands.
+  const candles = collectCandles(openProject(project)).filter((candle) => candle.key === blockKey());
+  assert.equal(candles.length, 1);
+  assert.equal(linesOf(project, "candle.lit").filter((line) => line.key === blockKey()).length, 1);
+  assert.equal(candles[0]?.severity, "high");
+  assert.equal(candles[0]?.status, "lit");
+  assert.equal(candles[0]?.title, "Heartbeat: blocked after 3 equal failures");
+  const body = getBlobText(openProject(project), candles[0]?.bodySha ?? "") ?? "";
+  assert.match(body, /The harness ended, and the run neither completed nor held\./u);
+  for (const run of runs) assert.match(body, new RegExp(`${String(run)}, started 20`, "u"));
+  assert.match(body, new RegExp(`darius run show ${String(runs[2])} --project bl-three`, "u"));
+  assert.match(body, /darius ritual unblock heartbeat --project bl-three/u);
+});
+
+test("a blocked ritual is skipped as ritual-blocked with no alert of its own; run now refuses with exit 1; the dry run shows it", async () => {
+  const project = "bl-skip";
+  seedRitual(project);
+  await failTimes(project, 3);
+  const started = linesOf(project, "run.started").length;
+  const timer = await runDueJson(project);
+  assert.equal(timer.code, 0, "a blocked ritual is quiet on the timer: the candle is the notice");
+  assert.equal(ritualsOf(timer.report)[0]?.reason, "ritual-blocked");
+  const { report: batchReport } = await runDue({ projects: [project], isDryRun: false, who: "timer", timeoutMs: HARDEN_ONE_DAY });
+  assert.equal(runDueExitCode(batchReport), 0);
+  assert.equal(batchReport.ok, true);
+  assert.deepEqual(formatReport(batchReport, "news"), [], "not news: the 15-minute timer does not repeat it");
+  assert.match(formatReport(batchReport, "digest").join("\n"), /heartbeat: skipped, ritual-blocked, 3 equal failures/u, "the daily digest lists it");
+  const batchProject = batchReport.projects[0];
+  assert.ok(batchProject !== undefined);
+  assert.deepEqual(skipAlerts(batchProject, { date: "2026-11-29", host: hostId() }), [], "no alert of its own");
+  assert.equal(FAILING_SKIPS.has("ritual-blocked"), false);
+  assert.match(ritualsOf(timer.report)[0]?.detail ?? "", /3 equal failures in a row \(no-hand-in\) on .*darius ritual unblock heartbeat/u);
+  const skip: RitualEntry = { slug: "heartbeat", action: "skipped", reason: "ritual-blocked" };
+  skip.detail = ritualsOf(timer.report)[0]?.detail;
+  const alerts = skipAlerts({ project, syncBefore: "", syncAfter: "", rituals: [skip] }, { date: "2026-11-29", host: hostId() });
+  assert.deepEqual(alerts, []);
+  const dry = await runDueJson(project, ["--dry-run"]);
+  assert.equal(ritualsOf(dry.report)[0]?.reason, "ritual-blocked");
+  const now = await runCli(runCommand, ["now", "heartbeat", "--project", project]);
+  assert.equal(now.code, 1, "a person who asks gets exit 1");
+  assert.match(now.stdout, /ritual-blocked.*darius ritual unblock heartbeat/u);
+  const dryNow = await runCli(runCommand, ["now", "heartbeat", "--dry-run", "--project", project]);
+  assert.equal(dryNow.code, 1);
+  assert.equal(linesOf(project, "run.started").length, started, "nothing started");
+  // ritual list and show say it, due keeps it due and marks it, pause and resume leave the block alone.
+  const list = JSON.parse((await runCli(ritualCommand, ["list", "--json", "--project", project])).stdout).rituals[0];
+  assert.equal(list.blocked.reason, "no-hand-in");
+  assert.match((await runCli(ritualCommand, ["list", "--project", project])).stdout, /blocked=no-hand-in/u);
+  const shown = await runCli(ritualCommand, ["show", "heartbeat", "--project", project]);
+  assert.match(shown.stdout, /blocked: blocked since .* 3 equal failures in a row \(no-hand-in\)\. The harness ended.*darius ritual unblock heartbeat --project bl-skip/u);
+  assert.equal(JSON.parse((await runCli(ritualCommand, ["show", "heartbeat", "--json", "--project", project])).stdout).blocked.reason, "no-hand-in");
+  const due = JSON.parse((await runCli(dueCommand, ["--json", "--project", project])).stdout).rituals[0];
+  assert.equal(due.isDue, true, "it stays due");
+  assert.equal(due.blocked.reason, "no-hand-in");
+  assert.match((await runCli(dueCommand, ["--project", project])).stdout, /\[DUE BLOCKED no-hand-in\]/u);
+  const row = collectStatus().projects.find((one) => one.name === project)?.rituals.find((one) => one.slug === "heartbeat");
+  assert.equal(row?.blocked?.reason, "no-hand-in", "the web status payload");
+  assert.match(row?.blocked?.since ?? "", /^20\d\d-/u);
+  const checkout = join(SANDBOX, `${project}-doctor`);
+  mkdirSync(checkout, { recursive: true });
+  writeFileSync(join(checkout, ".darius.toml"), `project = "${project}"\n`);
+  assert.match(blockedDoctorLinesAt(checkout)[0] ?? "", /^WARN: ritual heartbeat of bl-skip is blocked since .*darius ritual unblock heartbeat --project bl-skip$/u, "darius doctor, in the project's checkout");
+  assert.deepEqual(blockedDoctorLinesAt(SANDBOX), [], "outside a project");
+  await runCli(ritualCommand, ["pause", "heartbeat", "--project", project]);
+  await runCli(ritualCommand, ["resume", "heartbeat", "--project", project]);
+  assert.equal(JSON.parse((await runCli(ritualCommand, ["list", "--json", "--project", project])).stdout).rituals[0].blocked.reason, "no-hand-in", "pause and resume do not clear it");
+});
+
+test("ritual unblock ends the block and puts the candle out; two more failures do not block, three do, with a new candle", async () => {
+  const project = "bl-unblock";
+  seedRitual(project);
+  await failTimes(project, 3);
+  const guarded = (): Promise<CliRun> => runCli(ritualCommand, ["unblock", "heartbeat", "--project", project]);
+  process.env.DARIUS_RUN = "01RUN";
+  const refused = await guarded();
+  delete process.env.DARIUS_RUN;
+  assert.equal(refused.code, 1);
+  assert.match(refused.stdout, /for a person/u);
+  process.env.DARIUS_RUN_POLICY = "/x/policy.json";
+  assert.equal((await guarded()).code, 1);
+  delete process.env.DARIUS_RUN_POLICY;
+  assert.equal(linesOf(project, "ritual.unblocked").length, 0, "a run changed nothing");
+  const done = await guarded();
+  assert.equal(done.code, 0, done.stdout);
+  assert.match(done.stdout, /ritual heartbeat is unblocked.*its candle is out/u);
+  assert.equal(linesOf(project, "ritual.unblocked").length, 1);
+  assert.equal(collectCandles(openProject(project)).find((candle) => candle.key === blockKey())?.status, "out");
+  const again = await guarded();
+  assert.equal(again.code, 0);
+  assert.match(again.stdout, /ritual heartbeat is not blocked/u);
+  assert.equal(linesOf(project, "ritual.unblocked").length, 1, "nothing more written");
+  const asJson = JSON.parse((await runCli(ritualCommand, ["unblock", "heartbeat", "--json", "--project", project])).stdout);
+  assert.deepEqual([asJson.ok, asJson.blocked], [true, false]);
+  await failTimes(project, 2);
+  assert.equal(linesOf(project, "ritual.blocked").length, 1, "the three before the unblock never count: two more do not block");
+  await failTimes(project, 1);
+  assert.equal(linesOf(project, "ritual.blocked").length, 2, "three after it do");
+  assert.equal(collectCandles(openProject(project)).find((candle) => candle.key === blockKey())?.status, "lit", "a new block lights it again");
+  await assert.rejects(() => runCli(ritualCommand, ["unblock", "nope", "--project", project]), /no ritual 'nope'/u);
+});
+
+test("three failures with different reasons do not block; neither do three failures of a login, key, provider or host reason", async () => {
+  const mixed = "bl-mixed";
+  seedRitual(mixed);
+  await failTimes(mixed, 2, "silent");
+  await failTimes(mixed, 1, "max-turns");
+  assert.equal(linesOf(mixed, "ritual.blocked").length, 0);
+  await failTimes(mixed, 1, "max-turns");
+  assert.equal(linesOf(mixed, "ritual.blocked").length, 0, "the last three are silent, max-turns, max-turns");
+  await failTimes(mixed, 1, "max-turns");
+  assert.equal(linesOf(mixed, "ritual.blocked").length, 1, "three turn-limit failures are ritual-level too");
+  assert.equal(linesOf(mixed, "ritual.blocked")[0]?.reason, "turn-limit");
+  const limited = "bl-rate";
+  seedRitual(limited);
+  await failTimes(limited, 3, "rate-limit");
+  assert.equal(linesOf(limited, "ritual.blocked").length, 0, "a rate limit is the provider's, not the ritual's");
+  assert.equal(linesOf(limited, "candle.lit").length, 0);
+  // A harness that is not installed, and an error result (it also covers a provider outage), are the host's and the provider's: never a block.
+  for (const [mode, name] of [["not-found", "bl-notfound"], ["exec-error", "bl-exec"]] as const) {
+    seedRitual(name);
+    await failTimes(name, 3, mode);
+    assert.equal(linesOf(name, "ritual.blocked").length, 0, mode);
+  }
+  assert.deepEqual(linesOf("bl-notfound", "run.completed").map((line) => line.reason), ["not-started", "not-started", "not-started"]);
+  assert.deepEqual(linesOf("bl-exec", "run.completed").map((line) => line.reason), ["harness-error", "harness-error", "harness-error"]);
+});
+
+test("three spend-limit failures block: the reason is on the line and counts", async () => {
+  const project = "bl-spend";
+  seedRitual(project);
+  await failTimes(project, 3, "spend");
+  assert.deepEqual(linesOf(project, "run.completed").map((line) => [line.reason, line.failure]), [["spend-limit", "spend-limit"], ["spend-limit", "spend-limit"], ["spend-limit", "spend-limit"]]);
+  assert.equal(linesOf(project, "ritual.blocked")[0]?.reason, "spend-limit");
+});
+
+test("a second block attempt while one is active writes no second line and no second candle", async () => {
+  const project = "bl-twice";
+  seedRitual(project);
+  await failTimes(project, 3);
+  assert.equal(linesOf(project, "ritual.blocked").length, 1);
+  const again = blockAfterFailure(openProject(project), { slug: "heartbeat", title: "Heartbeat", host: hostId(), who: "timer" });
+  assert.deepEqual(again, {});
+  assert.equal(linesOf(project, "ritual.blocked").length, 1);
+  assert.equal(linesOf(project, "candle.lit").filter((line) => line.key === blockKey()).length, 1);
+});
+
+test("a ritual whose slug makes the candle key too long is still blocked, with one candle under a shortened key and a hash", async () => {
+  const project = "bl-long";
+  const slug = `${"x".repeat(110)}-one`;
+  seedRitual(project, { slug });
+  await failTimes(project, 3, "silent", { only: slug });
+  assert.equal(linesOf(project, "ritual.blocked").length, 1, "the block is written");
+  const key = blockKey(slug);
+  assert.ok([...key].length <= 120, key);
+  assert.match(key, new RegExp(`^ritual-blocked:${hostId()}:x+-[0-9a-f]{8}$`, "u"));
+  assert.notEqual(key, blockKey(`${"x".repeat(110)}-two`), "two long slugs with one start stay apart");
+  const candles = collectCandles(openProject(project)).filter((candle) => candle.key.startsWith("ritual-blocked:"));
+  assert.deepEqual(candles.map((candle) => [candle.key, candle.status]), [[key, "lit"]]);
+  const done = await runCli(ritualCommand, ["unblock", slug, "--project", project]);
+  assert.equal(done.code, 0, done.stdout);
+  assert.equal(collectCandles(openProject(project)).find((candle) => candle.key === key)?.status, "out");
+});
+
+/** A line of another host, written into its own ledger folder as a synced chunk would be. */
+function foreignLine(project: string, host: string, type: string, extra: Record<string, JsonValue>): void {
+  const id = ulid();
+  const dir = join(openProject(project).root, "ledger", host);
+  mkdirSync(dir, { recursive: true });
+  const line = { v: 1, id, at: new Date(ulidTime(id)).toISOString(), host, who: "timer", project, type, ...extra };
+  appendFileSync(join(dir, "open.jsonl"), `${JSON.stringify(line)}\n`);
+}
+
+test("ritual unblock ends every active block of the ritual, one line per blocked host and one candle out each, and says which hosts", async () => {
+  const project = "bl-hosts";
+  seedRitual(project);
+  await failTimes(project, 3);
+  foreignLine(project, "host-b", "ritual.blocked", { item: "ritual/heartbeat", reason: "timeout", runs: ["R1", "R2", "R3"] });
+  foreignLine(project, "host-b", "candle.lit", { key: blockKey("heartbeat", "host-b"), title: "Heartbeat: blocked after 3 equal failures", severity: "high", source: blockKey("heartbeat", "host-b") });
+  const here = hostId();
+  assert.equal(blockedRituals(readLedger(openProject(project)), "host-b").length, 1);
+  assert.equal(collectCandles(openProject(project)).filter((candle) => candle.status === "lit").length, 2, "one candle per host");
+  const done = await runCli(ritualCommand, ["unblock", "heartbeat", "--project", project]);
+  assert.equal(done.code, 0, done.stdout);
+  assert.match(done.stdout, new RegExp(`unblocked on (${here}, host-b|host-b, ${here})`, "u"));
+  const lines = linesOf(project, "ritual.unblocked");
+  assert.deepEqual(lines.map((line) => line.block_host).toSorted(), [here, "host-b"].toSorted(), "one line per blocked host, naming it");
+  assert.deepEqual(lines.map((line) => line.host), [here, here], "written by the host the person was on");
+  const ledger = readLedger(openProject(project));
+  assert.deepEqual([blockedRituals(ledger, here).length, blockedRituals(ledger, "host-b").length], [0, 0]);
+  assert.deepEqual(collectCandles(openProject(project)).map((candle) => candle.status), ["out", "out"]);
+  assert.equal(linesOf(project, "candle.blown-out").length, 2);
+  const again = await runCli(ritualCommand, ["unblock", "heartbeat", "--project", project]);
+  assert.match(again.stdout, /is not blocked/u);
+  assert.equal(linesOf(project, "ritual.unblocked").length, 2);
+  // The other host's three failures before the unblock never count there either.
+  foreignLine(project, "host-b", "run.started", { item: "ritual/heartbeat", run: "R4" });
+  foreignLine(project, "host-b", "run.completed", { item: "ritual/heartbeat", run: "R4", outcome: "failed", reason: "timeout" });
+  assert.equal(blockCheck(readLedger(openProject(project)), "heartbeat", "host-b"), undefined);
+});
+
+
+test("a run the model failed itself, or one from before 0.150.0, breaks the streak", async () => {
+  const project = "bl-model";
+  seedRitual(project);
+  await failTimes(project, 2);
+  const store = openProject(project);
+  const run = ulid();
+  appendLine(store, { who: "timer", type: "run.started", item: "ritual/heartbeat", run });
+  appendLine(store, { who: "claude:x", type: "run.completed", item: "ritual/heartbeat", run, outcome: "failed" });
+  await failTimes(project, 1);
+  assert.equal(linesOf(project, "ritual.blocked").length, 0, "the model's own failure has no reason and counts as none");
+});
+
+// --- the tools, looked up inside the box (0.150.0) --------------------------------------------------
+
+const FAKE_TOOLS_BWRAP = join(BIN, "fake-tools-bwrap");
+writeFileSync(
+  FAKE_TOOLS_BWRAP,
+  `#!${BASH}
+# Runs what follows the first --, as bwrap would; the probes (no --) just succeed.
+case "$*" in *"command -v"*) if [ -n "\${FAKE_TOOLS_BWRAP_TOOLS_FAIL:-}" ]; then echo "bwrap: boom" >&2; exit 1; fi ;; esac
+args=("$@")
+for ((i = 0; i < \${#args[@]}; i++)); do
+  if [ "\${args[$i]}" = -- ]; then
+    shift $((i + 1))
+    # The box has its own PATH: FAKE_BOX_PATH stands for it, for the tool check only (the probes run true).
+    if [ -n "\${FAKE_BOX_PATH:-}" ] && [ "$1" = sh ]; then exec env PATH="$FAKE_BOX_PATH" "$@"; fi
+    exec "$@"
+  fi
+done
+exit 0
+`,
+);
+chmodSync(FAKE_TOOLS_BWRAP, 0o755);
+const SH = (process.env.PATH ?? "").split(":").map((dir) => join(dir, "sh")).find((candidate) => candidate.startsWith("/") && existsSync(candidate)) ?? "/bin/sh";
+const FAKE_BOX_BIN = join(SANDBOX, "box-bin");
+mkdirSync(FAKE_BOX_BIN, { recursive: true });
+symlinkSync(SH, join(FAKE_BOX_BIN, "sh"));
+
+/** Runs `body` with the mask on and a fake bwrap in front, as a host with `[run] sandbox = "mask"`. */
+async function withMask<T>(env: Record<string, string>, body: () => Promise<T>): Promise<T> {
+  const config = join(String(process.env.DARIUS_CONFIG_DIR), "config.toml");
+  const before = readFileSync(config, "utf8");
+  writeFileSync(config, '[run]\nsandbox = "mask"\n');
+  process.env.DARIUS_BWRAP = FAKE_TOOLS_BWRAP;
+  for (const [name, value] of Object.entries(env)) process.env[name] = value;
+  try {
+    return await body();
+  } finally {
+    writeFileSync(config, before);
+    process.env.DARIUS_BWRAP = join(SANDBOX, "no-bwrap");
+    for (const name of Object.keys(env)) delete process.env[name];
+  }
+}
+
+const NEEDS_PNPM: Policy = { ...HEARTBEAT_POLICY, may: [...HEARTBEAT_POLICY.may, "Bash(pnpm cli *)"] };
+
+test("a tool the box lacks is a tool-missing skip, inside the box, before any run and any model call", async () => {
+  const project = "bx-missing";
+  seedRitual(project, { policy: NEEDS_PNPM });
+  process.env.FAKE_CLAUDE_MODE = "complete";
+  const calls = readdirSync(FAKE_LOG).length;
+  await withMask({ FAKE_BOX_PATH: FAKE_BOX_BIN }, async () => {
+    const report = await nowRun(project);
+    const entry = entryOf(report);
+    assert.equal(entry.action, "skipped", JSON.stringify(entry));
+    assert.equal(entry.reason, "tool-missing");
+    assert.equal(entry.detail, "inside the box: darius, date, pnpm", "every tool the box does not find, in rule order");
+    assert.equal(report.ok, false);
+  });
+  assert.equal(linesOf(project, "run.started").length, 0, "no run started");
+  assert.equal(readdirSync(FAKE_LOG).length, calls, "the fake model was never called");
+  const runs = join(openProject(project).root, "runs");
+  assert.deepEqual(existsSync(runs) ? readdirSync(runs) : [], [], "the run dir is discarded");
+  // The alert of the skip says the names: they come from the ritual's may.
+  const alerts = skipAlerts({ project, syncBefore: "", syncAfter: "", rituals: [{ slug: "heartbeat", action: "skipped", reason: "tool-missing", detail: "inside the box: pnpm" }] }, { date: "2026-11-29", host: "host-a" });
+  assert.match(alerts[0]?.body ?? "", /inside the box: pnpm/u);
+});
+
+test("a tool check that cannot run is a box-broken skip with the detail; with every tool present the run goes on", async () => {
+  const project = "bx-broken";
+  seedRitual(project, { policy: NEEDS_PNPM });
+  process.env.FAKE_CLAUDE_MODE = "complete";
+  await withMask({ FAKE_TOOLS_BWRAP_TOOLS_FAIL: "1" }, async () => {
+    const entry = entryOf(await nowRun(project));
+    assert.equal(entry.reason, "box-broken");
+    assert.match(entry.detail ?? "", /the tool check inside the box exited 1: bwrap: boom/u);
+  });
+  assert.equal(linesOf(project, "run.started").length, 0);
+  await withMask({}, async () => {
+    const entry = entryOf(await nowRun(project));
+    assert.equal(entry.end, "complete", JSON.stringify(entry));
+  });
+  assert.equal(linesOf(project, "run.started").length, 1);
+});
+
+// --- the harness check leaves no session folder (0.150.0) -------------------------------------------
+
+test("the harness check passes --no-session-persistence, a real run does not, and no folder of the check is left", async () => {
+  process.env.FAKE_CLAUDE_MODE = "complete";
+  const checked = (): string[] => (existsSync(join(CLAUDE_HOME, "projects")) ? readdirSync(join(CLAUDE_HOME, "projects")).filter((name) => name.includes("darius-harness-check")) : []);
+  assert.deepEqual(checked(), []);
+  await withFake({ version: "2.1.903", check: "obey" }, async () => {
+    const byHand = await runCli(harnessCommand, ["check", "claude"]);
+    assert.equal(byHand.code, 0, byHand.stdout);
+    const checkRun = String(checksOf("2.1.903")[0]?.run);
+    assert.ok(fakeArgv(checkRun).includes("--no-session-persistence"));
+    assert.deepEqual(checked(), [], "the folder Claude Code makes for the temp dir is gone");
+    const project = "hk-real";
+    seedRitual(project);
+    const entry = entryOf(await nowRun(project));
+    assert.equal(entry.end, "complete");
+    assert.equal(fakeArgv(String(entry.run)).includes("--no-session-persistence"), false, "the watch viewer and the Collie agent read a real run's transcript");
+  });
 });

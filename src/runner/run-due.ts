@@ -28,7 +28,10 @@
  *      is `off`, it is pinned to another host (`other-host`: its `host`
  *      field names a host other than `hostId()`), its latest run is held,
  *      it has an open run, or its latest
- *      run ended `failed` or `abandoned` TODAY. That last rule is the retry
+ *      run ended `failed` or `abandoned` TODAY. A ritual that three equal
+ *      ritual-level failures stopped on this host (0.150.0, `ritual.blocked`,
+ *      src/runner/ritual-block.ts) skips as `ritual-blocked`, by hand too,
+ *      until `darius ritual unblock`. The failed-today rule is the retry
  *      cap: a failed run keeps a ritual due (src/core/due.ts), and the 15-minute
  *      timer must not relaunch it until the next due date or an operator.
  *      An acknowledgement (`darius run ack`) changes only what the report
@@ -67,13 +70,18 @@
  *      cannot be built skips the ritual
  *      as `box-broken` before any run exists. In that sandbox, run the gate
  *      preflight: a gate that does not deny a synthetic call skips the ritual
- *      as `gate-broken` before any run exists. Then append `run.started`
+ *      as `gate-broken` before any run exists. Then look up the programs the
+ *      `may` rules name inside that sandbox (0.150.0, src/runner/tools.ts): a
+ *      miss skips the ritual as `tool-missing` ("inside the box: ..."), a check
+ *      that cannot run as `box-broken`, both before any run exists. Then append `run.started`
  *      under the project lock (the same check as `darius run start`) and
  *      launch the harness headless (src/surface/headless.ts) or in a herdr
  *      tab, in the same sandbox, which closes after the launch.
  *   5. After the harness exits, read the run back. Completed or held by the model
  *      or by the hook: leave it. Still running: append
- *      `run.completed{outcome:"failed"}` with the result as a blob.
+ *      `run.completed{outcome:"failed"}` with the result as a blob and the
+ *      one-word `reason` (0.150.0); a third equal ritual-level reason in a row
+ *      blocks the ritual and lights its candle.
  *   6. Release the lease, sync again.
  *
  * A run's id is minted here the same way src/cli/run.ts mints it: a ulid
@@ -91,6 +99,7 @@ import { behindLine, checkBehind, writeBehindRecord, type BehindCheck } from "..
 import { loadConfigIfPresent, type Config } from "../core/config.ts";
 import { loadCredentials } from "../core/credentials.ts";
 import { followUpRuns, ritualState } from "../core/due.ts";
+import { activeBlock, BLOCK_AFTER, unblockCommand } from "../core/ritual-block.ts";
 import { collectFindings, findingPromptLines } from "../core/finding-index.ts";
 import { collectCandles, candlePromptLines } from "../core/candle-index.ts";
 import { latestHandoff } from "../core/handoff.ts";
@@ -128,12 +137,13 @@ import { followUpSection, parentResult, type FollowUp } from "./follow-up.ts";
 import { boxReadiness, type BoxReadiness } from "./box-check.ts";
 import { harnessReadiness, type Readiness } from "./harness-check.ts";
 import { acknowledgeRun, recordHold } from "./hold.ts";
-import { classifyFailure, type FailureClass } from "./failure.ts";
+import { classifyFailure, decideReason, isRitualLevel, type FailureClass, type RunReason } from "./failure.ts";
 import { boxLogin, boxSecretInput, decideLogin, harnessEnv, HARNESS_PROVIDER, loginDrops, loginKey, recordLoginFailure, runLimitUsd, settleLogin, type LoginDecision, type LoginFrom, type PassedOver, type RunLogin } from "./login.ts";
 import { withRunSandbox, type RunSandbox, type SandboxRequest } from "./box-launch.ts";
 import { buildEnv, followUpRitual, gateCommand, preflightGate, writeRunFiles, type PromptInput } from "./launch.ts";
 import { readSessionNote, resumeMessage, writeSessionNote } from "./resume.ts";
-import { missingTools } from "./tools.ts";
+import { boxMissingDetail, boxMissingTools, missingTools, namedTools } from "./tools.ts";
+import { blockAfterFailure, sendBlockNotice } from "./ritual-block.ts";
 import { beginWatch, endWatch, noteSession, recordRunInfo, type WatchLaunch } from "./watch.ts";
 import { FAILING_SKIPS, type BatchReport, type ProjectEntry, type RitualEntry, type RunEnd, type SkipReason } from "./report.ts";
 
@@ -349,6 +359,8 @@ interface ProjectContext {
   syncBefore?: string;
   /** The behind check of this project's checkout, once a scheduled ritual asked for it (0.126.0). */
   behind?: { checkout: string; check: BehindCheck };
+  /** A run wrote a block and its candle (0.150.0): the notice goes out when the run's sandbox has closed. */
+  isNoticePending?: boolean;
 }
 
 /** The checkout's marker as this batch sees it. */
@@ -399,6 +411,9 @@ function blocker(
   if (pin !== undefined && pin !== at.host) return skipped(slug, "other-host", `pinned to ${pin}`);
   if (state.heldRun !== undefined && state.heldRun !== resuming) return skipped(slug, "held", `run ${state.heldRun}`);
   if (state.openRun !== undefined) return skipped(slug, "open-run", `run ${state.openRun}`);
+  // 0.150.0: three equal failures on this host stopped the ritual here; a person ends it (`darius ritual unblock`), by hand runs too.
+  const block = activeBlock(ledger, slug, at.host);
+  if (block !== undefined) return skipped(slug, "ritual-blocked", `${String(BLOCK_AFTER)} equal failures in a row (${block.reason}) on ${block.host}; fix the cause, then ${unblockCommand(slug)}`);
   if (resuming !== undefined) return resumeBlocker(slug, viewRun(ledger, resuming), resuming);
   if (isNow) return undefined;
   const failed = failedToday(ledger, { slug, today });
@@ -662,18 +677,48 @@ function scrubbedTail(text: string, size: number, secret: string | undefined): s
   return scrubSecret(scrubSecret(text, secret).slice(-size), secret);
 }
 
-function failureBlob(launch: LaunchResult, facts: ResultFacts, ran: EndedLaunch, runDir: string): string {
+/** A failed run's blob text and its reason word. */
+interface FailureBlob {
+  blob: string;
+  reason: RunReason;
+}
+
+/** The turn-limit and error sentences name the harness's `subtype` only when it is a short plain word. */
+function subtypeWords(facts: ResultFacts): string {
+  const subtype = facts.result?.subtype;
+  return isJsonText(subtype) && /^[\w-]{1,40}$/u.test(subtype) ? ` (${subtype})` : "";
+}
+
+/**
+ * The failed run's blob and its one-word reason. The word comes from `decideReason`
+ * (src/runner/failure.ts) and the prose follows the word, from the same facts, so the two cannot disagree.
+ */
+function failureBlob(launch: LaunchResult, facts: ResultFacts, ran: EndedLaunch, runDir: string): FailureBlob {
   const { harness } = ran;
-  let reason = `${harness} exited without completing or holding the run`;
-  const auth = launch.boxBroken === undefined && launch.spawnError === undefined ? authFailure(launch, facts) : undefined;
-  if (ran.failure !== undefined) reason = `${ran.failure.reason}: ${ran.failure.text}${ran.failure.said === "" ? "" : ` ${harness} said: ${ran.failure.said}`}`;
-  else if (auth !== undefined) reason = `auth-failed: ${harness} could not log in, so the ritual did not run. Log in to ${harness} on this host, then start it with darius run now. ${harness} said: ${scrubSecret(scrubSecret(auth, ran.secret).slice(0, 300), ran.secret)}`;
-  else if (launch.boxBroken !== undefined) reason = `box-broken: ${launch.boxBroken}; ${brokenAction(ran.surface)}`;
-  else if (launch.spawnError !== undefined) reason = launch.spawnError.includes("is not on PATH") ? launch.spawnError : `${harness} did not start: ${launch.spawnError}`;
-  else if (launch.exitCode === 127) reason = `${harness} is not on PATH: install it or set the profile's command`;
-  else if (launch.timedOut) reason = `${harness} was stopped after the run timeout (${String(launch.durationMs)} ms)`;
+  const isClean = launch.boxBroken === undefined && launch.spawnError === undefined;
+  const auth = isClean ? authFailure(launch, facts) : undefined;
+  const reason = decideReason({
+    failure: ran.failure?.reason,
+    isAuthFailure: auth !== undefined,
+    isBoxBroken: launch.boxBroken !== undefined,
+    isSpawnError: launch.spawnError !== undefined,
+    exitCode: launch.exitCode,
+    timedOut: launch.timedOut,
+    result: facts.result,
+  });
+  let prose = `${harness} exited without completing or holding the run`;
+  if (ran.failure !== undefined) prose = `${ran.failure.reason}: ${ran.failure.text}${ran.failure.said === "" ? "" : ` ${harness} said: ${ran.failure.said}`}`;
+  else if (reason === "auth-failed" && auth !== undefined) prose = `auth-failed: ${harness} could not log in, so the ritual did not run. Log in to ${harness} on this host, then start it with darius run now. ${harness} said: ${scrubSecret(scrubSecret(auth, ran.secret).slice(0, 300), ran.secret)}`;
+  else if (reason === "box-broken") prose = `box-broken: ${launch.boxBroken ?? ""}; ${brokenAction(ran.surface)}`;
+  else if (reason === "not-started") {
+    if (launch.spawnError === undefined) prose = `${harness} is not on PATH: install it or set the profile's command`;
+    else prose = launch.spawnError.includes("is not on PATH") ? launch.spawnError : `${harness} did not start: ${launch.spawnError}`;
+  } else if (reason === "timeout") prose = `${harness} was stopped after the run timeout (${String(launch.durationMs)} ms)`;
+  else if (reason === "turn-limit") prose = `${harness} used all its turns${subtypeWords(facts)} before it completed or held the run`;
+  else if (reason === "harness-error") prose = `${harness} ended with an error result${subtypeWords(facts)}`;
   const blob: JsonValue = {
-    reason,
+    reason: prose,
+    reason_code: reason,
     exit_code: launch.exitCode,
     signal: launch.signal,
     timed_out: launch.timedOut,
@@ -685,7 +730,7 @@ function failureBlob(launch: LaunchResult, facts: ResultFacts, ran: EndedLaunch,
     // The model's last findings, when darius refused their result block; else lost with the run.
     rejected_findings: rejectedFindings(runDir, ran.secret),
   };
-  return scrubSecret(`${JSON.stringify(blob, null, 2)}\n`, ran.secret);
+  return { blob: scrubSecret(`${JSON.stringify(blob, null, 2)}\n`, ran.secret), reason };
 }
 
 /** How a run ended, read back from the ledger. */
@@ -695,6 +740,8 @@ interface RunClose {
   result?: ResultSummary;
   /** The login or limit reason of a run that finalizeRun failed itself. */
   failure?: FailureClass;
+  /** The reason of a run that finalizeRun failed itself (0.150.0). */
+  reason?: RunReason;
 }
 
 /** Reads the run back after the harness exited; appends run.completed failed when it is still running. */
@@ -708,19 +755,22 @@ function finalizeRun(ctx: ProjectContext, run: string, ended: EndedLaunch): RunC
       if (view.result !== undefined) closed.result = view.result;
       return closed;
     }
+    const { blob, reason } = failureBlob(launch, facts, ended, join(ctx.project.root, "runs", run));
     const line: LedgerLineInput = {
       who: ctx.options.who,
       type: "run.completed",
       item: view.item,
       run,
       outcome: "failed",
-      findings_sha: putBlob(ctx.project, failureBlob(launch, facts, ended, join(ctx.project.root, "runs", run))),
+      findings_sha: putBlob(ctx.project, blob),
+      // 0.150.0: the one word for why the runner failed it. A run the model fails itself has none.
+      reason,
     };
     if (facts.sessionId !== undefined) line.session_id = facts.sessionId;
     // 0.146.0: the login or limit reason, when darius could tell; the blob's reason says it in words.
     if (ended.failure !== undefined) line.failure = ended.failure.reason;
     appendLine(ctx.project, line);
-    const failed: RunClose = { end: "failed", questions: view.questions };
+    const failed: RunClose = { end: "failed", questions: view.questions, reason };
     if (ended.failure !== undefined) failed.failure = ended.failure;
     return failed;
   });
@@ -1128,6 +1178,24 @@ function recordFailure(ctx: ProjectContext, login: RunLogin, failure: FailureCla
   return recordLoginFailure(login, failure, { now: clockNow(ctx), who: ctx.options.who, fetchImpl: ctx.options.inject?.fetchImpl });
 }
 
+/**
+ * After a failed run with a ritual-level reason: block the ritual when its last three runs here failed for
+ * that reason (src/runner/ritual-block.ts). Returns the line the report shows, or undefined when nothing was blocked.
+ * A block that cannot be written is a warning: the run's own lines are written.
+ */
+function blockNoteOf(ctx: ProjectContext, doc: Document<Ritual>, reason: RunReason): string | undefined {
+  const { slug, title } = doc.header;
+  try {
+    const outcome = blockAfterFailure(ctx.project, { slug, title, host: ctx.host, who: ctx.options.who });
+    if (outcome.blocked === undefined) return undefined;
+    // The notice goes out after the sandbox has closed (runRitual).
+    ctx.isNoticePending = true;
+    return `ritual-blocked: ${String(BLOCK_AFTER)} equal failures in a row (${reason}); no run starts until ${unblockCommand(slug, ctx.project.name)}`;
+  } catch (cause) {
+    return `cannot check the block of ritual ${slug}: ${errorMessage(cause)}`;
+  }
+}
+
 async function launchRun(ctx: ProjectContext, target: RunTarget, prepared: PreparedRun, sandbox: RunSandbox): Promise<RitualEntry> {
   const { doc, run, resolution, login } = target;
   // 0.148.0: the viewer starts next to the run and the spawn does not wait for it; the answer is read after the run.
@@ -1162,15 +1230,18 @@ async function launchRun(ctx: ProjectContext, target: RunTarget, prepared: Prepa
   const secret = login.kind === "key" ? login.secret.reveal() : undefined;
   const redact = (text: string): string => scrubSecret(text, secret);
   const failure = isClean ? classifyFailure({ result: facts.result, login: login.kind, timedOut: launch.timedOut, limitUsd: runLimitUsd(login, resolution.profile.maxUsd), redact }, clockNow(ctx)) : undefined;
-  const { end, questions, result, failure: failed } = finalizeRun(ctx, run, { launch, facts, harness: resolution.harness.id, surface, failure, secret });
+  const { end, questions, result, failure: failed, reason } = finalizeRun(ctx, run, { launch, facts, harness: resolution.harness.id, surface, failure, secret });
+  // 0.150.0: three equal ritual-level failures in a row block the ritual, under the project lock, with one candle.
+  const blockNote = reason === undefined || !isRitualLevel(reason) ? undefined : blockNoteOf(ctx, doc, reason);
   const herdrEnv = surface === "herdr" && login.kind === "plan" && !sandbox.isBox ? HERDR_PLAN_ENV_WARNING : undefined;
-  const notes = [herdrEnv, watchNote, recordCost(ctx, target, { facts, launch }), failed === undefined ? undefined : await recordFailure(ctx, login, failed)].filter((note) => note !== undefined);
+  const notes = [herdrEnv, watchNote, recordCost(ctx, target, { facts, launch }), failed === undefined ? undefined : await recordFailure(ctx, login, failed), blockNote].filter((note) => note !== undefined);
   if (launch.boxBroken !== undefined) {
     // The tab is closed (the terminal killed) and the run is failed (finalizeRun): a box the surface cannot prove never runs on.
     appendRunLog(prepared.files.dir, `box: ${brokenAction(surface)}, ${launch.boxBroken}`);
     const entry = skipped(doc.header.slug, "box-broken", launch.boxBroken);
     entry.run = run;
     entry.end = end;
+    if (reason !== undefined) entry.runReason = reason;
     return entry;
   }
   const entry: RitualEntry = {
@@ -1192,6 +1263,7 @@ async function launchRun(ctx: ProjectContext, target: RunTarget, prepared: Prepa
   entry.login = login.kind;
   const print = loginKey(login);
   if (print !== undefined) entry.key = print;
+  if (reason !== undefined) entry.runReason = reason;
   if (failed !== undefined) {
     entry.failure = failed.reason;
     entry.detail = failed.text;
@@ -1292,6 +1364,10 @@ async function runRitual(ctx: ProjectContext, target: Omit<RunTarget, "run">): P
     const sandboxed = await withRunSandbox(sandboxRequest(ctx, { ...target, run }, prepared), async (sandbox): Promise<{ entry: RitualEntry; isDiscarded?: true }> => {
       const broken = preflightGate(prepared.gate, harness, prepared.env, sandbox.gatePrefix);
       if (broken !== undefined) return { entry: skipped(slug, "gate-broken", broken), isDiscarded: true };
+      // 0.150.0: the tools the ritual needs, looked up again inside this sandbox, before any run exists or any model call.
+      const tools = boxMissingTools(namedTools(doc.header.policy.may), { prefix: sandbox.freshGatePrefix?.() ?? sandbox.gatePrefix, env: prepared.env, cwd: target.cwd });
+      if ("broken" in tools) return { entry: skipped(slug, "box-broken", tools.broken), isDiscarded: true };
+      if (tools.missing.length > 0) return { entry: skipped(slug, "tool-missing", boxMissingDetail(tools.missing)), isDiscarded: true };
       const started =
         resume === undefined
           ? startRun(ctx, { doc, run, policySha: prepared.policySha, skillHash: skillHash(target.cwd, doc.header.skill), answersRead: prepared.answersRead, isRitualOff: sandbox.isRitualOff, login: loginLineFields(target) })
@@ -1312,6 +1388,12 @@ async function runRitual(ctx: ProjectContext, target: Omit<RunTarget, "run">): P
       return skipped(slug, "lease-held", sandboxed.busy);
     }
     if (sandboxed.ran.isDiscarded === true) discard(prepared.files);
+    // 0.150.0: a block's notice, now that the box lock is released.
+    if (ctx.isNoticePending === true) {
+      ctx.isNoticePending = false;
+      const warning = await sendBlockNotice(ctx.project);
+      if (warning !== undefined) sandboxed.ran.entry.warnings = [...(sandboxed.ran.entry.warnings ?? []), warning];
+    }
     return sandboxed.ran.entry;
   } finally {
     await lease.handle.release();

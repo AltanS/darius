@@ -17,6 +17,7 @@ import type { Alert } from "../core/alerts.ts";
 import { behindLine } from "../core/checkout-behind.ts";
 import type { ResultSummary } from "../core/result.ts";
 import type { BoxCheck } from "./box-check.ts";
+import { REASON_WORDS, type RunReason } from "./failure.ts";
 import type { HarnessCheck } from "./harness-check.ts";
 
 /** What run-due did with one due ritual. */
@@ -56,6 +57,8 @@ export type SkipReason =
   | "budget-used-up"
   | "plan-limit"
   | "no-login"
+  /** Three equal failures stopped the ritual on this host (0.150.0). Not a failing skip: the candle is the notice, the timer stays quiet, the daily digest lists it, a person who asks gets exit 1. */
+  | "ritual-blocked"
   | "error";
 
 /** How a started run ended, read back from the ledger after `claude` exited. */
@@ -106,6 +109,8 @@ export interface RitualEntry {
   watchFrom?: "profile" | "workspace" | "global" | "built-in";
   /** Why a failed run failed, when darius could tell (src/runner/failure.ts): key-rejected, no-credit, plan-limit, rate-limit. `detail` says it in one sentence. */
   failure?: string;
+  /** The one word for why the runner failed this run (0.150.0, `RunReason` in src/runner/failure.ts); on every entry whose run the runner failed. */
+  runReason?: RunReason;
 }
 
 export interface ProjectEntry {
@@ -262,6 +267,7 @@ function describeEnd(entry: RitualEntry, project: string): string {
   if (entry.end === "failed") {
     if (entry.failure !== undefined && entry.detail !== undefined) return `failed, ${entry.failure}: ${entry.detail} (run ${run})`;
     const why = entry.timedOut === true ? "timed out" : `claude exit ${String(entry.exitCode ?? "none")}`;
+    if (entry.runReason !== undefined) return `failed, ${entry.runReason} (${why}): ${REASON_WORDS[entry.runReason]} Findings blob on run ${run}`;
     return `failed (${why}); findings blob on run ${run}`;
   }
   const asks = entry.result?.questions ?? 0;

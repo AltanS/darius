@@ -69,6 +69,7 @@ function run(now: number, slug: string, phase: RunRow["phase"], outcome: string 
     login: null,
     key: null,
     failure: null,
+    reason: null,
     host: "demo",
     ...extra,
   };
@@ -102,6 +103,7 @@ function ritual(slug: string, title: string, extra: Partial<RitualRow> = {}): Ri
     timeout: null,
     nextDueAt: null,
     warnings: [],
+    blocked: null,
     ...extra,
   };
 }

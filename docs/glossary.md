@@ -170,9 +170,29 @@ commands as written, and nothing else is new. It never counts as a completion of
 stops to ask is held, and it has no outcome yet.
 - Do not say: result (the result is the block of findings a run hands in), status.
 
+**Reason** (0.150.0). Why a run failed, in one word: the `reason` of a `run.completed` that the
+runner wrote with outcome `failed`. The words are `key-rejected`, `no-credit`, `plan-limit`,
+`rate-limit`, `spend-limit`, `no-hand-in` (the harness ended and the run neither completed nor held),
+`timeout`, `auth-failed`, `box-broken`, `not-started`, `turn-limit` and `harness-error`. A reader of a
+line with no reason shows its `failure`, else `unknown`. A run the model fails itself has none.
+`failure` is the older field: only the five login and limit words, the trigger of key and login blocks.
+- CLI: `reason` in `run show` and `run list --json`. Web: the sentence on the run page.
+- Do not say: cause, error code. Do not confuse it with a skip reason.
+
+**Blocked** (0.150.0). A ritual is blocked on a host when its last three runs that host started failed
+for the same ritual-level reason: exactly four, `no-hand-in`, `timeout`, `spend-limit` and
+`turn-limit`. The others say nothing about the ritual: a login, a key, the provider or the host is at
+fault (`harness-error` also covers a provider outage). The runner writes `ritual.blocked`, lights the
+candle `ritual-blocked:<host>:<slug>`, and starts the ritual no more on that host. The timer stays
+quiet; the daily digest lists it. `darius ritual unblock <slug>` ends the blocks on all hosts. The ritual stays due. Pause, resume and retire do not clear a block. The web app shows the
+word "Blocked" on the ritual.
+- Do not say: disabled, paused (a person pauses; darius blocks).
+
 **Skip reason.** Why the runner did not start a due ritual. Examples: `policy-off`, `other-host`,
 `held`, `open-run`, `failed-today`, `lease-held`, `no-workdir`, `box-broken`, `checkout-behind`,
-`marker-dirty`, `skill-missing`. A skip is not a run and has no outcome. The full list is the
+`marker-dirty`, `skill-missing`, `ritual-blocked` (three equal failures stopped it on this host),
+`tool-missing` (a tool the ritual names is not on the runner's PATH, or, since 0.150.0, not in the
+box: `inside the box: <names>`). A skip is not a run and has no outcome. The full list is the
 `SkipReason` type in `src/runner/report.ts`.
 - Do not say: failure, for a skip.
 
@@ -377,6 +397,7 @@ the cell says "same".
 | a date ("Fri 2 Oct") | next due | It waits for its next date. |
 | No schedule | no cadence | It has no cadence. |
 | Paused | paused | The ritual is paused. The timer skips it. |
+| Blocked | blocked (`ritual.blocked`) | Three equal failures stopped the ritual on this machine. `darius ritual unblock` ends it. |
 | Retired | retired | The ritual is retired. This is final. |
 
 **Run state**
@@ -476,6 +497,8 @@ run-due report. The web app words them in health reasons and in the word of a ru
 | "The Claude plan is at its usage limit on this machine. The ritual starts again after the limit resets." | plan-limit | The Claude plan login of this host is at its usage limit, until its reset. |
 | "The login order names no login that this harness offers. Set another order in Settings, Keys, or with darius login set." | no-login | No source of the login order is offered by the harness (0.147.0). |
 
+`ritual-blocked` (0.150.0) is a skip too, but not a failing one: the web app words it ("Three runs in a row failed for the same reason, so darius stopped this ritual on this machine. Fix the cause, then run darius ritual unblock."), the timer stays quiet, and the daily digest lists it.
+
 In a list of reasons of a workspace the web app uses the short phrases "no key set", "key blocked",
 "key unreadable", "key budget used up", "plan limit reached" and "no login offered".
 
@@ -489,6 +512,9 @@ sentence.
 | "The Claude plan hit its usage limit, so the run stopped. Runs on the plan start again after the limit resets." | plan-limit |
 | "The provider said there were too many requests, so the run stopped. Nothing is blocked. The next due run tries again." | rate-limit |
 | "The run stopped at its spend limit. Nothing is blocked. The default is 5 USD for one run. Set max_usd in the profile if the run needs more." | spend-limit |
+
+Since 0.150.0 the page also words the other reasons (`no-hand-in`, `timeout`, `auth-failed`,
+`box-broken`, `not-started`, `turn-limit`, `harness-error`). `unknown` has no sentence.
 
 See [`docs/keys.md`](keys.md), "Why a run failed".
 

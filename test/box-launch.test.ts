@@ -1262,16 +1262,18 @@ test("[box] slice: the layout probe, the gate preflight and the harness each sta
     assert.equal(entry?.end, "complete", stdout);
     const run = entry?.run ?? "";
     const scopes = scopeLines();
-    assert.equal(scopes.length, 3, scopes.join("\n"));
+    // The layout probe, the gate preflight, the tool check (0.150.0) and the harness.
+    assert.equal(scopes.length, 4, scopes.join("\n"));
     const short = run.slice(-8).toLowerCase();
     for (const line of scopes) {
       assert.match(line, new RegExp(`^scope --user --scope -q --slice=agents\\.slice --unit=darius-run-${short}-[0-9a-f]{6} --collect :: \\S*fake-bwrap `, "u"), line);
     }
     assert.match(scopes[0] ?? "", / -- true$/u, "the layout probe runs through the scope");
     assert.ok(scopes.some((line) => line.includes(" policy-check ") && line.endsWith("--preflight")), "the preflight");
+    assert.ok(scopes.some((line) => line.includes(" sh -c ") && line.includes("command -v")), "the tool check inside the box");
     assert.ok(scopes.some((line) => line.includes(`${FAKE_CLAUDE} -p `)), "the harness");
     const units = scopes.map((line) => /--unit=(\S+)/u.exec(line)?.[1]);
-    assert.equal(new Set(units).size, 3, `one unit per launch: ${units.join(", ")}`);
+    assert.equal(new Set(units).size, 4, `one unit per launch: ${units.join(", ")}`);
     assertBoxedAndClosed();
     assert.equal(runLog(project, run), "", "a scope that starts needs no line");
   });

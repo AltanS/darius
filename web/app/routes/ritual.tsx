@@ -23,7 +23,8 @@ import { costLast30Days, costNumber } from "../lib/cost.ts";
 import { markOf, ritualHeadline, ritualHeadlineLinks } from "../lib/detail-marks.ts";
 import { stateLabel } from "../lib/state-marks.ts";
 import { useClock } from "../lib/clock.tsx";
-import { momentText } from "../lib/format.ts";
+import { momentText, unblockCommand } from "../lib/format.ts";
+import { blockedSentence } from "../lib/reasons.ts";
 import { href } from "../lib/paths.ts";
 import { isManual } from "../lib/kind.ts";
 import { lastDecision, runNotes } from "../lib/ritual-activity.ts";
@@ -265,6 +266,11 @@ export default function Ritual({ loaderData }: Route.ComponentProps): React.Reac
             </p>
           </div>
         ) : null}
+        {row.blocked?.reason === undefined ? null : (
+          <div className="note-box">
+            <p>{blockedSentence(row.blocked.reason, unblockCommand(row.slug, project))}</p>
+          </div>
+        )}
         {decision === null ? null : <p className="lede lede-tight last-decision">Last decision: {decision}.</p>}
         {row.warnings.length === 0 ? null : (
           <div className="note-box">

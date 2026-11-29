@@ -29,6 +29,8 @@ export const FAILED: Badge = { tone: "bad", label: "Failed" };
 export const FAILED_SEEN: Badge = { tone: "idle", label: "Failed, seen" };
 export const ABANDONED: Badge = { tone: "idle", label: "Abandoned" };
 export const COMPLETE: Badge = { tone: "ok", label: "Complete" };
+/** Three equal failures stopped the ritual on this machine (0.150.0). */
+export const BLOCKED: Badge = { tone: "bad", label: "Blocked" };
 export const DUE_TODAY: Badge = { tone: "gold", label: "Due today" };
 /** A vigil whose check the web asked for and that has not finished (0.95.0). */
 export const CHECKING: Badge = { tone: "run", label: "Checking" };
@@ -89,6 +91,7 @@ export function ritualWord(ritual: RitualRow, today: string): Badge {
   if (ritual.heldRun !== null) return WAITING_FOR_YOU;
   if (ritual.openRun !== null) return RUNNING;
   if (ritual.lifecycle !== "active") return { tone: "idle", label: ritual.lifecycle.charAt(0).toUpperCase() + ritual.lifecycle.slice(1) };
+  if (ritual.blocked?.reason !== undefined) return BLOCKED;
   if (ritual.overdueDays > 0) return lateWord(ritual.overdueDays);
   if (ritual.nextDue === null) return { tone: "idle", label: "No schedule" };
   return dateState(today, ritual.nextDue) ?? { tone: "idle", label: "No schedule" };

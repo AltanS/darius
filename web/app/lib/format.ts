@@ -186,6 +186,11 @@ export function runNowCommand(slug: string, project: string): string {
   return `darius run now ${slug} --project ${project}`;
 }
 
+/** The command that ends the block three equal failures put on a ritual (0.150.0). */
+export function unblockCommand(slug: string, project: string): string {
+  return `darius ritual unblock ${slug} --project ${project}`;
+}
+
 /** The command that marks a failed or abandoned run as seen. */
 export function ackCommand(run: string, project: string): string {
   return `darius run ack ${run} --project ${project}`;

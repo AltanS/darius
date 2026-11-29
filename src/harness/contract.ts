@@ -91,6 +91,11 @@ export interface PlanInput {
   sessionId?: string;
   /** A new session gets this id (0.148.0), so a viewer knows its transcript. Headless only; never together with `sessionId`. */
   newSessionId?: string;
+  /**
+   * Keep no session on disk (0.150.0), for the harness check only: a real run's transcript is read by the watch viewer and
+   * the Collie agent. Claude Code: `--no-session-persistence`, print mode only. Headless only; never together with `sessionId`.
+   */
+  isEphemeral?: boolean;
 }
 
 /** Facts read from a finished headless run's stdout. Every field may be absent. */
@@ -163,6 +168,11 @@ export interface HarnessAdapter {
    * user's home (tests: Bun does not re-read HOME).
    */
   sessionFile(input: { workDir: string; sessionId: string; isBox: boolean; home?: string }): string | undefined;
+  /**
+   * The folder the harness keeps for a run in `workDir` (0.150.0), with the `projects` folder that holds it: the
+   * folder is `<root>/<name>`. undefined when darius cannot know the name. The harness check removes it when empty.
+   */
+  sessionFolder(input: { workDir: string; isBox: boolean; home?: string }): { root: string; folder: string } | undefined;
   /** The arguments that make the harness print its version (src/runner/harness-check.ts). */
   versionArgs: readonly string[];
   /** The version from that output, or undefined when the output has none. */

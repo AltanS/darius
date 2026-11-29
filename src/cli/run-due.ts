@@ -162,8 +162,11 @@ export const runDueCommand: Command = {
 
 // --- the right host (0.50.0) -----------------------------------------------------------
 
-/** Skips that mean "not on this host": the timer passes them quietly, a person who asked gets exit 1. */
-const WRONG_HOST_SKIPS: ReadonlySet<string> = new Set(["other-host", "no-workdir"]);
+/**
+ * Skips the timer passes quietly and a person who asked gets exit 1 for: "not on this host", and (0.150.0) a ritual that three
+ * equal failures blocked here, whose unblock command the report names.
+ */
+const WRONG_HOST_SKIPS: ReadonlySet<string> = new Set(["other-host", "no-workdir", "ritual-blocked"]);
 
 /**
  * The argv of this verb as the user gave it, for another host: `run`, the
@@ -459,5 +462,5 @@ export async function runFollowUp(args: ParsedArgs, hooks: FollowUpHooks = {}): 
     console.error(`darius run follow-up: ${entry.reason ?? "skipped"}: ${entry.detail ?? ""}`);
     return EXIT_FAILED;
   }
-  return runDueExitCode(report);
+  return byHandExitCode(report);
 }
