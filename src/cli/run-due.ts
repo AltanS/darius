@@ -202,6 +202,19 @@ function forwardedWho(): string {
 }
 
 /**
+ * The refusal of a person's verb inside a run (0.152.0): exit 1 with `reason` while DARIUS_RUN or
+ * DARIUS_RUN_POLICY is set, as `darius watch set` does; undefined outside a run. `darius run answer` and `darius run
+ * resume` use it: a run never answers or resumes a hold, its own or another's. The gate denies the line as well
+ * (src/harness/gate.ts, answersOrResumesRun), because `env -u DARIUS_RUN` clears the variable.
+ */
+export function refuseInsideRun(args: ParsedArgs, reason: string): number | undefined {
+  if (!isSet("DARIUS_RUN") && !isSet("DARIUS_RUN_POLICY")) return undefined;
+  if (args.json) console.log(JSON.stringify({ ok: false, error: reason }));
+  else console.log(`! ${reason}`);
+  return EXIT_FAILED;
+}
+
+/**
  * `--on <host>`: run this verb on `host` over ssh (src/core/ssh.ts), output
  * streamed here, its exit code passed through. The host applies every gate
  * itself. Undefined when there is no `--on`, or it names this host: then the
@@ -337,6 +350,8 @@ export async function runResume(args: ParsedArgs): Promise<number> {
   if (run === undefined || run === "") throw new UsageError("run resume: missing <run>");
   // 0.66.0: a resume has no dry run. It used to launch a real run anyway.
   if (args.flags["dry-run"] !== undefined) throw new UsageError("run resume has no dry run: it starts the run again; drop --dry-run, or read the run with darius run show <run>");
+  const inRun = refuseInsideRun(args, "darius run resume is for a person; a run never resumes a held run, its own or another's");
+  if (inRun !== undefined) return inRun;
   const project = resolveProject(stringFlag(args, "project"));
   const forwarded = forwardOn(args, project, "resume");
   if (forwarded !== undefined) return forwarded;

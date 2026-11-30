@@ -217,12 +217,16 @@ import { vigilOfSource } from "../core/vigil-candle.ts";
 import { ritualHost } from "../core/workdir.ts";
 import { ITEMS_MAX } from "../runner/follow-up.ts";
 import { followUpReadiness, lastSentence } from "../runner/follow-up-ready.ts";
+import { answerHeldRun, endedSentence, flagArg, ritualSlug, RITUAL_SLUG, SSH_EXIT, type HeldAnswerDeps } from "../runner/answer-held.ts";
 import { viewRun } from "../runner/run-due.ts";
 import { errorMessage } from "../runtime.ts";
 import type { FollowUpReadiness, PendingPollEntry } from "./api.ts";
 import { collectCandleRows, candleDetail } from "./candles.ts";
 import { markEnded, pollStarts, recordPending, type LedgerView, type PendingInput } from "./pending.ts";
 import { MAX_BODY, isSameOrigin, type PushApiReply } from "./push-api.ts";
+
+/** The one way a request value reaches the CLI's argv (src/runner/answer-held.ts); the key endpoints import it from here. */
+export { flagArg };
 
 export const ACTION_API_PREFIX = "/api/run/";
 export const FINDING_API_PREFIX = "/api/finding/";
@@ -255,8 +259,6 @@ const STARTED_LINE = /^darius run follow-up: started run ([0-9A-Z]{26}) on (\S+)
 export const NOW_STARTED_LINE = /^darius run now: started run ([0-9A-Z]{26}) on (\S+)$/mu;
 /** The same line of `darius run resume` (src/cli/run-due.ts, RESUME_STARTED_PREFIX). */
 export const RESUME_STARTED_LINE = /^darius run resume: started run ([0-9A-Z]{26}) on (\S+)$/mu;
-/** ssh exits 255 when it cannot connect (src/core/ssh.ts). */
-const SSH_EXIT = 255;
 const PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const RUN_ID = /^[0-9A-Za-z]{1,64}$/u;
 
@@ -274,15 +276,6 @@ export interface CliAnswer {
   error: string;
   /** What the CLI wrote to stdout, for a caller that reads its `--json` answer (the key endpoints, src/web/key-api.ts). */
   stdout?: string;
-}
-
-/**
- * One argv word that sets a flag: `--name=value`. The only way a value that
- * came from a request reaches the CLI's argv, so a text that starts with `-`
- * or reads as a flag stays the value of this flag and nothing else.
- */
-export function flagArg(name: string, value: string): string {
-  return `--${name}=${value}`;
 }
 
 /** Runs the CLI with `argv` and waits for it. `input` goes to its stdin. */
@@ -687,7 +680,6 @@ function outcomeReply(outcome: FollowUpOutcome, asked: Asked): PushApiReply {
 
 const ACK_KEYS: ReadonlySet<string> = new Set(["project", "run", "note", "answers", "runNow"]);
 const ANSWER_KEYS: ReadonlySet<string> = new Set(["n", "text"]);
-const ITEM_RITUAL = "ritual/";
 /** A host name that is safe as one argv word after `--on`: no leading dash, no space. */
 const HOST_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 
@@ -739,13 +731,6 @@ function readAckBody(parsed: JsonValue): AckBody {
   return { project, run, ...note, answers, runNow: runNow === true };
 }
 
-/** The ritual slug of a run's ledger item, or undefined for a run that is not a ritual run. */
-function ritualSlug(item: string): string | undefined {
-  if (!item.startsWith(ITEM_RITUAL)) return undefined;
-  const slug = item.slice(ITEM_RITUAL.length);
-  return RITUAL_SLUG.test(slug) ? slug : undefined;
-}
-
 /** The host `run now` must go to when the ritual belongs to another one (the CLI forwards it over ssh); undefined when this host is right. */
 function ritualNowHost(project: string, slug: string): string | undefined {
   const store = openProject(project);
@@ -794,7 +779,7 @@ async function acknowledge(request: ActionRequest, viewer: ActionViewer, deps: A
 }
 
 /** What a detached run verb did within the wait: the run started, is still starting, or could not start. */
-type RunNowOutcome = (Exclude<FollowUpOutcome, { ended: number | null }> | { ended: number | null; sentence: string; forwarded: boolean } | { failed: string }) & { ask?: Asked };
+export type RunNowOutcome = (Exclude<FollowUpOutcome, { ended: number | null }> | { ended: number | null; sentence: string; forwarded: boolean } | { failed: string }) & { ask?: Asked };
 
 /** The part of a pending-starts line that only the spawn knows: when it was asked, its log and the log's size before. */
 interface Spawned {
@@ -859,8 +844,7 @@ function startRunNow(body: { project: string; run: string }, slug: string, viewe
 
 /** The refusal a verb that did not start a run gives: its sentence, or the ssh failure when it went over ssh. */
 function endedReason(outcome: { ended: number | null; sentence: string; forwarded: boolean }, host: string): string {
-  const sentence = outcome.sentence === "" ? `darius ended with exit code ${String(outcome.ended)} and no message` : outcome.sentence;
-  return refusedMessage(host, sentence);
+  return refusedMessage(host, endedSentence(outcome));
 }
 
 /** The answer for "run now": the ack worked, so it is always 200; the run's own fate is in the body. */
@@ -897,40 +881,24 @@ async function answerHeld(request: ActionRequest, viewer: ActionViewer, deps: Ac
   if ("reply" in guarded) return guarded.reply;
   const body = readAnswerBody(guarded.parsed);
   if ("error" in body) return fail(400, body.error);
-  if (!listProjects().includes(body.project)) return fail(400, `no project ${body.project}`);
-  const view = viewRun(readLedger(openProject(body.project)), body.run);
-  if (view.item === undefined) return fail(400, `no run ${body.run} in ${body.project}`);
-  const slug = ritualSlug(view.item);
-  if (slug === undefined) return fail(400, "only a run of a ritual can be resumed");
-  if (view.phase !== "held") return fail(409, `run ${body.run} does not wait for your answer (phase: ${view.phase ?? "unknown"})`);
-  const first = view.holdFrom + 1;
-  const last = view.questions.length;
-  const stray = body.answers.find((answer) => answer.n < first || answer.n > last);
-  if (stray !== undefined) return fail(400, `question ${String(stray.n)} is not a question of the current hold (${String(first)} to ${String(last)})`);
-  let host: { on: string | undefined } | { failed: string };
-  try {
-    host = targetHost(deps, body.project, slug);
-  } catch (cause) {
-    return fail(500, `the ritual's machine could not be read: ${errorMessage(cause)}`);
-  }
-  if ("failed" in host) return fail(409, `nothing written: ${host.failed}`);
-  const who = `web:${viewer.who}`;
-  const argv = ["run", "answer", flagArg("project", body.project), flagArg("who", who), "--json"];
-  for (const answer of body.answers) argv.push(flagArg("answer", `${String(answer.n)}=${answer.text}`));
-  if (host.on !== undefined) argv.push(flagArg("on", host.on));
-  argv.push("--", body.run);
-  const written = await deps.run(argv);
-  // ssh failed or a signal ended the CLI: the host did not answer, which is not the run's refusal.
-  if (written.killed === true || (host.on !== undefined && written.code === SSH_EXIT)) {
-    return fail(502, host.on === undefined ? `darius did not finish: ${written.error}` : `${host.on} did not answer: ${written.error}`);
-  }
-  if (written.code !== 0) return fail(409, written.error);
-  const resumeArgv = ["resume", flagArg("project", body.project), flagArg("who", who)];
-  if (host.on !== undefined) resumeArgv.push(flagArg("on", host.on));
-  resumeArgv.push("--", body.run);
-  const where = host.on ?? hostId();
-  const record = (spawned: Spawned): string => recordPending({ ...spawned, who, kind: "resume", project: body.project, ritual: slug, parent: body.run, host: where });
-  return resumeReply(await spawnWatched(deps, { project: body.project, run: body.run, logName: "resume.log", line: RESUME_STARTED_LINE, host: where, record }, () => ({ argv: ["run", ...resumeArgv], on: host.on })), where);
+  const outcome = await answerHeldRun({ project: body.project, run: body.run, answers: body.answers, who: `web:${viewer.who}` }, heldAnswerDeps(deps));
+  if ("refused" in outcome) return fail(outcome.refused.status, outcome.refused.error);
+  return resumeReply(outcome.resumed, outcome.host);
+}
+
+/**
+ * The processes the shared answer path (src/runner/answer-held.ts) runs, from the endpoints' own: the CLI and the
+ * detached resume with its pending-starts entry. The web endpoint and the Collie agent's question cards both use it.
+ */
+export function heldAnswerDeps(deps: ActionDeps = DEFAULT_DEPS): HeldAnswerDeps<RunNowOutcome> {
+  return {
+    run: (argv) => deps.run(argv),
+    targetHost: (project, slug) => targetHost(deps, project, slug),
+    resume: (start) => {
+      const record = (spawned: Spawned): string => recordPending({ ...spawned, who: start.who, kind: "resume", project: start.project, ritual: start.slug, parent: start.run, host: start.host });
+      return spawnWatched(deps, { project: start.project, run: start.run, logName: "resume.log", line: RESUME_STARTED_LINE, host: start.host, record }, () => ({ argv: start.argv, on: start.on }));
+    },
+  };
 }
 
 /** The answer after the answers were written: the run went on, is still starting, or the resume was refused. The answers are never rolled back. */
@@ -1013,7 +981,6 @@ async function acknowledgeEarlier(request: ActionRequest, viewer: ActionViewer, 
 /** The longest key the endpoint takes: a key the run gave has at most 120 characters, a key darius made from the title may have more. */
 const FINDING_KEY_MAX = 1000;
 const CLOSE_KEYS: ReadonlySet<string> = new Set(["project", "ritual", "key", "note"]);
-const RITUAL_SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 /** What the close endpoint needs from the host; tests stub both. */
 export interface FindingDeps {
   /** The findings of a known project. */

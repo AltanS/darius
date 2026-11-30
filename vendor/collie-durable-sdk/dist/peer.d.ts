@@ -1,10 +1,10 @@
+import type { Relation } from "./caller.ts";
+export type { Relation } from "./caller.ts";
 export interface PeerCred {
     pid: number;
     uid: number;
     gid: number;
 }
-/** `self`: the program's own pid. `descendant`: a child, grandchild and so on. `other`: neither. `unknown`: the walk broke. */
-export type Relation = "self" | "descendant" | "other" | "unknown";
 /** True when this runtime and platform can read the peer's credentials. */
 export declare const peerCredsAvailable: () => boolean;
 /** The peer of an accepted Unix socket, or undefined when it cannot be read. */

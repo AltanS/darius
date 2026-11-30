@@ -8,6 +8,7 @@ import { startServer } from "../server.js";
 export * from "../core/index.js";
 export { SOCKET_ENV } from "../open.js";
 export { wireListener } from "../http.js";
+export { systemdUnitOf } from "../caller.js";
 export async function openCollie(o) {
     const socket = socketOf(o, process.env);
     const core = coreOf(o);

@@ -11,6 +11,13 @@
  *                            with --all-hosts the default for every host. The newest line per host wins, a
  *                            host's own line beats the default, and with nothing set the agent is off
  *
+ *   collie cards on --unit <name> [--unit <name>...] [--no-own-push] [--all-hosts]
+ *   collie cards off|unset [--all-hosts]
+ *                            question cards (0.152.0): one `collie.cards` line in `_global`, with the systemd units
+ *                            whose processes may answer a card (the Collie service) and whether darius keeps its own
+ *                            push for a held run. Cards are active only when the agent is on too, a unit is named,
+ *                            and the SDK took the caller rule (status says why not)
+ *
  * A person's command, with the guards of `darius watch set`: no `audience`; set, on, off and unset refuse
  * --project (exit 2) and refuse while DARIUS_RUN or DARIUS_RUN_POLICY is set, and the gate denies the line
  * (src/harness/gate.ts, changesCollie). darius NEVER runs `collie durable attach` itself: the operator does.
@@ -19,18 +26,34 @@
 
 import { attachCommand, collieSocketPath, collieStatusPath } from "../collie/socket-path.ts";
 import { probeSocket, probeSocketSync, type Probe } from "../collie/probe.ts";
-import { liveNote } from "../collie/status-note.ts";
-import { ALL_HOSTS, chooseCollie, collieAgentView, readCollieAgent, setCollieAgent, type CollieAgentView, type CollieValue } from "../collie/switch.ts";
+import { liveNote, type StatusNote } from "../collie/status-note.ts";
+import {
+  ALL_HOSTS,
+  chooseCards,
+  chooseCollie,
+  collieAgentView,
+  MAX_UNITS,
+  readCollieAgent,
+  readCollieCards,
+  setCollieAgent,
+  setCollieCards,
+  UNIT_NAME,
+  wantedCards,
+  type CollieAgentView,
+  type CollieCardsView,
+  type CollieValue,
+} from "../collie/switch.ts";
 import { hostId } from "../core/ledger.ts";
 import { errorMessage } from "../runtime.ts";
 import { UsageError, type Command, type ParsedArgs } from "./registry.ts";
 
-const VERBS = "status | on | off | unset";
+const VERBS = "status | on | off | unset | cards";
 const VERB_FLAGS = new Map<string, readonly string[]>([
   ["status", []],
   ["on", ["all-hosts"]],
   ["off", ["all-hosts"]],
   ["unset", ["all-hosts"]],
+  ["cards", ["all-hosts", "unit", "no-own-push"]],
 ]);
 /** What each verb writes: `unset` writes null. */
 const SET_VALUES = new Map<string, CollieValue | null>([
@@ -87,15 +110,42 @@ function servedWords(probe: Probe): string {
   return `serves it (${probe.hostName}${probe.ready ? "" : ", still starting"}${panes})`;
 }
 
+/** What `status` says about question cards: on or off, the units, the push, and why they are not active. */
+interface CardsStatus {
+  value: CollieValue;
+  from: string;
+  units: string[];
+  ownPush: boolean;
+  active: boolean;
+  why: string | null;
+}
+
+/**
+ * Whether question cards are active on this host, and why not: the switches first (agent on, cards on, a unit), then
+ * the web service (it serves, and the wire's hello declares asks), then the service's note (the SDK took the rule).
+ */
+export function cardsStatus(input: { agent: CollieAgentView; cards: CollieCardsView; host: string; probe: Probe; note: StatusNote | null }): CardsStatus {
+  const choice = chooseCards(input.cards, input.host);
+  const base = { value: choice.value, from: choice.from, units: choice.units, ownPush: choice.ownPush };
+  const wanted = wantedCards(input);
+  if (!wanted.cards) return { ...base, active: false, why: wanted.why };
+  if (!input.probe.served) return { ...base, active: false, why: "the web service does not serve the socket" };
+  if (input.probe.asks === true) return { ...base, active: true, why: null };
+  const noted = input.note?.cards?.active === false ? input.note.cards.why : undefined;
+  return { ...base, active: false, why: noted ?? "the web service has not taken the cards yet (it reads the switch every 60 s)" };
+}
+
 async function statusVerb(args: ParsedArgs): Promise<number> {
   const host = hostId();
   const view = readCollieAgent();
+  const cardsView = readCollieCards();
   const choice = chooseCollie(view, host);
   const socket = collieSocketPath();
   const probe: Probe = socket === undefined ? { served: false, why: "XDG_RUNTIME_DIR is not set, so there is no socket path" } : await probeSocket(socket);
   // The hello decides; the web service's note only adds why it did not open, and only while its writer lives.
   const note = probe.served ? null : liveNote(collieStatusPath());
   const command = socket === undefined ? null : attachCommand(socket);
+  const cards = cardsStatus({ agent: view, cards: cardsView, host, probe, note: liveNote(collieStatusPath()) });
   if (args.json) {
     printJson({
       ok: true,
@@ -110,6 +160,7 @@ async function statusVerb(args: ParsedArgs): Promise<number> {
       panes: probe.served ? probe.panes : null,
       lastError: note?.state === "error" ? (note.error ?? null) : null,
       attach: command,
+      cards: { ...cards, settings: { all: cardsView.all, hosts: cardsView.hosts } },
     });
     return 0;
   }
@@ -118,7 +169,60 @@ async function statusVerb(args: ParsedArgs): Promise<number> {
   console.log(`web service: ${servedWords(probe)}`);
   if (note?.state === "error" && note.error !== undefined) console.log(`! the web service could not open it: ${note.error}`);
   if (choice.value === "on" && !probe.served) console.log("! the agent is on, and the web service does not serve the socket: start it with systemctl --user restart darius-web, or darius serve");
+  console.log(`question cards: ${cardsWords(cards)}`);
   if (command !== null) console.log(`attach it to Collie, once, yourself: ${command}`);
+  return 0;
+}
+
+function cardsWords(cards: CardsStatus): string {
+  const units = cards.units.length === 0 ? "no unit" : `units ${cards.units.join(", ")}`;
+  const push = cards.ownPush ? "darius also sends its own push" : "no push of darius's own for a held run";
+  const setting = cards.value === "on" ? `on (${units}; ${push})` : cards.from === "built-in" ? "off (nothing set)" : "off";
+  return cards.active ? `${setting}, active` : `${setting}, not active: ${cards.why ?? "unknown"}`;
+}
+
+// --- cards --------------------------------------------------------------------------------
+
+const CARDS_VERBS = new Map<string, CollieValue | null>([
+  ["on", "on"],
+  ["off", "off"],
+  ["unset", null],
+]);
+
+function cardsVerb(args: ParsedArgs): number {
+  const sub = args.positional[1];
+  if (sub === undefined || !CARDS_VERBS.has(sub)) throw new UsageError("collie cards needs on, off or unset");
+  if (args.positional.length > 2) throw new UsageError(`collie cards ${sub} takes no argument`);
+  const value = CARDS_VERBS.get(sub) ?? null;
+  const units = args.repeated.unit ?? [];
+  const isNoPush = args.flags["no-own-push"] === true;
+  if (value !== "on" && (units.length > 0 || isNoPush)) throw new UsageError(`collie cards ${sub} takes no --unit and no --no-own-push`);
+  if (value === "on" && units.length === 0) throw new UsageError("collie cards on needs --unit <name>: the systemd unit of the Collie service, for example collie.service (see docs/collie.md)");
+  if (units.length > MAX_UNITS) throw new UsageError(`collie cards on takes at most ${String(MAX_UNITS)} units`);
+  const bad = units.find((unit) => !UNIT_NAME.test(unit));
+  if (bad !== undefined) throw new UsageError(`'${bad.slice(0, 80)}' is not a systemd unit name such as collie.service`);
+  // A run must not choose who may answer its holds.
+  if (isSet("DARIUS_RUN") || isSet("DARIUS_RUN_POLICY")) return refuse(args, "darius collie cards is for a person; a run does not choose who answers its holds");
+  const isAll = args.flags["all-hosts"] === true;
+  const host = hostId();
+  const target = isAll ? ALL_HOSTS : host;
+  try {
+    setCollieCards({ target, value, units, ownPush: !isNoPush });
+  } catch (cause) {
+    return refuse(args, errorMessage(cause));
+  }
+  const where = isAll ? "all hosts" : `host ${host}`;
+  const message =
+    value === null
+      ? `The question cards setting for ${where} is unset: ${isAll ? "a host with its own setting keeps it, the rest are off" : "this host takes the default for all hosts, else off"}.`
+      : value === "off"
+        ? `Question cards are off for ${where}. The web service reads this within 60 s.`
+        : `Question cards are on for ${where}, answered only from ${units.join(", ")}${isNoPush ? ", with no push of darius's own for a held run" : ""}. They are active when the Collie agent is on too. The web service reads this within 60 s.`;
+  if (args.json) {
+    printJson({ ok: true, target, value, units: value === "on" ? units : [], ownPush: !isNoPush, message });
+    return 0;
+  }
+  console.log(`✓ ${message}`);
   return 0;
 }
 
@@ -169,18 +273,23 @@ export function collieDoctorLines(input: { view?: CollieAgentView; host?: string
 
 export const collieCommand: Command = {
   name: "collie",
-  summary: "show runs in Collie as conversations (read only), for a person: status, on, off, unset",
+  summary: "show runs in Collie as conversations, with question cards for held runs, for a person: status, on, off, unset, cards",
   usage: `collie ${VERBS.replaceAll(" | ", "|")}`,
-  help: `usage: darius collie status|on|off|unset
+  help: `usage: darius collie status|on|off|unset|cards
 
   collie status [--json]
   collie on [--all-hosts] [--json]
   collie off [--all-hosts] [--json]
   collie unset [--all-hosts] [--json]
+  collie cards on --unit <name> [--unit <name>...] [--no-own-push] [--all-hosts] [--json]
+  collie cards off|unset [--all-hosts] [--json]
 
 darius shows each unattended run in Collie as one conversation, through the durable agent SDK.
 The web service (darius serve) serves a private socket when the agent is on for this host.
-This release is read only: nothing is asked or answered from the phone.
+Without question cards it is read only: nothing is asked or answered from the phone.
+With cards on, a held run shows one card, and only a process in one of the named systemd
+units (the Collie service) may answer it. The answer takes the web app's path: darius saves
+it and starts the run again. Cards are off by default. See docs/collie.md.
 darius never attaches itself to Collie. status prints the command you run once:
   collie durable attach darius --socket <path> --restart
 Without --all-hosts, on, off and unset change this host. With it, they change the default for all hosts.
@@ -189,6 +298,7 @@ A host's own setting wins over the default. With nothing set the agent is off. S
     const verb = args.positional[0];
     if (verb === undefined || !VERB_FLAGS.has(verb)) throw new UsageError(`collie needs a verb: ${VERBS}`);
     checkFlags(args, verb);
+    if (verb === "cards") return Promise.resolve(cardsVerb(args));
     if (verb === "status") {
       if (args.positional.length > 1) throw new UsageError("collie status takes no argument");
       return statusVerb(args);

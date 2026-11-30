@@ -22,6 +22,13 @@
  * files once more at the next poll, so the session's last lines are not cut.
  *
  * Every text goes through `safeText` (clean, then the secret mask, then the clip) before the SDK sees it.
+ *
+ * QUESTION CARDS (0.152.0, `cards` given): a held run also gets ONE card for its current hold (src/collie/cards.ts),
+ * raised once per ask id. The phone's answer goes through the web app's own answer path (`cards.answer`, which is
+ * src/runner/answer-held.ts) with `who` `collie:phone`, as a guarded async step, so the poll never waits for it.
+ * One notice says what happened. A card whose hold was answered elsewhere (web app, CLI) or that is no longer held
+ * is closed with `decideAsk`. After a restart `rebuild()` raises the cards of every still-held, unanswered run again,
+ * with the same ids, before the service calls `ready()`.
  */
 
 import { writeFileSync } from "node:fs";
@@ -38,7 +45,9 @@ import { isRecord, parseJson, textOf } from "./json.ts";
 import { ItemStream, MARKDOWN_CHARS, REPLY_CHARS } from "./items.ts";
 import { infoOf, hasPane, projectRuns, ritualTitle, runDirOf, runsOfLedger, workDirOf, type AgentRun, allRuns } from "./runs.ts";
 import { claudeHarness } from "../harness/claude.ts";
-import { safeId, type Badge, type ChatItem, type PaneHandle, type PaneState, type WorkspaceHandle } from "./sdk.ts";
+import { askIdFor, safeId, type Badge, type CardAnswer, type ChatItem, type PaneHandle, type PaneState, type WorkspaceHandle } from "./sdk.ts";
+import { ANSWERED_ELSEWHERE, answersOf, CARD_NOTE, cappedHolds, cardFor, NOT_USABLE, PHONE_WHO, replyOfLedger, resumeRefused, SAVED_CONTINUES, SAVED_SOON } from "./cards.ts";
+import { endedSentence, type HeldAnswerOutcome, type HeldAnswerRequest, type ResumeOutcome } from "../runner/answer-held.ts";
 
 /** The most panes the agent shows: the wire allows 256 per snapshot. */
 export const MAX_PANES = 200;
@@ -58,12 +67,33 @@ interface PaneArgs {
   cwd?: string;
 }
 
+/** What question cards need: the shared answer path (src/runner/answer-held.ts with the web app's processes). */
+export interface CardHooks {
+  answer: (request: HeldAnswerRequest) => Promise<HeldAnswerOutcome<ResumeOutcome>>;
+}
+
 export interface AgentOptions {
   workspace: WorkspaceHandle;
   host: string;
   now: () => number;
   /** Where the agent says what went wrong with one run; the service writes it to the journal. */
   log?: (line: string) => void;
+  /** Question cards: given only when they are active (both switches on, a unit named, the caller rule taken). */
+  cards?: CardHooks;
+}
+
+/** The most cards one hold gets: the first, and the raises after an answer that was not usable or not saved. */
+export const MAX_CARD_RAISES = 6;
+
+/** The card a pane has raised. */
+interface OpenCard {
+  askId: string;
+  holdFrom: number;
+  numbers: number[];
+  /** True until the phone answered it or darius closed it. */
+  isOpen: boolean;
+  /** darius closed it (answered elsewhere, no longer held): the promise's answer is not the phone's. */
+  isClosedHere: boolean;
 }
 
 interface LivePane {
@@ -83,6 +113,16 @@ interface LivePane {
   /** The read offsets at the previous end poll: a reader that cannot move (an unfinished last line) must not hold the pane open for ever. */
   lastOffsets: string;
   stalls: number;
+  /** Question cards: the card raised for the current hold, if any. */
+  card: OpenCard | undefined;
+  /** The hold whose card was raised (or that gets none); a hold gets its first card once. */
+  cardHold: number | undefined;
+  /** How many cards the current hold got. */
+  cardRaises: number;
+  /** An answer from the phone is being saved. */
+  isAnswering: boolean;
+  /** The count of card notices, for their item ids. */
+  cardNotices: number;
 }
 
 /** The state, subtitle and badge a pane shows. */
@@ -175,6 +215,19 @@ export function endItem(run: AgentRun): ChatItem {
   return item;
 }
 
+/** The id of a held run's notice item: the card's `itemId` too. */
+export function heldItemId(run: AgentRun): string {
+  return safeId(`held-${String(run.holdFrom)}`);
+}
+
+/** The notice after the answers were saved: the run went on, is starting, or the resume was refused. */
+export function resumeWords(resumed: ResumeOutcome): string {
+  if ("started" in resumed) return SAVED_CONTINUES;
+  if ("pending" in resumed) return SAVED_SOON;
+  if ("failed" in resumed) return resumeRefused(resumed.failed);
+  return resumeRefused(endedSentence(resumed));
+}
+
 /** The transcript file of a run: the one the runner recorded, else the one its session note names. */
 export function transcriptFileOf(run: AgentRun, info: ReturnType<typeof infoOf>): string | undefined {
   if (info?.transcript !== undefined) return info.transcript.file;
@@ -253,6 +306,11 @@ export class CollieAgent {
         shown: { state: undefined, subtitle: null, badge: "none" },
         lastOffsets: "",
         stalls: 0,
+        card: undefined,
+        cardHold: undefined,
+        cardRaises: 0,
+        isAnswering: false,
+        cardNotices: 0,
       };
       this.live.set(run.run, pane);
       this.refresh(pane);
@@ -337,6 +395,7 @@ export class CollieAgent {
     const now = this.opts.now();
     pane.run = this.current(pane);
     const { run } = pane;
+    if (this.opts.cards !== undefined) this.closeStaleCard(pane);
     if (pane.isFinal && run.phase === "closed") return;
     if (pane.isFinal) pane.isFinal = false;
     const isDrained = this.readFiles(pane);
@@ -361,8 +420,135 @@ export class CollieAgent {
     pane.endSeenAt = undefined;
     pane.closeAt = undefined;
     pane.stalls = 0;
-    this.emit(pane, [{ id: safeId(`held-${String(run.holdFrom)}`), kind: "notice", text: safeText(questionsText(run), REPLY_CHARS) }]);
+    this.emit(pane, [{ id: heldItemId(run), kind: "notice", text: safeText(questionsText(run), REPLY_CHARS) }]);
     this.show(pane, { state: "waiting", subtitle: this.subtitleOf(run), badge: { text: "held" } });
+    if (this.opts.cards !== undefined && pane.cardHold !== run.holdFrom && !run.isAnswered && !pane.isAnswering) {
+      pane.cardHold = run.holdFrom;
+      pane.cardRaises = 0;
+      this.raiseCard(pane);
+    }
+  }
+
+  // --- question cards (0.152.0) --------------------------------------------------------------
+
+  /** The ask ids of the cards that are open now. */
+  openCardIds(): string[] {
+    return [...this.live.values()].flatMap((pane) => (pane.card?.isOpen === true ? [pane.card.askId] : []));
+  }
+
+  /** Raises the next card of the pane's current hold, when it fits and the hold has raises left. */
+  private raiseCard(pane: LivePane): void {
+    const { run } = pane;
+    if (pane.card?.isOpen === true) return;
+    if (pane.cardRaises >= MAX_CARD_RAISES) {
+      this.noteCapped(pane);
+      return;
+    }
+    const card = cardFor(run, ritualTitle(run), heldItemId(run), pane.cardRaises);
+    // More than 6 questions or a text that does not fit: the held notice stays the only way, as before.
+    if (card === undefined) return;
+    const askId = askIdFor(run.run, card.input.toolCallId);
+    pane.cardRaises += 1;
+    const open: OpenCard = { askId, holdFrom: run.holdFrom, numbers: card.numbers, isOpen: true, isClosedHere: false };
+    pane.card = open;
+    try {
+      pane.handle.ask(card.input).then(
+        (reply) => this.onReply(pane, open, reply),
+        () => {
+          // Closed without an answer: by darius (answered elsewhere, no longer held), or the pane went. Nothing to do.
+          open.isOpen = false;
+        },
+      );
+    } catch (cause) {
+      open.isOpen = false;
+      this.opts.log?.(`collie: cannot raise the card of run ${run.run}: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  }
+
+  /**
+   * The hold reached the raise cap: one notice, and a note in the run dir, so darius's own push for the hold goes out
+   * at the next flush even with `own_push` false (src/core/alerts.ts).
+   */
+  private noteCapped(pane: LivePane): void {
+    const { run } = pane;
+    const file = join(runDirOf(run), CARD_NOTE);
+    try {
+      const capped = cappedHolds(file);
+      if (capped.includes(run.holdFrom)) return;
+      writeFileSync(file, `${JSON.stringify({ capped: [...capped, run.holdFrom] })}\n`);
+      this.cardNotice(pane, run.holdFrom, "No more cards for this hold. Answer in darius or the web app.");
+    } catch (cause) {
+      this.opts.log?.(`collie: cannot write ${CARD_NOTE} for run ${run.run}: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  }
+
+  /** Closes the pane's open card when its hold is over: no longer held, a newer hold, or answered in the ledger. */
+  private closeStaleCard(pane: LivePane): void {
+    const { card, run } = pane;
+    if (card === undefined || !card.isOpen) return;
+    const isOver = run.phase !== "held" || run.holdFrom !== card.holdFrom;
+    if (!isOver && !run.isAnswered) return;
+    card.isClosedHere = true;
+    card.isOpen = false;
+    const reply = isOver ? undefined : replyOfLedger(card, run.answers);
+    try {
+      if (reply === undefined || !pane.handle.decideAsk(card.askId, reply)) pane.handle.decideAsk(card.askId);
+    } catch {
+      // An answer the card's shape refuses: close it without one.
+      pane.handle.decideAsk(card.askId);
+    }
+  }
+
+  /** One notice of the answer path, with an id of its own. */
+  private cardNotice(pane: LivePane, holdFrom: number, text: string): void {
+    pane.cardNotices += 1;
+    this.emit(pane, [{ id: safeId(`card-${String(holdFrom)}-${String(pane.cardNotices)}`), kind: "notice", text: safeText(text, REPLY_CHARS) }]);
+  }
+
+  /** The phone answered a card. Never blocks the poll: the save runs as its own guarded step. */
+  private onReply(pane: LivePane, card: OpenCard, reply: CardAnswer): void {
+    card.isOpen = false;
+    if (card.isClosedHere || this.live.get(pane.run.run) !== pane) return;
+    pane.isAnswering = true;
+    void this.saveReply(pane, card, reply)
+      .catch((cause: unknown) => {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        this.opts.log?.(`collie: the answer to run ${pane.run.run} could not be saved: ${message}`);
+        this.cardNotice(pane, card.holdFrom, `The answer could not be saved: ${message}`);
+      })
+      .finally(() => {
+        pane.isAnswering = false;
+      });
+  }
+
+  private async saveReply(pane: LivePane, card: OpenCard, reply: CardAnswer): Promise<void> {
+    const hooks = this.opts.cards;
+    if (hooks === undefined) return;
+    const answers = answersOf(card, reply);
+    if (answers === undefined) {
+      this.cardNotice(pane, card.holdFrom, NOT_USABLE);
+      this.raiseCard(pane);
+      return;
+    }
+    // Answered elsewhere since the card was raised: write nothing.
+    const now = this.current(pane);
+    if (now.phase !== "held" || now.holdFrom !== card.holdFrom || now.isAnswered) {
+      this.cardNotice(pane, card.holdFrom, ANSWERED_ELSEWHERE);
+      return;
+    }
+    const outcome = await hooks.answer({ project: now.project, run: now.run, answers, who: PHONE_WHO });
+    if ("refused" in outcome) {
+      if (outcome.refused.notHeld) {
+        this.cardNotice(pane, card.holdFrom, ANSWERED_ELSEWHERE);
+        return;
+      }
+      this.opts.log?.(`collie: the answer to run ${now.run} was refused: ${outcome.refused.error}`);
+      this.cardNotice(pane, card.holdFrom, `The answer was not saved: ${outcome.refused.error.replace(/[.\s]+$/u, "")}. Answer again.`);
+      pane.run = this.current(pane);
+      if (pane.run.phase === "held" && pane.run.holdFrom === card.holdFrom && !pane.run.isAnswered) this.raiseCard(pane);
+      return;
+    }
+    this.cardNotice(pane, card.holdFrom, resumeWords(outcome.resumed));
   }
 
   /** True when the pane may be finalized: its files are read to the end, or a reader that cannot move has stood still for MAX_STALLS polls. */

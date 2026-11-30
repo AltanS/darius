@@ -1,3 +1,4 @@
+import type { CallerCheck } from "./caller.ts";
 import { type CollieCore, type CoreOptions } from "./core/index.ts";
 import type { Caps, HistoryProvider, Starter } from "./core/types.ts";
 import type { WorkspaceHandle } from "./core/layout.ts";
@@ -14,8 +15,12 @@ export interface OpenOptions {
      * as on the wire: `{ asks: true }` is enough to declare asks alone. See `CoreOptions.caps`.
      */
     caps?: Caps;
-    /** `descendant` (default) or `off`. See `ServerOptions.callerCheck`. The Node entry cannot run the check. */
-    callerCheck?: "descendant" | "off";
+    /**
+     * `descendant` (default), `off`, or a function: the program's own rule, asked after the descendant check for every
+     * other caller of an act. See `ServerOptions.callerCheck`. The Node entry cannot run the check, and refuses to start
+     * with a function.
+     */
+    callerCheck?: CallerCheck;
     /** One named place for each act the phone can send: `onSend`, `onAbort`, `onRename`. See `ProgramHooks`. */
     hooks?: CoreOptions["hooks"];
     /** The old name of `hooks.onRename`, kept for one release as an alias. */

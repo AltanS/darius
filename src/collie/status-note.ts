@@ -18,8 +18,15 @@ export interface StatusNote {
   /** Why it did not open, when it did not. */
   error?: string;
   socket?: string;
+  /** Question cards (0.152.0): whether this service declared them, and why not when it did not. */
+  cards?: CardsNote;
   at: string;
   pid: number;
+}
+
+export interface CardsNote {
+  active: boolean;
+  why?: string;
 }
 
 /** True when a process with this pid exists (a process of another user counts: `EPERM`). */
@@ -54,6 +61,11 @@ export function readNote(file: string | undefined): StatusNote | null {
     if (error !== undefined) note.error = error;
     const socket = textOf(parsed.socket);
     if (socket !== undefined) note.socket = socket;
+    const { cards } = parsed;
+    if (isRecord(cards) && (cards.active === true || cards.active === false)) {
+      const why = textOf(cards.why);
+      note.cards = why === undefined ? { active: cards.active } : { active: cards.active, why };
+    }
     return note;
   } catch {
     return null;

@@ -107,3 +107,126 @@ export function isCollieOn(host: string = hostId()): boolean {
 export function setCollieAgent(input: { target: string; value: CollieValue | null; who?: string }): void {
   appendLines(openProject(GLOBAL_PROJECT, { create: true }), [{ who: input.who ?? defaultWho(), type: COLLIE_AGENT, target: input.target, value: input.value }]);
 }
+
+// --- the cards switch (0.152.0) ----------------------------------------------------------------
+
+/**
+ * The second switch: question cards (0.152.0, docs/collie.md). Off by default, on per host or for all hosts, in
+ * the style of `collie.agent`: a `collie.cards` line in `_global`, `{ target, value, units, own_push }`. `units`
+ * lists the systemd units whose processes may answer a card (the Collie service), `own_push` says whether darius
+ * still sends its own push for a held run (default true). The newest line per target wins, a host's own line beats
+ * the `*` line, and with nothing set the cards are off. A line whose target, value, units or own_push does not
+ * read is passed over. Cards are active only when the agent switch is on too, the cards line has a unit, and the
+ * SDK took the caller rule at start (src/collie/service.ts).
+ */
+export const COLLIE_CARDS = "collie.cards";
+/** The most units one line may list. */
+export const MAX_UNITS = 8;
+/** A systemd unit name as the caller rule compares it: a service or a scope, no slash, no blank. */
+export const UNIT_NAME = /^[A-Za-z0-9@_.:\\-]{1,200}\.(?:service|scope)$/u;
+
+/** One cards setting in force. */
+export interface CardsSetting extends CollieSetting {
+  units: string[];
+  ownPush: boolean;
+}
+
+export interface CollieCardsView {
+  all: CardsSetting | null;
+  hosts: CardsSetting[];
+}
+
+export interface CardsChoice {
+  value: CollieValue;
+  from: CollieFrom;
+  units: string[];
+  ownPush: boolean;
+}
+
+/** The units of a line: a list of 0 to MAX_UNITS unit names (absent reads as none), or undefined when it does not read. */
+function unitsOfLine(line: LedgerLine): string[] | undefined {
+  const { units } = line;
+  if (units === undefined || units === null) return [];
+  if (!Array.isArray(units) || units.length > MAX_UNITS) return undefined;
+  const names: string[] = [];
+  for (const unit of units) {
+    if (!isText(unit) || !UNIT_NAME.test(unit)) return undefined;
+    if (!names.includes(unit)) names.push(unit);
+  }
+  return names;
+}
+
+/** `own_push` of a line: true when absent, else the boolean, else undefined. */
+function ownPushOfLine(line: LedgerLine): boolean | undefined {
+  const value = line.own_push;
+  if (value === undefined || value === null || value === true) return true;
+  return value === false ? false : undefined;
+}
+
+/** The cards settings in force, from `_global` lines in ledger order. */
+export function collieCardsView(lines: readonly LedgerLine[]): CollieCardsView {
+  const byTarget = new Map<string, CardsSetting | null>();
+  for (const line of lines) {
+    if (line.type !== COLLIE_CARDS) continue;
+    const target = targetOfLine(line);
+    const value = valueOfLine(line);
+    const units = unitsOfLine(line);
+    const ownPush = ownPushOfLine(line);
+    if (target === undefined || value === undefined || units === undefined || ownPush === undefined) continue;
+    byTarget.set(target, value === null ? null : { target, value, units, ownPush, at: line.at, host: line.host, who: line.who });
+  }
+  const set = [...byTarget.values()].filter((entry): entry is CardsSetting => entry !== null);
+  return {
+    all: set.find((entry) => entry.target === ALL_HOSTS) ?? null,
+    hosts: set.filter((entry) => entry.target !== ALL_HOSTS).toSorted((left, right) => left.target.localeCompare(right.target)),
+  };
+}
+
+/** The cards settings in force now, read from the `_global` ledger. */
+export function readCollieCards(): CollieCardsView {
+  return collieCardsView(globalLines());
+}
+
+/** The cards setting for `host`: its own line, else the `*` line, else off with no unit and darius's own push. */
+export function chooseCards(view: CollieCardsView, host: string): CardsChoice {
+  const own = view.hosts.find((entry) => entry.target === host);
+  if (own !== undefined) return { value: own.value, from: "host", units: own.units, ownPush: own.ownPush };
+  if (view.all !== null) return { value: view.all.value, from: "all-hosts", units: view.all.units, ownPush: view.all.ownPush };
+  return { value: "off", from: "built-in", units: [], ownPush: true };
+}
+
+/** What the two switches want for a host: cards only when both are on and a unit is named; else why not. */
+export type CardsWanted = { cards: true; units: string[]; ownPush: boolean } | { cards: false; why: string };
+
+/** The cards the switches ask for on `host`, before the SDK has its say. */
+export function wantedCards(input: { agent: CollieAgentView; cards: CollieCardsView; host: string }): CardsWanted {
+  if (chooseCollie(input.agent, input.host).value !== "on") return { cards: false, why: "the Collie agent is off for this host" };
+  const choice = chooseCards(input.cards, input.host);
+  if (choice.value !== "on") return { cards: false, why: choice.from === "built-in" ? "the cards switch is not set (off by default)" : "the cards switch is off for this host" };
+  if (choice.units.length === 0) return { cards: false, why: "the cards switch names no unit that may answer" };
+  return { cards: true, units: choice.units, ownPush: choice.ownPush };
+}
+
+/**
+ * True when darius leaves out its own push for a held run on this host (`own_push` false): the agent and the cards
+ * are on for the host with a unit. A ledger that cannot be read keeps the push.
+ */
+export function cardsReplacePush(host: string, lines?: readonly LedgerLine[]): boolean {
+  try {
+    const all = lines ?? globalLines();
+    const wanted = wantedCards({ agent: collieAgentView(all), cards: collieCardsView(all), host });
+    return wanted.cards && !wanted.ownPush;
+  } catch {
+    return false;
+  }
+}
+
+/** Writes one `collie.cards` line for `target`: on with its units and `own_push`, off, or null to unset. */
+export function setCollieCards(input: { target: string; value: CollieValue | null; units?: readonly string[]; ownPush?: boolean; who?: string }): void {
+  const units = [...new Set(input.units ?? [])];
+  if (units.length > MAX_UNITS) throw new Error(`at most ${String(MAX_UNITS)} units`);
+  const bad = units.find((unit) => !UNIT_NAME.test(unit));
+  if (bad !== undefined) throw new Error(`'${bad.slice(0, 80)}' is not a systemd unit name such as collie.service`);
+  const line = { who: input.who ?? defaultWho(), type: COLLIE_CARDS, target: input.target, value: input.value, units, own_push: input.ownPush ?? true };
+  appendLines(openProject(GLOBAL_PROJECT, { create: true }), [line]);
+}

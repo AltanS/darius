@@ -44,6 +44,10 @@ export interface AgentRun {
   /** The questions of the current hold, numbered by `run answer` from `holdFrom + 1`. */
   questions: string[];
   holdFrom: number;
+  /** True when the current hold has an answer in the ledger (web app, CLI or a card), not yet used by a resume. */
+  isAnswered: boolean;
+  /** The latest answer per question number, over every hold. */
+  answers: ReadonlyMap<number, string>;
   isAcknowledged: boolean;
   /** The `failure` word of the `run.completed` line. */
   failure: string | undefined;
@@ -90,6 +94,8 @@ function runOf(project: string, run: string, lines: readonly LedgerLine[]): Agen
     completedAt: view.completedAt,
     questions: view.questions.slice(view.holdFrom),
     holdFrom: view.holdFrom,
+    isAnswered: view.phase === "held" && view.isAnswered,
+    answers: view.answers,
     isAcknowledged: view.acknowledged !== undefined,
     failure: isText(failure) ? failure : undefined,
     summary: view.result,

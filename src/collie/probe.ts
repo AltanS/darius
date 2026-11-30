@@ -18,7 +18,7 @@ const WIRE = "/session/v1";
 const WIRE_HEADER = "1";
 
 export type Probe =
-  | { served: true; hostName: string; ready: boolean; panes: number | null }
+  | { served: true; hostName: string; ready: boolean; panes: number | null; asks?: boolean }
   | { served: false; why: string };
 
 /** What a socket error says in words. */
@@ -55,11 +55,13 @@ export async function probeSocket(socket: string, limitMs: number = PROBE_LIMIT_
   if (hello.status !== 200 || !isRecord(body) || body.service !== "collie-durable") return { served: false, why: `the socket did not answer as a durable agent (HTTP ${String(hello.status)})` };
   const host = (isRecord(body.host) ? textOf(body.host.name) : undefined) ?? "?";
   const ready = body.ready === true;
-  if (!ready) return { served: true, hostName: host, ready, panes: null };
+  // The caps the agent declared: `asks` is true only when question cards are active (0.152.0).
+  const asks = isRecord(body.caps) && body.caps.asks === true;
+  if (!ready) return { served: true, hostName: host, ready, panes: null, asks };
   const snapshot = await get(socket, `${WIRE}/snapshot`, { "x-collie-session": WIRE_HEADER }, limitMs);
   const shown = "why" in snapshot ? undefined : parseJson(snapshot.body);
   const panes = isRecord(shown) && Array.isArray(shown.panes) ? shown.panes.length : null;
-  return { served: true, hostName: host, ready, panes };
+  return { served: true, hostName: host, ready, panes, asks };
 }
 
 /** The probe as a few lines of JavaScript that run on node and on bun, for the synchronous callers. */

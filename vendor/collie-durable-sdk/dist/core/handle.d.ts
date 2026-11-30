@@ -18,8 +18,8 @@ export interface CoreState {
 }
 /** Per request, from the server that accepted it. */
 export interface CallInfo {
-    /** Throws an `HttpError` (403 `caller-refused`) when this caller may read but not act. */
-    refuseAct?: () => void;
+    /** Throws, or rejects with, an `HttpError` (403 `caller-refused`) when this caller may read but not act. */
+    refuseAct?: () => void | Promise<void>;
 }
 /** The line a program writes for a refusal: Collie's version first, then the program's own, as Collie's notice row words it. */
 export declare function versionLine(refusal: VersionRefusal): string;

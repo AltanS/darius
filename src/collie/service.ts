@@ -13,16 +13,24 @@
  * The agent must never slow the service: runs are discovered at most every DISCOVER_MS and the files of open
  * panes read at most every POLL_MS, from the ledger cache the web service already keeps (`readLedgerShared`),
  * and a tick that throws is caught. The timers do not keep the process alive.
+ *
+ * QUESTION CARDS (0.152.0): the service reads the cards switch with the agent switch. Cards are active only when
+ * the agent is on, the cards switch is on with a unit, and the SDK takes the caller rule at start (Bun on Linux):
+ * then the caps are `{ history, asks }` and the caller rule allows only the named units. Otherwise the agent runs
+ * read only as in 0.149.0, with `{ history }` and the SDK's default descendant check, and the note says why. A
+ * change of the switches that changes the caps or the rule closes the SDK and opens it again.
  */
 
 import { hostId } from "../core/ledger.ts";
-import { errorMessage } from "../runtime.ts";
-import { CollieAgent } from "./agent.ts";
+import { errorMessage, isBun } from "../runtime.ts";
+import { answerHeldRun } from "../runner/answer-held.ts";
+import { heldAnswerDeps } from "../web/action-api.ts";
+import { CollieAgent, type CardHooks } from "./agent.ts";
 import { historyProvider } from "./history.ts";
-import { openAgentSdk, WORKSPACE_ID, type AgentSdk } from "./sdk.ts";
+import { canRunCallerRule, openAgentSdk, WORKSPACE_ID, type AgentSdk, type CardsRule } from "./sdk.ts";
 import { collieSocketPath, collieStatusPath } from "./socket-path.ts";
-import { writeNote, type StatusNote } from "./status-note.ts";
-import { chooseCollie, readCollieAgent } from "./switch.ts";
+import { writeNote, type CardsNote, type StatusNote } from "./status-note.ts";
+import { chooseCollie, readCollieAgent, readCollieCards, wantedCards, type CardsWanted } from "./switch.ts";
 
 /** How often the switch is read again, in milliseconds. */
 export const SWITCH_MS = 60_000;
@@ -46,8 +54,14 @@ export interface ServiceOptions {
   now?: () => number;
   /** Whether the agent is on for this host; default: the switch in the `_global` ledger. */
   isOn?: () => boolean;
-  /** Opens the SDK; default: the vendored SDK on the socket. A test passes a core without a socket. */
-  open?: (socket: string, warn: (line: string) => void) => Promise<AgentSdk>;
+  /** What the switches ask for cards; default: the `collie.agent` and `collie.cards` lines in the `_global` ledger. */
+  cards?: () => CardsWanted;
+  /** Whether this runtime can run the caller rule; default: Bun on Linux. */
+  canRunRule?: () => boolean;
+  /** The shared answer path for a card's answer; default: src/runner/answer-held.ts with the web app's processes. */
+  answer?: CardHooks["answer"];
+  /** Opens the SDK; default: the vendored SDK on the socket. A test passes a core without a socket. With `cards`, it declares asks and the caller rule. */
+  open?: (socket: string, warn: (line: string) => void, cards?: CardsRule) => Promise<AgentSdk>;
   log?: (line: string) => void;
   /** Where the status note goes; default: the runtime dir. `null`: nowhere. */
   statusFile?: string | null;
@@ -58,6 +72,18 @@ interface Running {
   sdk: AgentSdk;
   agent: CollieAgent;
   timers: ReturnType<typeof setInterval>[];
+  /** What the switches asked for when it opened: a change opens the SDK again. */
+  key: string;
+}
+
+/** The part of the cards wish that changes the SDK: on with these units, or off. */
+function cardsKey(wanted: CardsWanted): string {
+  return wanted.cards ? JSON.stringify(wanted.units.toSorted()) : "off";
+}
+
+/** True when the SDK refused the caller rule itself: its error names `callerCheck`. */
+function isRuleRefusal(cause: unknown): boolean {
+  return errorMessage(cause).includes("callerCheck");
 }
 
 export function startCollieService(options: ServiceOptions = {}): CollieService {
@@ -66,6 +92,9 @@ export function startCollieService(options: ServiceOptions = {}): CollieService 
   const log = options.log ?? ((line: string): void => console.error(line));
   const isOn = options.isOn ?? ((): boolean => chooseCollie(readCollieAgent(), host).value === "on");
   const open = options.open ?? openAgentSdk;
+  const cardsOf = options.cards ?? ((): CardsWanted => wantedCards({ agent: readCollieAgent(), cards: readCollieCards(), host }));
+  const canRunRule = options.canRunRule ?? ((): boolean => canRunCallerRule({ isBun, platform: process.platform }));
+  const answer = options.answer ?? ((request): ReturnType<CardHooks["answer"]> => answerHeldRun(request, heldAnswerDeps()));
   const statusFile = options.statusFile === undefined ? collieStatusPath() : options.statusFile;
   let status: ServiceStatus = { state: "off", at: new Date(now()).toISOString(), pid: process.pid };
   let running: Running | undefined;
@@ -108,7 +137,23 @@ export function startCollieService(options: ServiceOptions = {}): CollieService 
     }
   };
 
-  const start = async (): Promise<void> => {
+  /** Opens the SDK with cards when they are wanted and the runtime and the SDK take the rule; else read only, with why. */
+  const openFor = async (socket: string, wanted: CardsWanted): Promise<{ sdk: AgentSdk; cards: CardsNote }> => {
+    const warn = (line: string): void => logOnce(line);
+    if (!wanted.cards) return { sdk: await open(socket, warn), cards: { active: false, why: wanted.why } };
+    if (!canRunRule()) {
+      const why = `the caller rule needs Bun on Linux, and this web service runs on ${isBun ? "Bun" : "Node"} on ${process.platform}`;
+      return { sdk: await open(socket, warn), cards: { active: false, why } };
+    }
+    try {
+      return { sdk: await open(socket, warn, { units: wanted.units }), cards: { active: true } };
+    } catch (cause) {
+      if (!isRuleRefusal(cause)) throw cause;
+      return { sdk: await open(socket, warn), cards: { active: false, why: `the SDK refused the caller rule: ${errorMessage(cause)}` } };
+    }
+  };
+
+  const start = async (wanted: CardsWanted): Promise<void> => {
     const socket = options.socket ?? collieSocketPath();
     if (socket === undefined) {
       note({ state: "error", error: "XDG_RUNTIME_DIR is not set to an absolute path, so there is no place for the socket" });
@@ -118,9 +163,12 @@ export function startCollieService(options: ServiceOptions = {}): CollieService 
     isOpening = true;
     let sdk: AgentSdk | undefined;
     try {
-      sdk = await open(socket, (line) => logOnce(line));
+      const opened = await openFor(socket, wanted);
+      sdk = opened.sdk;
       sdk.history(historyProvider({ host, now }));
-      const agent = new CollieAgent({ workspace: sdk.workspace(WORKSPACE_ID, { title: "darius" }), host, now, log: logOnce });
+      const workspace = sdk.workspace(WORKSPACE_ID, { title: "darius" });
+      const agent = opened.cards.active ? new CollieAgent({ workspace, host, now, log: logOnce, cards: { answer } }) : new CollieAgent({ workspace, host, now, log: logOnce });
+      if (!opened.cards.active && wanted.cards) logOnce(`darius collie: question cards are off: ${opened.cards.why ?? ""}`);
       guard("showing the runs", () => agent.rebuild());
       sdk.ready();
       const intervals = options.intervals ?? {};
@@ -129,8 +177,8 @@ export function startCollieService(options: ServiceOptions = {}): CollieService 
         setInterval(() => guard("reading the runs", () => agent.poll()), intervals.pollMs ?? POLL_MS),
       ];
       for (const timer of timers) timer.unref();
-      running = { sdk, agent, timers };
-      note({ state: "serving", socket });
+      running = { sdk, agent, timers, key: cardsKey(wanted) };
+      note({ state: "serving", socket, cards: opened.cards });
       if (isStopped) await close();
     } catch (cause) {
       // The socket was opened and something after it failed: close it, or the next try cannot listen.
@@ -156,7 +204,15 @@ export function startCollieService(options: ServiceOptions = {}): CollieService 
     } catch (cause) {
       logOnce(`darius collie: cannot read the switch: ${errorMessage(cause)}`);
     }
-    if (isWanted && running === undefined) await start();
+    let cards: CardsWanted = { cards: false, why: "the cards switch could not be read" };
+    try {
+      cards = cardsOf();
+    } catch (cause) {
+      logOnce(`darius collie: cannot read the cards switch: ${errorMessage(cause)}`);
+    }
+    // A change of the caps or the caller rule: close, then open again with the new ones.
+    if (isWanted && running !== undefined && running.key !== cardsKey(cards)) await close();
+    if (isWanted && running === undefined) await start(cards);
     if (!isWanted && running !== undefined) {
       await close();
       note({ state: "off" });

@@ -1,7 +1,7 @@
 /**
  * Alerts (docs/concept.md, "Alerts"). darius tells the operator on their
  * phone, by Web Push (src/core/push.ts), when something needs them: a held
- * run, a complete run whose result asks questions, a failed run, a gate
+ * run (unless question cards replace that push, `own_push` false, 0.152.0), a complete run whose result asks questions, a failed run, a gate
  * check that did not pass, and a ritual that could not start for a reason
  * that means something is broken (src/cli/run-due.ts sends those from its
  * batch report).
@@ -78,7 +78,12 @@
  */
 
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 
+import { CARD_NOTE, cappedHolds, cardFor } from "../collie/cards.ts";
+import { collieStatusPath } from "../collie/socket-path.ts";
+import { liveNote } from "../collie/status-note.ts";
+import { cardsReplacePush } from "../collie/switch.ts";
 import { errorMessage } from "../runtime.ts";
 import { classifyBackups, STALE_AFTER_MS, SNAPSHOT_FAILED, type BackupState } from "./backup-state.ts";
 import { RUN_BOX_BLOCKED } from "./box-work.ts";
@@ -331,17 +336,58 @@ function staleAlerts(ledger: readonly LedgerLine[], host: string, now: number): 
 }
 
 /**
+ * True when darius leaves out its own push for a held run on this host (0.152.0, docs/collie.md): the cards switch
+ * is on for the host with `own_push` false (and the agent is on with a unit named), and the web service's live note
+ * says the cards are active. Any doubt keeps the push: an unread ledger, no note, a dead writer, cards not active.
+ */
+export function heldPushReplaced(host: string, input: { lines?: readonly LedgerLine[]; isCardsActive?: () => boolean } = {}): boolean {
+  if (!cardsReplacePush(host, input.lines)) return false;
+  const isActive = input.isCardsActive ?? ((): boolean => liveNote(collieStatusPath())?.cards?.active === true);
+  try {
+    return isActive();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True when this `run.held` line gets a question card (0.152.0): the same `cardFor` the agent raises it with, for the
+ * hold's own questions and numbers and the ritual's title, and the hold has not reached the raise cap (the agent's
+ * note in the run dir). Any doubt is false, so darius's push goes out.
+ */
+export function holdGetsCard(project: Project, ledger: readonly LedgerLine[], line: LedgerLine): boolean {
+  try {
+    const run = isText(line.run) ? line.run : undefined;
+    if (run === undefined || !Array.isArray(line.questions)) return false;
+    // The questions number on across holds, as viewRun numbers them: this hold starts after the earlier holds' questions.
+    const upTo = ledger.indexOf(line);
+    const earlier = (upTo === -1 ? [] : ledger.slice(0, upTo)).filter((entry) => entry.type === "run.held" && entry.run === run);
+    const holdFrom = earlier.reduce((sum, entry) => sum + (Array.isArray(entry.questions) ? entry.questions.filter((question) => isText(question)).length : 0), 0);
+    const questions = line.questions.filter((question) => isText(question));
+    const slug = slugOf(line.item);
+    const title = project.readItem<Ritual>("ritual", slug)?.header.title ?? slug;
+    if (cardFor({ run, holdFrom, questions }, title, `held-${String(holdFrom)}`) === undefined) return false;
+    return !cappedHolds(join(project.root, "runs", run, CARD_NOTE)).includes(holdFrom);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The alerts in a project's ledger that this host must send: its own lines
  * since `since`, and in `_global` the stale-backup notices when this host is
  * the watcher (`now` is the clock for those).
  */
-export function ledgerAlerts(project: Project, ledger: readonly LedgerLine[], since: string, host: string, now: number = Date.now()): Alert[] {
+export function ledgerAlerts(project: Project, ledger: readonly LedgerLine[], since: string, host: string, now: number = Date.now(), skipHeld = false): Alert[] {
   const alerts: Alert[] = [];
   for (const line of ledger) {
     if (line.host !== host || line.at < since) continue;
     const run = isText(line.run) ? line.run : undefined;
     let alert: Alert | null = null;
-    if (line.type === "run.held" && run !== undefined) alert = heldAlert(project.name, line, run);
+    // With question cards in place of darius's own push (own_push false), a hold that really gets a card is no alert:
+    // not sent, not failed. A hold that gets none (more than 6 questions, an empty one, a text that does not fit, the
+    // raise cap reached) keeps darius's push.
+    if (line.type === "run.held" && run !== undefined) alert = skipHeld && holdGetsCard(project, ledger, line) ? null : heldAlert(project.name, line, run);
     else if (line.type === "run.completed" && run !== undefined) alert = completedAlert(project, line, run);
     else if (line.type === RUN_BOX_BLOCKED && line.unresolved === true && run !== undefined) alert = taintAlert(project.name, line, run);
     else if (line.type === "harness.checked" && project.name === GLOBAL_PROJECT) alert = checkAlert(line);
@@ -869,6 +915,7 @@ export async function flushAlerts(options: { isDryRun?: boolean; projects?: read
   const now = options.now ?? Date.now();
   const total = emptyDelivery();
   let isActive = channels.push !== null;
+  const skipHeld = channels.push !== null && heldPushReplaced(host);
   // `_global` holds the gate checks; listProjects leaves it out. Without push keys it has nothing to send.
   const names = options.projects ?? [...listProjects(), GLOBAL_PROJECT];
   for (const name of names) {
@@ -876,7 +923,7 @@ export async function flushAlerts(options: { isDryRun?: boolean; projects?: read
     try {
       const project = openProject(name);
       const ledger = readLedger(project);
-      const news = channels.push === null ? [] : ledgerAlerts(project, ledger, newsFloor(channels.push.since, now), host, now);
+      const news = channels.push === null ? [] : ledgerAlerts(project, ledger, newsFloor(channels.push.since, now), host, now, skipHeld);
       const reports = channels.email === null ? [] : reportAlerts(project, ledger, { host, floor: newsFloor(channels.email.since, now) });
       const delivery = await sendAlerts(project, [...news, ...candleAlerts(project, ledger, { host, since }), ...reports], options);
       if (delivery === null) continue;

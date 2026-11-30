@@ -88,7 +88,7 @@ import { RUN_BOX_BLOCKED } from "../core/box-work.ts";
 import { askBroker, boxBrokerSocket } from "../core/box-broker.ts";
 import { clean } from "../tui/text.ts";
 import { readStdin } from "./args.ts";
-import { forwardOn, runFollowUp, runNow, runResume } from "./run-due.ts";
+import { forwardOn, refuseInsideRun, runFollowUp, runNow, runResume } from "./run-due.ts";
 import { runWatchVerb } from "./run-watch.ts";
 import { NotFoundError, UsageError, type Command, type ParsedArgs } from "./registry.ts";
 
@@ -241,6 +241,9 @@ function runHold(args: ParsedArgs): number {
 
 function runAnswer(args: ParsedArgs): number {
   const runId = requirePositional(args, 1, "<run> id");
+  // A hold is a question for a person; a run that answers one (its own or another's) would take the person's place.
+  const inRun = refuseInsideRun(args, "darius run answer is for a person; a run never answers a hold, its own or another's");
+  if (inRun !== undefined) return inRun;
   const who = stringFlag(args, "who") ?? defaultWho();
   const flagged = args.repeated.answer ?? [];
   if (flagged.length > 0) return runAnswerMany(args, runId, flagged, who);

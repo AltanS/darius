@@ -7,6 +7,7 @@
 export * from "./core/index.js";
 export { SOCKET_ENV } from "./open.js";
 export { wireListener } from "./http.js";
+export { systemdUnitOf } from "./caller.js";
 /** Open the socket on the runtime this program runs on: the Bun server on Bun, the node:http server elsewhere. */
 export async function openCollie(o) {
     // Each server loads only on its own runtime, so Node never reads the Bun server's file.

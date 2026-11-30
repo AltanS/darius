@@ -379,8 +379,24 @@ stays headless, with its cost, limits and failure classes. Set it with `watch = 
 `darius watch set hc`. The viewer is `darius run watch <run>`.
 
 **Collie agent** (CLI, `darius collie`). darius as a durable agent of the Collie phone app: it shows each
-unattended run as one conversation (a pane with chat items), read only. It lives in the web service, is off
+unattended run as one conversation (a pane with chat items), read only unless question cards are on. It lives in the web service, is off
 by default, and is switched with `darius collie on|off`. You attach it to Collie yourself. See `docs/collie.md`.
+
+**Question card** (Collie, `darius collie cards`). One card on the phone for the current hold of a held run:
+a text card for one question, a form for two to six, none for more. An answer on it is saved as a web app answer
+is, with `who` `collie:phone`, and the run starts again. Off by default; needs the Collie agent on, the cards
+switch on with a unit, and Bun on Linux. See `docs/collie.md`.
+
+**Cards switch** (`collie.cards` in `_global`). The second switch of the Collie agent, for one host or for all.
+It names the systemd units whose processes may answer a card (`--unit`) and whether darius keeps its own push for
+a held run (`own_push`, default true; `--no-own-push` turns it off).
+
+**Caller rule** (Collie). The check that lets only a process directly in one of the named systemd units of
+darius's own user manager answer a card. darius reads `/proc/<pid>/cgroup` itself and accepts only the cgroup v2
+path `/user.slice/user-<uid>.slice/user@<uid>.service/[<x>.slice/...]<unit>`. A heuristic: a program of the same
+user can enter that unit. The box is the wall for runs.
+
+**collie:phone**. The `who` of a `run.answered` line and of a resume that came from a question card.
 
 **Timer.** A systemd timer that darius installs. `run-due` every 15 minutes (at :05, :20, :35
 and :50), `sync` every 15 minutes (at :00, :15, :30 and :45), the vigil sweep daily at 06:30, the
