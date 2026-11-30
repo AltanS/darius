@@ -11,6 +11,7 @@
  */
 
 import type { JsonValue } from "../../src/core/model.ts";
+import { inboxOfStatus } from "./status-inbox.ts";
 import type { BackupRow, BackupsStatus, KeyNeed, KeyRow, KeysStatus, LoginStatus, FindingCounts, FindingRow, CandleCounts, CandleDelivery, CandleDetail, CandleRow, CandleStep, FleetHost, FleetLast, FleetView, FleetWorkspaces, HostBackup, HostLive, HostStatus, PeerHost, MilestoneDetail, MilestoneFile, MilestoneRow, PendingKind, PendingPollEntry, PendingStart, ProjectStatus, RitualDetail, RitualRow, RunDetail, RunRow, SpecRow, SystemStatus, VigilRow, WebContext } from "../../src/web/api.ts";
 import { BUDGET_WARN_SHARE } from "../../src/core/keys.ts";
 import { pendingMessage } from "../../src/web/action-api.ts";
@@ -1066,6 +1067,7 @@ export function demoContext(base: WebContext, starts: DemoStarts = createDemoSta
     // The dev server answers the demo's POSTs with a stub, so the demo shows the write buttons to every viewer.
     canWrite: true,
     status: () => demoStatus(),
+    inbox: () => inboxOfStatus(demoStatus(), demoCandles(Date.now())),
     ritual: (name, slug) => demoRitualDetail(name, slug),
     vigil: () => null,
     run: (name, id) => demoRunDetail(name, id),

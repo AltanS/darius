@@ -14,7 +14,7 @@ import { peersOf } from "./lib/peers.ts";
 import { href } from "./lib/paths.ts";
 import { DEFAULT_SETTINGS, readSettings, type Theme } from "./lib/settings.ts";
 import { SPLASH_SIZES, splashFile, splashMedia } from "./lib/splash.ts";
-import { statusOf, workspacesOf } from "./lib/status.ts";
+import { statusOf, inboxOf, workspacesOf } from "./lib/status.ts";
 import { shellData } from "./lib/scope.ts";
 import { useServiceWorker } from "./lib/sw.ts";
 
@@ -36,7 +36,7 @@ export async function loader({ context, request }: Route.LoaderArgs) {
     today: status.today,
     utcOffset: status.utcOffset,
     // The workspaces with their health, the tab badges, the last scope and the host line: what Places and the tabs show (lib/scope.ts).
-    ...shellData(status, request, workspacesOf(context)),
+    ...shellData(status, inboxOf(context), request, workspacesOf(context)),
     // The milestones of the workspace the page is in, for the finder (0.125.0); null outside a workspace.
     finder: finderOf(status.projects, new URL(request.url).pathname),
     peers,

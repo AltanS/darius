@@ -10,6 +10,8 @@
  * `src/` is bundled into the app. Keep it free of runtime imports.
  */
 
+import type { InboxItem } from "../core/inbox.ts";
+
 // --- markdown ------------------------------------------------------------------------------
 
 /**
@@ -1571,6 +1573,13 @@ export interface WebContext {
   /** A fresh base64 nonce per request. The CSP allows only scripts that carry it. */
   nonce: string;
   status(): HostStatus;
+  /**
+   * Everything that waits for the operator, from every project of this store and the keys of this machine
+   * (0.154.0, `collectInbox` in src/core/inbox.ts): the one source of the Needs you list and of every Needs you
+   * count. It lists the self-test project too; the app leaves it out unless the operator shows it. Critical first,
+   * then the oldest first. Reads only.
+   */
+  inbox(): InboxItem[];
   /** Null when the project or the ritual is unknown. */
   ritual(project: string, slug: string): RitualDetail | null;
   /** Null when the project or the vigil is unknown (0.85.0). Reads only. */

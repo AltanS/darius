@@ -9,7 +9,7 @@
 import type { FleetDjinn, FleetLast, FleetWorkspace, HostOpenRun, RunRow } from "../../../src/web/api.ts";
 import { clockTime, dayGap, dayName, hostDate, nextDay, roughDuration } from "./format.ts";
 import { HEALTHS, healthWord } from "./fleet.ts";
-import type { NeedPart } from "./home.ts";
+import type { NeedPart } from "./inbox.ts";
 import { skipLabel } from "./reasons.ts";
 import { healthState, type StateKey } from "./state-marks.ts";
 import { STATE_WORDS } from "./terms.ts";

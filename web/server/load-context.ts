@@ -14,6 +14,7 @@ export function loadContext(context: WebContext): AppLoadContext {
     nonce: context.nonce,
     canWrite: context.canWrite,
     status: () => context.status(),
+    inbox: () => context.inbox(),
     ritual: (project, slug) => context.ritual(project, slug),
     vigil: (project, slug) => context.vigil(project, slug),
     run: (project, run) => context.run(project, run),

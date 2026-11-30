@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { ActivityEntry, Acknowledgement, BackupsStatus, FleetView, HostLive, PeerHost, FindingRow, CandleDetail, CandleRow, FollowUpReadiness, HostStatus, KeysStatus, MilestoneDetail, PendingPollEntry, PendingStart, ProjectStatus, RitualDetail, RitualRow, RunDetail, RunResult, ResultQuestion, RunOrigin, RunResultSummary, RunRow, SystemStatus, VigilDetail, VigilRow, WebContext, WebHandler, WorkspaceIcon } from "../src/web/api.ts";
+import { inboxOfStatus } from "../web/server/status-inbox.ts";
 
 const SANDBOX = mkdtempSync(join(tmpdir(), "darius-web-app-"));
 process.env.DARIUS_STATE_DIR = join(SANDBOX, "state");
@@ -471,6 +472,10 @@ const context: WebContext = {
   viewer: "owner on phone",
   nonce: NONCE,
   status: () => STATUS,
+  // The inbox the server would build for the status of the context it is called on, so a test that swaps the status swaps the inbox too.
+  inbox() {
+    return inboxOfStatus(this.status(), CANDLES);
+  },
   ritual: (project, slug) => (project === "demo" && slug === "daily-report" ? RITUAL : null),
   vigil: (project, slug) => (project === "demo" && slug === "soak" ? VIGIL : null),
   run: (project, run) => {

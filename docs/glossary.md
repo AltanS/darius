@@ -268,14 +268,15 @@ and no open vigil. Version, alert and sync lines do not count as activity.
 
 **Needs you** (the word, outside health). Anything that waits for a person: a held run, a run with
 an open question, a lit candle, a finding in needs-you, an API key that is rejected, has no credit
-or has its budget used up. The web app shows these on Overview. A key for one workspace counts for
+or has its budget used up. The web app shows these on Overview, from the inbox. A key for one workspace counts for
 that workspace. A key for all workspaces counts on the Overview of all workspaces only, as "1 key to fix".
+An item that has waited more than 14 days shows its age on its card, "60 d".
 - Do not say: action required, attention, pending (Pending is a flagged-vigil word).
 
 **Inbox.** One list of everything that waits for you, across all workspaces, built on the server from the
 ledgers. `darius inbox`, and `GET /api/inbox.json`. Its items are a held run, a run that asks questions, a
 failed run nobody acknowledged, a stuck run, a lit candle, a flagged vigil, a blocked key and a workspace darius
-cannot read. It is the list of "Needs you" in the web app, made again on the server. A held run is an item of the
+cannot read. It is the one source of "Needs you" in the web app: the list and every count there are its items. A run that asks may name older open asks of the same ritual; they fold under it and add to no count. A held run is an item of the
 inbox, not a candle. Nothing is stored: the list is derived at each read. A paused flagged vigil is not in it. A vigil that only a legacy checkout holds is never flagged, so it is not in it either.
 - Do not say: queue, notifications (for the list), to-do list.
 

@@ -10,7 +10,7 @@
 import type { FleetHost, FleetLast, FleetWorkspace, HostBackup, HostBoxCheck, HostOpenRun, KeyRow, PeerHost, PeerState } from "../../../src/web/api.ts";
 import { blockedKeys } from "./keys.ts";
 import { onSchedule, runsHereRows, type OpenAsk, type PlacedRitual, type RunsHereRow } from "./lists.ts";
-import type { NeedPart } from "./home.ts";
+import type { NeedPart } from "./inbox.ts";
 import { lookItems, type LookItem } from "./look.ts";
 import { age, counted, plain, termPart, time, type Part } from "./sentence.ts";
 import { TERMS, termCount } from "./terms.ts";

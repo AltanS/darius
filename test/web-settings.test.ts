@@ -36,6 +36,7 @@ const context: WebContext = {
   viewer: "owner on phone",
   nonce: "bm9uY2Utb2YtdGhlLXRlc3Q=",
   status: () => STATUS,
+  inbox: () => [],
   ritual: () => null,
   vigil: () => null,
   run: () => null,

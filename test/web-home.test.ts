@@ -9,7 +9,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { HostStatus, PendingStart, ProjectActivityEntry, ProjectStatus, RitualRow, RunDetail, RunRow, VigilRow } from "../src/web/api.ts";
-import { doneLately, DONE_ROWS, homeView, needCounts, needGroups, needHeadline, nowStarts, type DonePending, type DoneReceipt, type DoneRow } from "../web/app/lib/home.ts";
+import { doneLately, DONE_ROWS, needGroups, needHeadline, nowStarts, type DonePending, type DoneReceipt, type DoneRow } from "../web/app/lib/home.ts";
+import { homeView, needCounts } from "./helpers/home-inbox.ts";
 import { tabCounts } from "../web/app/lib/scope.ts";
 import { headlineWords } from "../web/app/lib/headline.ts";
 import { pendingText, receiptText, NO_FACTS } from "../web/app/lib/receipt.ts";

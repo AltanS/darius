@@ -6,13 +6,13 @@
  * the same list on every host, and there is no second lifecycle to keep in step. A hold is an inbox item and
  * not a candle line: the `run.held` line is its one notice, and the item ends when the run leaves the held phase.
  *
- * THE RULES EQUAL THE BROWSER'S. The web app counts "Needs you" in `needPartsOf` (web/app/lib/home.ts, about line
- * 620, built from `HostStatus`). This module reads the same sources and applies the same rules, and
- * test/inbox.test.ts compares the count per kind with `needCounts` of the status of the same store:
+ * THE ONE SOURCE (0.154.0). The web app draws its Needs you list and every Needs you count from this list, through
+ * `WebContext.inbox` (web/app/lib/inbox.ts maps the kinds to the cards); the browser keeps no rule of its own. The
+ * kinds map to the parts of a count in the web app (`NeedPart`) as shown on the right:
  *
- *   hold              a run in the held phase                                  (browser part `answer`)
+ *   hold              a run in the held phase                                  (part `answer`)
  *   question          the newest open ask of each ritual: a complete run whose result asks questions
- *                     and nobody answered or dismissed it (`askStacks`)         (`answer`)
+ *                     and nobody answered or dismissed it; older open asks of the ritual are `earlier` (`answer`)
  *   failed-run        a djinn's newest run closed with a bad outcome and nobody acknowledged it  (`failed`)
  *   stuck-run         a run still running two hours after it started, unless a flagged vigil shows it (`stuck`)
  *   candle            a lit candle                                             (`candle`)
@@ -22,15 +22,14 @@
  *
  * Vigils that only a legacy checkout holds (`legacyVigilRows` in src/web/status.ts) are never flagged, so they never
  * wait; this module does not read them, and a run of one shows its slug as the title. A flagged vigil that is paused
- * does not wait, and its stuck check shows as a stuck run, as in the browser (`flagged && !paused`).
+ * does not wait, and its stuck check shows as a stuck run.
  * Every id ends with a short hash of the raw reference (`inboxId`). A candle key that is not safe to show stays out
  * of `ref` and `act`, and its `href` is the candle list.
  *
- * Findings are not in it, as they are not in the browser's parts. Runs of `import` and `acceptance` are left out,
- * as in the browser. The projects that test darius itself (`darius-selftest`) are left out unless named by
- * `project`, as the browser's total leaves them out. Differences: the browser sees the newest 20 runs of a
- * project, this module sees all of them, so an old held run past the newest 20 is listed here and not there; and
- * a project is unreadable here only when the reads this module makes fail.
+ * Findings are not in it. Runs of `import` and `acceptance` are left out. The projects that test darius itself
+ * (`darius-selftest`) are left out unless named by `project`, as the web app's total leaves them out (`includeSelftest` lists them too, for the web app, which
+ * filters by its own setting). This module reads every run of a project, not the newest 20 of the status, so an old
+ * open question or held run shows here; and a project is unreadable here only when the reads this module makes fail.
  *
  * Every text in an item is untrusted: titles and details pass `oneLine`, `maskSecrets` and a clip of 160
  * characters. An `act` command quotes a candle key only when the key is plain; else it falls back to the list.
@@ -60,10 +59,13 @@ export type InboxKind = (typeof INBOX_KINDS)[number];
 /** The most characters of a title or a detail. */
 export const INBOX_TEXT_MAX = 160;
 
-/** A run that runs this long is stuck: the browser's `STUCK_AFTER_MS` (web/app/lib/view.ts). */
+/** The most older open asks a `question` item names in `earlier`. */
+export const INBOX_EARLIER_MAX = 10;
+
+/** A run that runs this long is stuck (the web app's `STUCK_AFTER_MS`, web/app/lib/view.ts, for its Running row). */
 const STUCK_AFTER_MS = 2 * 60 * 60_000;
 
-/** The projects that test darius itself (the browser's `SELFTEST_PROJECTS`). */
+/** The projects that test darius itself (the web app's `SELFTEST_PROJECTS`). */
 const SELFTEST_PROJECTS: ReadonlySet<string> = new Set(["darius-selftest"]);
 
 /** True for a project that tests darius itself: the inbox and the digest leave it out unless it is named. */
@@ -71,10 +73,10 @@ export function isSelftestProject(name: string): boolean {
   return SELFTEST_PROJECTS.has(name);
 }
 
-/** The runs home never shows (the browser's `isNoise`, and `isImported`). */
+/** The runs home never shows (imported and acceptance runs). */
 const NOISE_WHO: ReadonlySet<string> = new Set(["import", "acceptance"]);
 
-/** The outcomes the browser paints as a failure (`BAD_OUTCOMES` in web/app/lib/tone.ts, `outcomeTone` "bad"). */
+/** The outcomes the web app paints as a failure (`BAD_OUTCOMES` in web/app/lib/tone.ts, `outcomeTone` "bad"). */
 const BAD_OUTCOMES: ReadonlySet<string> = new Set(["failed", "refused", "error", "box-broken", "gate-broken", "harness-unchecked", "profile-invalid", "subagents-unproven", "tool-missing", "no-key", "key-blocked", "key-unreadable", "budget-used-up", "plan-limit", "no-login", "ritual-blocked"]);
 
 export interface InboxRef {
@@ -100,13 +102,19 @@ export interface InboxItem {
   ref: InboxRef;
   /** The one command a person runs for it. It holds no answer. */
   act: string;
-  /** The web app path the browser's card links to. */
+  /** The web app path the card of the item links to. */
   href: string;
+  /** For a `question`: the runs of older open asks of the same ritual, newest first, at most `INBOX_EARLIER_MAX`. They fold under the card and add to no count. Absent when there are none. */
+  earlier?: string[];
+  /** For a `key-blocked` item: the next step in one plain sentence. */
+  fix?: string;
 }
 
 export interface InboxOptions {
   /** Only this project's items (and no global one). */
   project?: string;
+  /** List the projects that test darius itself too (the web app does; `project` names one anyway). */
+  includeSelftest?: boolean;
   /** The clock; for tests. */
   now?: Date;
 }
@@ -209,15 +217,17 @@ function runItems(input: { project: Project; ledger: readonly LedgerLine[]; runs
     items.push(item);
   }
 
-  // The newest open ask of each ritual (`askStacks`): a complete run, asks open, nobody acknowledged it.
-  const stacks = new Map<string, RunRow>();
+  // The newest open ask of each ritual: a complete run, asks open, nobody acknowledged it. The older open asks of
+  // the ritual fold under it (`earlier`) and are no item of their own.
+  const asks = new Map<string, RunRow[]>();
   for (const run of runs) {
     const isOpenAsk = run.phase === "closed" && run.outcome === "complete" && (run.result?.questions ?? 0) > 0 && run.acknowledged === null;
     if (!isOpenAsk) continue;
-    const known = stacks.get(run.item);
-    if (known === undefined || run.startedAt.localeCompare(known.startedAt) > 0) stacks.set(run.item, run);
+    asks.set(run.item, [...(asks.get(run.item) ?? []), run]);
   }
-  for (const run of stacks.values()) {
+  for (const group of asks.values()) {
+    const [run, ...older] = group.toSorted((left, right) => right.startedAt.localeCompare(left.startedAt));
+    if (run === undefined) continue;
     const line = completed.get(run.run);
     const question = firstQuestion(project, line);
     const item: InboxItem = {
@@ -230,6 +240,7 @@ function runItems(input: { project: Project; ledger: readonly LedgerLine[]; runs
     };
     if (question !== undefined) item.detail = inboxLine(question);
     if (line !== undefined) item.host = line.host;
+    if (older.length > 0) item.earlier = older.slice(0, INBOX_EARLIER_MAX).map((other) => other.run);
     items.push(item);
   }
 
@@ -303,7 +314,7 @@ function candleItems(project: Project, ledger: readonly LedgerLine[]): InboxItem
 
 interface VigilFacts {
   items: InboxItem[];
-  /** `vigil/<slug>` of every flagged vigil that is not paused: the browser hides the stuck check of such a vigil. */
+  /** `vigil/<slug>` of every flagged vigil that is not paused: the card of such a vigil shows its stuck check. */
   flagged: Set<string>;
   titles: Map<string, string>;
 }
@@ -328,8 +339,7 @@ function vigilItems(project: Project, ledger: readonly LedgerLine[], ctx: Contex
     const lines = byItem.get(item) ?? [];
     const status = vigilStatus(slug, lines, undefined, ctx.now);
     if (!status.flagged) continue;
-    // A paused vigil is snoozed on purpose: it asks nothing until it resumes, and its stuck check shows as a stuck run
-    // (the browser's `flagged && !paused`).
+    // A paused vigil is snoozed on purpose: it asks nothing until it resumes, and its stuck check shows as a stuck run.
     if (status.paused) continue;
     facts.flagged.add(item);
     const swept = lines.findLast((line) => line.type === "vigil.swept" && line.outcome === "failed");
@@ -351,7 +361,7 @@ function vigilItems(project: Project, ledger: readonly LedgerLine[], ctx: Contex
   return facts;
 }
 
-/** The slugs of the djinns: rituals darius starts (mode not off, active) that follow a repo skill (the browser's `isDjinn`). */
+/** The slugs of the djinns: rituals darius starts (mode not off, active) that follow a repo skill. */
 /** The djinn slugs of a project and the title of each ritual by item name. */
 interface Djinns {
   djinns: string[];
@@ -412,6 +422,12 @@ function keyWords(key: KeyNeed): string {
   return `monthly budget used up${key.until === null ? "" : ` until ${key.until}`}`;
 }
 
+function keyFix(key: KeyNeed): string {
+  if (key.reason === "rejected") return "Set a new key.";
+  if (key.reason === "no-credit") return "Add credit with the provider, then check it again.";
+  return "Raise the budget or unblock the key.";
+}
+
 function keyItems(ctx: Context): InboxItem[] {
   return blockedKeys(ctx.now).map((key) => ({
     id: inboxId("key-blocked", key.workspace, key.fingerprint),
@@ -420,6 +436,7 @@ function keyItems(ctx: Context): InboxItem[] {
     host: key.host,
     title: inboxLine(`${key.providerLabel} key`),
     detail: inboxLine(keyWords(key)),
+    fix: keyFix(key),
     severity: "high",
     since: key.at,
     ref: { key: key.fingerprint },
@@ -443,7 +460,7 @@ export function compareInbox(left: InboxItem, right: InboxItem): number {
 export function collectInbox(options: InboxOptions = {}): InboxItem[] {
   const ctx: Context = { now: options.now ?? new Date() };
   const only = options.project;
-  const names = listProjects().filter((name) => (only === undefined ? !isSelftestProject(name) : name === only));
+  const names = listProjects().filter((name) => (only === undefined ? options.includeSelftest === true || !isSelftestProject(name) : name === only));
   const items: InboxItem[] = [];
   for (const name of names) {
     try {
@@ -455,7 +472,7 @@ export function collectInbox(options: InboxOptions = {}): InboxItem[] {
   try {
     items.push(...keyItems(ctx).filter((item) => only === undefined || item.project === only));
   } catch {
-    // A key file that cannot be read adds none: the Keys page says why (the browser's `keyNeeds`).
+    // A key file that cannot be read adds none: the Keys page says why.
   }
   return items.toSorted(compareInbox);
 }

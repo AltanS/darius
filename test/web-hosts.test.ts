@@ -21,7 +21,7 @@ import type { WebHandler } from "../src/web/api.ts";
 
 const built: { default: WebHandler } = await import("../web/build/server/index.js");
 const { demoContext, demoFleet, demoPeers, demoStatus, demoWorkspaces } = await import("../web/server/demo.ts");
-const { needCounts } = await import("../web/app/lib/home.ts");
+const { needCounts } = await import("./helpers/home-inbox.ts");
 const { webContext } = await import("../src/web/context.ts");
 const { groupByWorkspace, headlineOf } = await import("../web/app/lib/fleet.ts");
 
@@ -381,9 +381,9 @@ test("/machines/:host: trail, title, the sentence, Needs a look first, facts, Ru
 
 test("the Why of every demo workspace: the parts sum to the need-you count of its badge", () => {
   const counts = needCounts(demoStatus(NOW));
-  const names = Object.keys(counts.byProject);
+  const names = demoStatus(NOW).projects.map((one) => one.name);
   assert.ok(names.length >= 8);
-  for (const name of names) assert.equal((counts.partsByProject[name] ?? []).reduce((sum, part) => sum + part.count, 0), counts.byProject[name], name);
+  for (const name of names) assert.equal((counts.partsByProject[name] ?? []).reduce((sum, part) => sum + part.count, 0), counts.byProject[name] ?? 0, name);
   assert.ok(names.some((name) => (counts.byProject[name] ?? 0) > 1), "a workspace with more than one thing");
 });
 

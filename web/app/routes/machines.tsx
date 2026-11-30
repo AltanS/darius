@@ -27,9 +27,9 @@ import { machinesHeadline } from "../lib/look.ts";
 import { machineBlock, machineNames, machineSentence, SENTENCE_NAMES, type MachineBlock } from "../lib/machines.ts";
 import { href } from "../lib/paths.ts";
 import { differentVersions, machineWord, peersOf } from "../lib/peers.ts";
-import { statusOf, workspacesOf } from "../lib/status.ts";
+import { inboxOf, statusOf, workspacesOf } from "../lib/status.ts";
 import { LABELS, MACHINE_PAGE_TERMS, TERMS } from "../lib/terms.ts";
-import { needCounts } from "../lib/home.ts";
+import { needCounts } from "../lib/inbox.ts";
 import { onScheduleCount } from "../lib/lists.ts";
 import { machineState } from "../lib/state-marks.ts";
 import { openAsks } from "../lib/view.ts";
@@ -44,7 +44,7 @@ export async function loader({ context }: Route.LoaderArgs) {
   const status = statusOf(context);
   const asks = openAsks(status.projects);
   // The need-you count of each workspace from the source of the badges in Places: one number on both.
-  const needs = needCounts(status).partsByProject;
+  const needs = needCounts(inboxOf(context)).partsByProject;
   const keys = context.keys().keys;
   const blocks = machineNames(fleet.hosts, peers).map((name) => {
     const peer = peers.find((one) => one.host === name);

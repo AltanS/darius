@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { HostStatus, ProjectStatus, RitualRow, RunRow, VigilRow } from "../src/web/api.ts";
-import { homeView, needCounts, workspaceRows } from "../web/app/lib/home.ts";
+import { homeView, needCounts, workspaceRows } from "./helpers/home-inbox.ts";
 
 const TODAY = "2026-09-30";
 

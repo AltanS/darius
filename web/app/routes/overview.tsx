@@ -3,8 +3,9 @@ import { AllOverview } from "../components/all-overview.tsx";
 import { WorkspaceOverview } from "../components/workspace-overview.tsx";
 import { useFollowStarts, startIdOf } from "../lib/follow-starts.ts";
 import { homeView, workspaceRows } from "../lib/home.ts";
+import { scopeInbox } from "../lib/inbox.ts";
 import { scopeOfRequest } from "../lib/scope.ts";
-import { statusOf, workspacesOf } from "../lib/status.ts";
+import { inboxOf, statusOf, workspacesOf } from "../lib/status.ts";
 import { activity } from "../lib/view.ts";
 import { workspaceExtras } from "../lib/workspace.ts";
 
@@ -23,14 +24,16 @@ export async function loader({ context, request, params }: Route.LoaderArgs) {
   const only = scope.workspace === null ? undefined : projects[0];
   // The ledger events and the starts of the last day: they are the receipts of Done lately.
   const since = new Date(Date.parse(status.generatedAt) - DAY).toISOString();
-  // The lit candles are cards in Needs you (0.112.0). The status holds their count, so a scope with none reads no ledger for them.
-  const hasLitCandles = projects.some((project) => project.candles.lit > 0);
+  // What waits for the operator is the server inbox (0.154.0): Needs you, its counts and the workspace rows all come from it.
+  const inbox = inboxOf(context);
+  // A lit candle's card takes its row (and its buttons) from the candle list; a scope with no lit candle in the inbox reads no ledger for it.
+  const hasLitCandles = inbox.some((item) => item.kind === "candle" && (scope.workspace === null || item.project === scope.workspace));
   const candles = hasLitCandles ? await context.candles() : [];
-  const feed = { activity: context.activity(scope.workspace, { since }), pending: context.pending(scope.workspace), canWrite: context.canWrite, candles };
+  const feed = { inbox, activity: context.activity(scope.workspace, { since }), pending: context.pending(scope.workspace), canWrite: context.canWrite, candles };
   return {
     workspace: scope.workspace,
     home: homeView(status, read, scope, feed),
-    workspaces: scope.workspace === null ? workspaceRows(status, scope) : null,
+    workspaces: scope.workspace === null ? workspaceRows(status, scopeInbox(inbox, scope), scope) : null,
     extras: only === undefined ? null : workspaceExtras(only, read),
     // How many runs the workspace has: its Overview shows the newest few and says "and n more".
     runTotal: only === undefined ? 0 : activity([only], { withImported: false }).length,

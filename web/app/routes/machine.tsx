@@ -35,12 +35,12 @@ import { copyRows, onSchedule, onScheduleCount, runsHereRows } from "../lib/list
 import { machineKeys } from "../lib/keys.ts";
 import { lookItems } from "../lib/look.ts";
 import { machineAttention, machineFacts, machineRituals, machineSentence, type MachineFacts } from "../lib/machines.ts";
-import { needCounts } from "../lib/home.ts";
+import { needCounts } from "../lib/inbox.ts";
 import { href, itemTarget, machineCrumbs } from "../lib/paths.ts";
 import { machineWord, peersOf } from "../lib/peers.ts";
 import { badgeMark, machineState } from "../lib/state-marks.ts";
 import { backupWord } from "../lib/state-words.ts";
-import { statusOf, workspacesOf } from "../lib/status.ts";
+import { inboxOf, statusOf, workspacesOf } from "../lib/status.ts";
 import { LABELS, MACHINE_PAGE_TERMS, TERMS } from "../lib/terms.ts";
 import { activityRun, itemSlug, openAsks } from "../lib/view.ts";
 
@@ -78,7 +78,7 @@ export async function loader({ context, params }: Route.LoaderArgs) {
     peer,
     facts,
     // The need-you count of each workspace from the source of the badges in Places: one number on both.
-    runsHere: runsHereRows(name, workspaces, fleet.lastRuns, open, asks, needCounts(statusOf(context)).partsByProject),
+    runsHere: runsHereRows(name, workspaces, fleet.lastRuns, open, asks, needCounts(inboxOf(context)).partsByProject),
     copies: copyRows(name, workspaces),
     running: groupByWorkspace(running, (run) => run.project),
     runningFrom: peer?.live === undefined || peer.live === null ? "ledger" : "live",

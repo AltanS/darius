@@ -6,10 +6,12 @@
 
 import type { AppLoadContext } from "react-router";
 
+import type { InboxItem } from "../../../src/core/inbox.ts";
 import type { FleetWorkspaces, HostStatus, ProjectStatus, RunRow } from "../../../src/web/api.ts";
 
 const cache = new WeakMap<AppLoadContext, HostStatus>();
 const workspacesCache = new WeakMap<AppLoadContext, FleetWorkspaces>();
+const inboxCache = new WeakMap<AppLoadContext, InboxItem[]>();
 
 export function statusOf(context: AppLoadContext): HostStatus {
   const cached = cache.get(context);
@@ -17,6 +19,18 @@ export function statusOf(context: AppLoadContext): HostStatus {
   const status = context.status();
   cache.set(context, status);
   return status;
+}
+
+/**
+ * What waits for the operator, read once per request (0.154.0): the root loader and the page loader share it,
+ * so the badge of Places and the Needs you list come from one read of the server inbox.
+ */
+export function inboxOf(context: AppLoadContext): InboxItem[] {
+  const cached = inboxCache.get(context);
+  if (cached !== undefined) return cached;
+  const items = context.inbox();
+  inboxCache.set(context, items);
+  return items;
 }
 
 /**

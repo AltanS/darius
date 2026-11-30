@@ -2,6 +2,28 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.154.0] - 2026-11-30
+
+Rollout: update the host that serves the web app, then restart `darius serve`. Nothing else changes. The "Needs you" count can go UP on the first load after the update. The web app used to see only the newest 20 runs of each workspace, so an old open question or an old held run was hidden. The inbox reads every run, so those items show now. To clear one, run the command on its card, or list them all with `darius inbox`: the command under each item (`darius run show <run>`, then `darius run ack <run>` to acknowledge it or `darius run ack <run> --note ...` to answer it) is the one that ends it.
+
+### Changed
+
+- **The web app takes "Needs you" from the server inbox.** The list on `/all` and on a workspace page, the count in the headline, the badge of each workspace in Places, the "N need you" of the Workspaces and Machines pages and the total of the all-workspaces row come from one list: `collectInbox` (0.153.0), handed to the app as `WebContext.inbox`. The browser keeps no rule about what waits, so the web app, `darius inbox` and `GET /api/inbox.json` cannot differ. The cards keep their look, their links and their buttons (answer a question, answer a hold, acknowledge a failure, answer or accept a candle, check a vigil now); each card takes the run, candle or vigil its item names for its form.
+- **Cards come in the order of the inbox:** critical first, then the oldest first. Before, a lit candle came first and the rest by kind.
+- **An item that has waited more than 14 days shows its age, "60 d",** in the muted colour after the sentence on its card.
+- **Some card sentences changed with the source.** A held run, a run that asks and a failed run say when the item began to wait (the hold line, the end of the run) and no longer the start of the run. A blocked key says "Rejected by the provider, so runs that need it stop. Set a new key."; the next step comes from the server.
+- **The server caches the inbox for 10 seconds, like the status,** and clears it after every write through the web app.
+- **`darius-selftest` stays out of every total** unless the operator shows it, as before; the inbox read for the web app lists it, and the app filters.
+
+### Added
+
+- **`WebContext.inbox()`** (`src/web/api.ts`), and `includeSelftest` in the options of `collectInbox`.
+- **`earlier` on a `question` item:** the runs of older open asks of the same ritual, newest first, at most 10. They fold under the card and add to no count. **`fix` on a `key-blocked` item:** the next step in one sentence. Both are new fields of `/api/inbox.json` and `darius inbox --json`; no field was renamed or removed. The text form of `darius inbox` is unchanged.
+
+### Removed
+
+- **The browser's own rules for "Needs you"** (`needCounts` over the status, `needPartsOf`, `projectNeeds`, the held, ask, failed, stuck, vigil, key and unreadable cards built from `HostStatus`). `lib/inbox.ts` only filters, counts and words the server's items. The fixture comparison in `test/inbox.test.ts` is now a plain expected-counts test.
+
 ## [0.153.0] - 2026-11-30
 
 Rollout: nothing changes until a person runs `darius digest daily on`. The inbox and the digest are read only, work on any host that has the update, and write nothing. A darius that is not updated ignores the `digest.daily`, `digest.try`, `digest.sent` and `digest.failed` lines.

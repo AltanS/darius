@@ -32,6 +32,6 @@ shape, so two states never differ by colour alone.
 
 `Row` (`components/row.tsx`) takes `state: StateKey` (with `stateLabel` for words such as "3 days late") and draws a `StateMark`. The old `badge` prop, `StateWord`, `Status`, `KindWord` and `TabBadge` are gone: a state is a `StateMark`, a badge is `<StateMark size="badge" count label />`.
 
-One number for one thing: the open findings of the Findings badge of Places and of the calm line of an Overview both come from `openFindings` in `lib/home.ts`. The count of a Needs you headline and the badge of Places both come from `needCounts`, and `Headline` with `total` throws in tests when the parts differ.
+One number for one thing: the open findings of the Findings badge of Places and of the calm line of an Overview both come from `openFindings` in `lib/home.ts`. The count of a Needs you headline and the badge of Places both come from `needCounts` of `lib/inbox.ts`, which counts the items of the server inbox (0.154.0), and `Headline` with `total` throws in tests when the parts differ.
 
 Add a new atom here and to the kit in the same change.

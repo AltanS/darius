@@ -13,13 +13,16 @@
  * Three filters keep noise off the page. Only djinns (rituals darius runs
  * that follow a repo skill) get a line. Imported and acceptance runs never
  * show. The projects that test darius itself shrink to one line in the host line of Places, and
- * their flagged vigils never count as "needs you".
+ * their items never count as "needs you".
  *
- * The headline counts things that need a person: held runs, runs whose result
- * asks a question, unacknowledged failures, stuck runs, flagged vigils, lit
- * candles and unreadable projects. `needCounts` gives the same number per
- * project and in total, so the Places counts and the headline cannot drift
- * apart (0.145.0: the headline is built from the same parts, `needHeadline`).
+ * What needs a person (held runs, runs whose result asks a question,
+ * unacknowledged failures, stuck runs, flagged vigils, lit candles, blocked
+ * keys and unreadable projects) is not decided here. Since 0.154.0 the server
+ * inbox decides (`WebContext.inbox`, src/core/inbox.ts, `lib/inbox.ts`): the
+ * Needs you cards are its items, drawn in its order, and `needCounts` counts the
+ * same items, so the Places counts and the headline cannot drift apart
+ * (0.145.0: the headline is built from the same parts, `needHeadline`). The
+ * status only adds detail to a card: the run to answer, the vigil to check.
  *
  * A failed run that a person acknowledged (`darius run ack`) needs nobody
  * any more: it leaves Needs you and shows as a plain Done lately card with
@@ -33,20 +36,22 @@
  * older open asks fold under it.
  */
 
-import type { ActivityEntry, CandleRow, HostStatus, KeyNeed, MdBlock, PendingStart, ProjectActivityEntry, ProjectStatus, ResultQuestion, RitualRow, RunDetail, RunRow, VigilRow, WorkspaceIcon } from "../../../src/web/api.ts";
+import type { InboxItem } from "../../../src/core/inbox.ts";
+import type { ActivityEntry, CandleRow, HostStatus, MdBlock, PendingStart, ProjectActivityEntry, ProjectStatus, ResultQuestion, RitualRow, RunDetail, RunRow, VigilRow, WorkspaceIcon } from "../../../src/web/api.ts";
 import { buildAgenda, nextLine, vigilsDue, type Agenda, type NextLine } from "./agenda.ts";
 import { startingCheck } from "./check-poll.ts";
 import { answerCommand, clockTime, decideCommand, duration, hostDate, relativeDate, roughDuration, shortDate, shortRun } from "./format.ts";
-import { seenText as candleSeenText, statusBadge, worstFirst } from "./candles.ts";
+import { seenText as candleSeenText, statusBadge } from "./candles.ts";
 import type { HeadlinePart } from "./headline.ts";
+import { ageLabel, isSelftest, needPartsOf, scopeInbox, type NeedPart } from "./inbox.ts";
 import { needItems } from "./look.ts";
 import { href, type Target } from "./paths.ts";
 import { isManual, type Kind } from "./kind.ts";
 import { answerBefore, pendingText, readerOf, readsAnswers, receiptText, type ReceiptFacts } from "./receipt.ts";
-import { ASKS_YOU, CHECKING, datePhrase, FLAGGED, NOT_STARTED, RUNNING, STARTING, vigilWord, WAITING_FOR_YOU } from "./state-words.ts";
+import { ASKS_YOU, CHECKING, datePhrase, FAILED, FLAGGED, NOT_STARTED, RUNNING, STARTING, vigilWord, WAITING_FOR_YOU } from "./state-words.ts";
 import type { StateKey } from "./state-marks.ts";
 import { outcomeTone, type Badge, type Tone } from "./tone.ts";
-import { ackText, activity, askStacks, asksYou, decisionText, excerpt, isDjinn, nextRunText, runState, stuckFor, stuckText, checkBlocked, vigilFailureText, type ActivityRun, type AskStack, type Excerpt } from "./view.ts";
+import { ackText, activity, asksYou, decisionText, excerpt, isDjinn, nextRunText, runState, stuckFor, stuckText, checkBlocked, vigilFailureText, type ActivityRun, type Excerpt } from "./view.ts";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -61,12 +66,7 @@ const NEED_FADE = 260;
 /** Done lately shows this many rows, one line each. The Activity place has the rest. */
 export const DONE_ROWS = 8;
 
-/** The project that tests darius itself (`darius selftest`). A project named `darius` is a real project, not a test. */
-const SELFTEST_PROJECTS: ReadonlySet<string> = new Set(["darius-selftest"]);
-
-export function isSelftest(project: string): boolean {
-  return SELFTEST_PROJECTS.has(project);
-}
+export { isSelftest };
 
 /** Runs home never shows: copies from the legacy tracker and install proofs. */
 function isNoise(run: RunRow): boolean {
@@ -162,6 +162,8 @@ export interface Card {
   check: CardCheck | null;
   /** Set on a lit candle's card (0.112.0): the candle, for its severity and its Answer and Accept buttons. Null on any other card. */
   candle: CandleRow | null;
+  /** The quiet age of a Needs you card whose item has waited more than 14 days (0.154.0): "60 d". Null on a younger item and on a Done lately card. */
+  age: string | null;
 }
 
 /** What a card needs to offer "Check now" for its vigil. */
@@ -295,11 +297,14 @@ function djinnState(clock: Clock, project: string, ritual: RitualRow, runs: read
 // --- cards ---------------------------------------------------------------------------------
 
 function blank(id: string, kind: CardKind, item: Kind | null, manual = false): Card {
-  return { id, kind, project: "", sentence: "", item, manual, edge: null, word: { text: "", ink: "plain" }, side: null, title: "", href: "", meta: [], meta2: null, questions: [], held: null, ask: null, ack: null, report: null, fades: false, error: null, actions: [], check: null, candle: null };
+  return { id, kind, project: "", sentence: "", item, manual, edge: null, word: { text: "", ink: "plain" }, side: null, title: "", href: "", meta: [], meta2: null, questions: [], held: null, ask: null, ack: null, report: null, fades: false, error: null, actions: [], check: null, candle: null, age: null };
 }
 
-function historyHref(run: ActivityRun): string {
-  return run.item.startsWith("vigil/") ? href({ to: "vigil", ws: run.project, slug: run.slug }) : href({ to: "ritual", ws: run.project, slug: run.slug });
+/** The page of the ritual or vigil an item is about; the workspace when it names neither. */
+function historyHref(item: InboxItem): string {
+  if (item.ref.vigil !== undefined) return href({ to: "vigil", ws: item.project ?? "", slug: item.ref.vigil });
+  if (item.ref.ritual !== undefined) return href({ to: "ritual", ws: item.project ?? "", slug: item.ref.ritual });
+  return href({ to: "overview", ws: item.project });
 }
 
 /** A short number from a text, for an element id: a candle key is free text and may hold spaces or colons. */
@@ -314,71 +319,122 @@ export function candleCardId(row: Pick<CandleRow, "project" | "key">): string {
   return `candle-${shortHash(`${row.project}/${row.key}`)}`;
 }
 
-/** A lit candle in Needs you (0.112.0): it comes first, with its severity, where it is, how often it was seen and the two buttons. */
-function candleCard(clock: Clock, row: CandleRow): Card {
-  const target = href({ to: "candle", ws: row.project, key: row.key });
+/** The first letter of a sentence in capitals. */
+function capital(text: string): string {
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+}
+
+/** What a card needs besides its inbox item: the clock, and the places to read the detail of a run, a candle or a vigil. */
+interface NeedContext {
+  clock: Clock;
+  status: HostStatus;
+  readRun: ReadRun;
+  /** The candles of the scope, every status; a lit candle's card takes its row from here. */
+  candles: readonly CandleRow[];
+  /** The runs of the scope, for the check a flagged vigil runs now. */
+  runs: readonly ActivityRun[];
+  pending: readonly PendingStart[];
+}
+
+function ritualOf(context: NeedContext, item: InboxItem): RitualRow | undefined {
+  return context.status.projects.find((project) => project.name === item.project)?.rituals.find((candidate) => candidate.slug === item.ref.ritual);
+}
+
+/** The row of the run an item names: the status holds it for a recent run, else the run is read. Null when neither knows it. */
+function runRowOf(context: NeedContext, item: InboxItem, run: string | undefined = item.ref.run): RunRow | null {
+  if (run === undefined) return null;
+  const known = context.status.projects.find((project) => project.name === item.project)?.runs.find((candidate) => candidate.run === run);
+  return known ?? context.readRun(item.project ?? "", run)?.row ?? null;
+}
+
+/** What the item is about, for the icon of the card. */
+function itemOf(item: InboxItem): Kind {
+  return item.ref.vigil === undefined ? "ritual" : "vigil";
+}
+
+/** The card of any item, before its kind adds its own: the project, the title, the link and the quiet age. */
+function base(context: NeedContext, id: string, kind: CardKind, item: InboxItem, about: Kind | null): Card {
+  const ritual = about === "ritual" ? ritualOf(context, item) : undefined;
+  return { ...blank(id, kind, about, ritual !== undefined && isManual(ritual)), project: item.project ?? "", title: item.title, href: item.href, age: ageLabel(item.since, context.clock.now) };
+}
+
+/** A lit candle in Needs you (0.112.0): it comes first, with its severity, where it is, how often it was seen and the two buttons. The row is the candle the item names; without it the card links to the candle and has no buttons. */
+function candleCard(context: NeedContext, item: InboxItem, row: CandleRow | undefined): Card {
+  const { clock } = context;
+  const id = candleCardId({ project: item.project ?? "", key: item.ref.candle ?? item.id });
+  if (row === undefined) {
+    const badge = statusBadge("lit");
+    return { ...base(context, id, "candle", item, null), sentence: `Lit ${whenPhrase(clock, item.since)}${item.detail === undefined ? "" : `: ${item.detail}`}.`, edge: "wait", word: { text: badge.label, ink: badge.tone }, side: { text: when(clock, item.since), ink: "plain" }, meta: [item.project ?? ""], actions: [{ text: "Open the candle", href: item.href }] };
+  }
   const badge = statusBadge(row.status);
   return {
-    ...blank(candleCardId(row), "candle", null),
-    project: row.project,
+    ...base(context, id, "candle", item, null),
     sentence: `Lit ${whenPhrase(clock, row.firstSeen.at)}${[row.target ?? null, candleSeenText(row.reports)].filter((part) => part !== null).map((part, index) => `${index === 0 ? ": " : ", "}${part}`).join("")}.`,
     edge: "wait",
     word: { text: badge.label, ink: badge.tone },
     side: { text: when(clock, row.firstSeen.at), ink: "plain" },
-    title: row.title,
-    href: target,
     meta: [row.project, row.target ?? null, candleSeenText(row.reports)].filter((part) => part !== null),
     candle: row,
-    actions: [{ text: "Open the candle", href: target }],
+    actions: [{ text: "Open the candle", href: item.href }],
   };
 }
 
-function heldCard(clock: Clock, run: ActivityRun): Card {
+/** A held run (`hold`): the questions of its newest hold and the form that answers them. The row is the run; without it the card links to the run. */
+function heldCard(context: NeedContext, item: InboxItem, row: RunRow | null): Card {
+  const { clock } = context;
+  const run = item.ref.run ?? item.id;
+  const project = item.project ?? "";
+  const count = row === null ? null : row.questions.length;
+  const sentence =
+    count === null
+      ? `It stopped ${whenPhrase(clock, item.since)} and waits for your answer.${item.detail === undefined ? "" : ` ${item.detail}`}`
+      : count === 0
+        ? `It stopped ${whenPhrase(clock, item.since)} and waits for your answer, but it has no question. Resume or close it from the command line.`
+        : `It stopped to ask you ${plural(count, "question")} ${whenPhrase(clock, item.since)}.`;
   return {
-    ...blank(`held-${run.run}`, "held", run.kind, run.manual),
-    project: run.project,
-    sentence: run.questions.length === 0 ? `It stopped ${whenPhrase(clock, run.startedAt)} and waits for your answer, but it has no question. Resume or close it from the command line.` : `It stopped to ask you ${plural(run.questions.length, "question")} ${whenPhrase(clock, run.startedAt)}.`,
+    ...base(context, `held-${run}`, "held", item, itemOf(item)),
+    sentence,
     edge: "wait",
     word: { text: WAITING_FOR_YOU.label, ink: WAITING_FOR_YOU.tone },
-    side: { text: when(clock, run.startedAt), ink: "plain" },
-    title: run.label,
-    href: href({ to: "run", ws: run.project, run: run.run }),
-    meta: [run.project, byText(run.who), run.questions.length === 0 ? null : plural(run.questions.length, "question")].filter((part) => part !== null),
-    questions: run.questions.map((text, index) => ({ text, command: answerCommand(run.run, index + 1, run.project) })),
-    held: run.questions.length > (run.holdFrom ?? 0) ? { project: run.project, row: run } : null,
-    actions: [{ text: "History", href: historyHref(run) }],
+    side: { text: when(clock, item.since), ink: "plain" },
+    meta: [project, row === null ? null : byText(row.who), count === null || count === 0 ? null : plural(count, "question")].filter((part) => part !== null),
+    questions: row === null ? [] : row.questions.map((text, index) => ({ text, command: answerCommand(run, index + 1, project) })),
+    held: row !== null && row.questions.length > (row.holdFrom ?? 0) ? { project, row } : null,
+    actions: [{ text: "History", href: historyHref(item) }],
   };
 }
 
 /**
- * A complete run whose result asks the operator something: its questions,
- * the answer form's facts and the older open asks of the same ritual
- * (0.80.0). The main run is the newest open ask, which is not always the
- * newest run: a later run that asked nothing leaves the older ask open.
+ * A complete run whose result asks the operator something (`question`): its
+ * questions, the answer form's facts and the older open asks of the same
+ * ritual, which the item names in `earlier` (0.80.0, 0.154.0).
  */
-function asksCard(clock: Clock, readRun: ReadRun, stack: AskStack<ActivityRun>, ritual: RitualRow | undefined): Card {
-  const run = stack.main;
-  const count = run.result?.questions ?? 0;
-  const result = readRun(run.project, run.run)?.result ?? null;
-  const earlier = stack.earlier.map((older): EarlierRun => {
-    const detail = readRun(older.project, older.run)?.result ?? null;
-    return { run: older.run, when: when(clock, older.endedAt ?? older.startedAt), summary: detail === null ? null : detail.summary, questions: detail === null ? [] : detail.questions };
+function asksCard(context: NeedContext, item: InboxItem): Card {
+  const { clock, readRun } = context;
+  const run = item.ref.run ?? item.id;
+  const project = item.project ?? "";
+  const row = runRowOf(context, item);
+  const result = readRun(project, run)?.result ?? null;
+  const count = result?.questions.length ?? row?.result?.questions ?? null;
+  const earlier = (item.earlier ?? []).flatMap((id): EarlierRun[] => {
+    const older = runRowOf(context, item, id);
+    if (older === null) return [];
+    const detail = readRun(project, id)?.result ?? null;
+    return [{ run: id, when: when(clock, older.endedAt ?? older.startedAt), summary: detail === null ? null : detail.summary, questions: detail === null ? [] : detail.questions }];
   });
+  const sentence = count === null ? `It finished ${whenPhrase(clock, item.since)} and asks you a question.${item.detail === undefined ? "" : ` ${item.detail}`}` : `It finished ${whenPhrase(clock, item.since)} and asks you ${plural(count, "question")}.`;
   return {
-    ...blank(`asks-${run.run}`, "asks", run.kind, run.manual),
-    project: run.project,
-    sentence: `It finished ${whenPhrase(clock, run.endedAt ?? run.startedAt)} and asks you ${plural(count, "question")}.`,
+    ...base(context, `asks-${run}`, "asks", item, itemOf(item)),
+    sentence,
     edge: "wait",
     word: { text: ASKS_YOU.label, ink: ASKS_YOU.tone },
-    side: { text: when(clock, run.endedAt ?? run.startedAt), ink: "plain" },
-    title: run.label,
-    href: href({ to: "run", ws: run.project, run: run.run }),
-    meta: [run.project, byText(run.who), plural(count, "question")],
+    side: { text: when(clock, item.since), ink: "plain" },
+    meta: [project, row === null ? null : byText(row.who), count === null ? null : plural(count, "question")].filter((part) => part !== null),
     meta2: result === null ? null : result.summary,
-    ask: { questions: result === null ? [] : result.questions, command: decideCommand(run.run, run.project), project: run.project, run: run.run, nextRun: nextRunText(ritual, clock), canRunNow: run.kind === "ritual", earlier },
+    ask: { questions: result === null ? [] : result.questions, command: decideCommand(run, project), project, run, nextRun: nextRunText(ritualOf(context, item), clock), canRunNow: item.ref.ritual !== undefined, earlier },
     actions: [
-      { text: "Open the run", href: href({ to: "run", ws: run.project, run: run.run }) },
-      { text: "History", href: historyHref(run) },
+      { text: "Open the run", href: item.href },
+      { text: "History", href: historyHref(item) },
     ],
   };
 }
@@ -388,19 +444,13 @@ interface ReportCard {
   fades: boolean;
 }
 
-function reportOf(readRun: ReadRun, run: ActivityRun, chars: number, fade: number): ReportCard {
-  if (run.findingsSha === null) return { report: null, fades: false };
-  const report = excerpt(readRun(run.project, run.run)?.findings ?? null, chars);
+function reportOf(findings: readonly MdBlock[] | null, chars: number, fade: number): ReportCard {
+  const report = excerpt(findings, chars);
   return { report, fades: report !== null && blocksSize(report.blocks) > fade };
 }
 
 function tookText(run: RunRow): string | null {
   return run.endedAt === null ? null : `took ${duration(run.startedAt, run.endedAt)}`;
-}
-
-/** A failed run nobody acknowledged yet: it needs the operator. */
-function isOpenFailure(run: RunRow): boolean {
-  return run.phase === "closed" && outcomeTone(run.outcome) === "bad" && run.acknowledged === null;
 }
 
 /** A run for the Done lately cards: it completed and asks nothing open, or it failed and a person acknowledged it. */
@@ -416,26 +466,19 @@ function seenText(run: RunRow, clock: Clock): string | null {
   return (run.result?.questions ?? 0) > 0 ? decisionText(seen, clock) : ackText(seen, clock);
 }
 
-function finishedCard(clock: Clock, readRun: ReadRun, state: DjinnState, run: ActivityRun): Card {
-  const failed = isOpenFailure(run);
+/** A Done lately card: a run that completed, or that failed and a person acknowledged. A done row is one line: no excerpt, so the payload stays small. */
+function finishedCard(clock: Clock, state: DjinnState, run: ActivityRun): Card {
   const badge = runState(run, state.own);
-  // A done row is one line: no excerpt, so the payload stays small.
-  const report: ReportCard = failed ? reportOf(readRun, run, NEED_CHARS, NEED_FADE) : { report: null, fades: false };
   // An acknowledged failure is a plain card: runState() makes its word grey, and the acknowledgement says who saw it.
   return {
-    ...blank(`${failed ? "failed" : "done"}-${state.project}-${state.ritual.slug}`, failed ? "failed" : "done", "ritual", isManual(state.ritual)),
+    ...blank(`done-${state.project}-${state.ritual.slug}`, "done", "ritual", isManual(state.ritual)),
     project: state.project,
-    sentence: failed ? `Its last run ${badge.label.toLowerCase()} ${whenPhrase(clock, run.startedAt)}${tookText(run) === null ? "" : `, ${tookText(run) ?? ""}`}.` : "",
-    edge: failed ? "bad" : null,
     word: { text: badge.label, ink: badge.tone },
     side: { text: when(clock, run.startedAt), ink: "plain" },
     title: state.ritual.title,
     href: href({ to: "run", ws: run.project, run: run.run }),
     meta: [state.project, byText(run.who), tookText(run)].filter((part) => part !== null),
     meta2: seenText(run, clock),
-    // `darius run ack` takes a failed or abandoned run; the other bad outcomes (a refused start) it does not, so they get no button.
-    ack: failed && (run.outcome === "failed" || run.outcome === "abandoned") ? { project: run.project, run: run.run } : null,
-    ...report,
     actions: [
       { text: run.findingsSha === null ? "Open the run" : "Read the report", href: href({ to: "run", ws: run.project, run: run.run }) },
       { text: "History", href: href({ to: "ritual", ws: state.project, slug: state.ritual.slug }) },
@@ -443,20 +486,46 @@ function finishedCard(clock: Clock, readRun: ReadRun, state: DjinnState, run: Ac
   };
 }
 
-function stuckCard(clock: Clock, run: ActivityRun, stuck: string): Card {
+/** A failed run nobody acknowledged (`failed-run`): its report, and the Acknowledge button for a failed or abandoned run. The run is read for them; without it the card links to the run. */
+function failedCard(context: NeedContext, item: InboxItem): Card {
+  const { clock, readRun } = context;
+  const project = item.project ?? "";
+  const row = runRowOf(context, item);
+  const badge = row === null ? FAILED : runState(row, [row]);
+  const took = row === null ? null : tookText(row);
+  const report: ReportCard = row === null || row.findingsSha === null ? { report: null, fades: false } : reportOf(readRun(project, row.run)?.findings ?? null, NEED_CHARS, NEED_FADE);
+  const sentence = row === null ? `Its last run failed ${whenPhrase(clock, item.since)}.${item.detail === undefined ? "" : ` ${capital(item.detail)}.`}` : `Its last run ${badge.label.toLowerCase()} ${whenPhrase(clock, item.since)}${took === null ? "" : `, ${took}`}.`;
   return {
-    ...blank(`stuck-${run.run}`, "stuck", run.kind, run.manual),
-    project: run.project,
+    ...base(context, `failed-${project}-${item.ref.ritual ?? item.id}`, "failed", item, "ritual"),
+    sentence,
+    edge: "bad",
+    word: { text: badge.label, ink: badge.tone },
+    side: { text: when(clock, item.since), ink: "plain" },
+    meta: [project, row === null ? null : byText(row.who), took].filter((part) => part !== null),
+    // `darius run ack` takes a failed or abandoned run; the other bad outcomes (a refused start) it does not, so they get no button.
+    ack: row !== null && (row.outcome === "failed" || row.outcome === "abandoned") ? { project, run: row.run } : null,
+    ...report,
+    actions: [
+      { text: row === null || row.findingsSha === null ? "Open the run" : "Read the report", href: item.href },
+      { text: "History", href: historyHref(item) },
+    ],
+  };
+}
+
+/** A run that has run for hours (`stuck-run`). */
+function stuckCard(context: NeedContext, item: InboxItem): Card {
+  const { clock } = context;
+  const stuck = roughDuration(clock.now - Date.parse(item.since));
+  return {
+    ...base(context, `stuck-${item.ref.run ?? item.id}`, "stuck", item, itemOf(item)),
     sentence: stuckText(stuck),
     edge: "late",
     word: { text: RUNNING.label, ink: RUNNING.tone },
     side: { text: `stuck, ${stuck}`, ink: "late" },
-    title: run.label,
-    href: href({ to: "run", ws: run.project, run: run.run }),
-    meta: [run.project, byText(run.who), `started ${startedText(clock, run.startedAt)}`],
+    meta: [item.project ?? "", `started ${startedText(clock, item.since)}`],
     actions: [
-      { text: "Open the run", href: href({ to: "run", ws: run.project, run: run.run }) },
-      { text: "History", href: historyHref(run) },
+      { text: "Open the run", href: item.href },
+      { text: "History", href: historyHref(item) },
     ],
   };
 }
@@ -465,47 +534,42 @@ function vigilWaitText(vigil: VigilRow, today: string): string[] {
   return [vigil.due === null ? null : `due ${relativeDate(vigil.due, today)}`, vigil.until === null ? null : `waits for ${vigil.until}`].filter((part) => part !== null);
 }
 
-function flaggedCard(clock: Clock, project: ProjectStatus, vigil: VigilRow, runs: readonly ActivityRun[], generatedAt: string, starts: readonly PendingStart[]): Card {
-  const check = runs.find((run) => run.project === project.name && run.item === `vigil/${vigil.slug}` && run.phase === "running");
-  const meta = [project.name, vigilFailureText(vigil, clock.today, clock.offset), ...vigilWaitText(vigil, clock.today)].filter((part) => part !== null);
+/** A flagged vigil (`vigil`): "Check now" and the check that runs now. The vigil row is the one the status holds; without it the card links to the vigil. */
+function flaggedCard(context: NeedContext, item: InboxItem, vigil: VigilRow | undefined): Card {
+  const { clock } = context;
+  const project = item.project ?? "";
+  const id = `flagged-${project}-${item.ref.vigil ?? item.id}`;
+  if (vigil === undefined) {
+    return { ...base(context, id, "flagged", item, "vigil"), sentence: `${capital(item.detail ?? "its check is flagged")}.`, edge: FLAGGED.tone, word: { text: FLAGGED.label, ink: FLAGGED.tone }, meta: [project], actions: [{ text: "Open the vigil", href: item.href }] };
+  }
+  const check = context.runs.find((run) => run.project === project && run.item === `vigil/${vigil.slug}` && run.phase === "running");
+  const meta = [project, vigilFailureText(vigil, clock.today, clock.offset), ...vigilWaitText(vigil, clock.today)].filter((part) => part !== null);
   const size = check === undefined ? 0 : clock.now - Date.parse(check.startedAt);
   const word = vigilWord(vigil) ?? FLAGGED;
-  const facts = [vigilFailureText(vigil, clock.today, clock.offset) ?? "Its check is flagged", ...vigilWaitText(vigil, clock.today)].map((text) => `${text.charAt(0).toUpperCase()}${text.slice(1)}.`);
-  const running = check === undefined ? "" : ` A new check is running, ${byText(check.who)}, ${roughDuration(size)} so far.${stuckFor(check, generatedAt) === null ? "" : " It may be stuck."}`;
+  const facts = [vigilFailureText(vigil, clock.today, clock.offset) ?? "Its check is flagged", ...vigilWaitText(vigil, clock.today)].map((text) => `${capital(text)}.`);
+  const running = check === undefined ? "" : ` A new check is running, ${byText(check.who)}, ${roughDuration(size)} so far.${stuckFor(check, new Date(clock.now).toISOString()) === null ? "" : " It may be stuck."}`;
   return {
-    ...blank(`flagged-${project.name}-${vigil.slug}`, "flagged", "vigil"),
-    project: project.name,
+    ...base(context, id, "flagged", item, "vigil"),
     sentence: `${facts.join(" ")}${running}`,
     edge: word.tone,
     word: { text: word.label, ink: word.tone },
-    title: vigil.title,
-    href: href({ to: "vigil", ws: project.name, slug: vigil.slug }),
     meta,
-    actions: [{ text: "Open the vigil", href: href({ to: "vigil", ws: project.name, slug: vigil.slug }) }],
-    check: { project: project.name, slug: vigil.slug, blocked: checkBlocked(vigil), pending: startingCheck(starts, project.name, vigil.slug), latest: vigil.lastCheckedAt === undefined ? null : { at: vigil.lastCheckedAt, outcome: vigil.lastOutcome } },
+    actions: [{ text: "Open the vigil", href: item.href }],
+    check: { project, slug: vigil.slug, blocked: checkBlocked(vigil), pending: startingCheck(context.pending, project, vigil.slug), latest: vigil.lastCheckedAt === undefined ? null : { at: vigil.lastCheckedAt, outcome: vigil.lastOutcome } },
   };
 }
 
-function unreadableCard(project: ProjectStatus): Card {
+/** A project darius could not read (`unreadable-project`). */
+function unreadableCard(context: NeedContext, item: InboxItem): Card {
   return {
-    ...blank(`unreadable-${project.name}`, "unreadable", null),
-    project: project.name,
+    ...base(context, `unreadable-${item.project ?? item.id}`, "unreadable", item, null),
     sentence: "darius could not read this workspace.",
     edge: "bad",
     word: { text: "Unreadable", ink: "bad" },
-    title: project.name,
-    href: href({ to: "overview", ws: project.name }),
     meta: ["darius could not read this project"],
-    error: project.error,
-    actions: [{ text: "Open the workspace", href: href({ to: "overview", ws: project.name }) }],
+    error: item.detail ?? null,
+    actions: [{ text: "Open the workspace", href: item.href }],
   };
-}
-
-/** What a blocked key says in Needs you: why it blocks and the fix. The sentence names no workspace: the subject does. */
-export function keySentence(key: KeyNeed): string {
-  if (key.reason === "rejected") return "The provider rejected it, so runs that need it stop. Set a new key.";
-  if (key.reason === "no-credit") return "It has no credit left, so runs that need it stop. Add credit with the provider, then check it again.";
-  return `Its monthly budget is used up${key.until === null ? "" : ` until ${key.until}`}, so runs that need it stop. Raise the budget or unblock the key.`;
 }
 
 /** The Keys page: where every fix of a key is. */
@@ -513,19 +577,47 @@ function keysHref(): string {
   return href({ to: "host", page: "settings/keys" });
 }
 
-/** A key that blocks runs, in Needs you (0.146.0): rejected, no credit, or budget used up. One card for each key. */
-function keyCard(key: KeyNeed): Card {
+/** A key that blocks runs, in Needs you (0.146.0): rejected, no credit, or budget used up. One card for each key. The sentence names no workspace: the subject does. */
+function keyCard(context: NeedContext, item: InboxItem): Card {
   return {
-    ...blank(`key-${key.provider}-${key.workspace ?? "all"}`, "key", null),
-    project: key.workspace ?? "",
-    sentence: keySentence(key),
+    ...base(context, `key-${item.ref.key ?? item.id}`, "key", item, null),
+    sentence: `${capital(item.detail ?? "blocked")}, so runs that need it stop.${item.fix === undefined ? "" : ` ${item.fix}`}`,
     edge: "bad",
     word: { text: "Key blocked", ink: "bad" },
-    title: `${key.providerLabel} key`,
     href: keysHref(),
-    meta: [key.workspace ?? "all workspaces"],
+    meta: [item.project ?? "all workspaces"],
     actions: [{ text: "Open the keys", href: keysHref() }],
   };
+}
+
+/**
+ * The cards of Needs you: one for each inbox item, in the order of the inbox. Each kind has the card the app drew
+ * for it before 0.154.0 (hold: held, question: asks, failed-run: failed, stuck-run: stuck, candle, vigil: flagged,
+ * key-blocked: key, unreadable-project: unreadable). The item gives the title, the link, the time and the words; the
+ * run, candle or vigil it names (`ref`) gives the form of its card.
+ */
+function needCards(context: NeedContext, items: readonly InboxItem[]): Card[] {
+  return items.map((item): Card => {
+    const project = item.project ?? "";
+    switch (item.kind) {
+      case "hold":
+        return heldCard(context, item, runRowOf(context, item));
+      case "question":
+        return asksCard(context, item);
+      case "failed-run":
+        return failedCard(context, item);
+      case "stuck-run":
+        return stuckCard(context, item);
+      case "candle":
+        return candleCard(context, item, context.candles.find((row) => row.project === project && row.key === item.ref.candle));
+      case "vigil":
+        return flaggedCard(context, item, context.status.projects.find((one) => one.name === project)?.vigils.find((vigil) => vigil.slug === item.ref.vigil));
+      case "key-blocked":
+        return keyCard(context, item);
+      case "unreadable-project":
+        return unreadableCard(context, item);
+    }
+  });
 }
 
 // --- health --------------------------------------------------------------------------------
@@ -565,105 +657,17 @@ function syncPiece(clock: Clock, status: HostStatus): Piece {
 
 // --- what needs the operator ---------------------------------------------------------------
 
-/** What waits for a person in one project, and the rows it came from. */
-interface ProjectNeeds {
+/** What the status says about one project besides what needs the operator: its runs, and the state of each djinn. */
+interface ProjectState {
   project: ProjectStatus;
   runs: ActivityRun[];
   states: DjinnState[];
-  held: ActivityRun[];
-  asks: Array<AskStack<ActivityRun>>;
-  failed: DjinnState[];
-  stuck: Array<{ run: ActivityRun; size: string }>;
-  flagged: VigilRow[];
-  unreadable: boolean;
-  /** The keys of this workspace that block runs (a key for all workspaces belongs to no workspace: `globalKeys`). */
-  keys: KeyNeed[];
 }
 
-function projectNeeds(clock: Clock, generatedAt: string, project: ProjectStatus, keys: readonly KeyNeed[]): ProjectNeeds {
+function projectState(clock: Clock, project: ProjectStatus): ProjectState {
   const runs = activity([project], { withImported: false }).filter((run) => !isNoise(run));
   const states = project.rituals.filter((ritual) => isDjinn(ritual)).map((ritual) => djinnState(clock, project.name, ritual, runs));
-  // A paused vigil is snoozed on purpose: it keeps its flag but asks nothing of the operator until it resumes.
-  const flagged = project.vigils.filter((vigil) => vigil.flagged && !vigil.paused);
-  // A stuck check of a flagged vigil shows on the vigil's card, so the run shows once.
-  const flaggedChecks = new Set(flagged.map((vigil) => `vigil/${vigil.slug}`));
-  const stuck = runs.flatMap((run) => {
-    const size = stuckFor(run, generatedAt);
-    return size === null || flaggedChecks.has(run.item) ? [] : [{ run, size }];
-  });
-  return {
-    project,
-    runs,
-    states,
-    held: runs.filter((run) => run.phase === "held"),
-    asks: askStacks(runs),
-    failed: states.filter((state) => state.last !== null && isOpenFailure(state.last)),
-    stuck,
-    flagged,
-    unreadable: project.error !== null,
-    keys: keys.filter((key) => key.workspace === project.name),
-  };
-}
-
-/** The keys for all workspaces that block runs. They belong to the machine, so only the Overview of all workspaces and its badge count them (0.146.0). */
-export function globalKeys(status: HostStatus): KeyNeed[] {
-  return status.keys.filter((key) => key.workspace === null);
-}
-
-/** One kind of thing that needs the operator in a project, and how many (0.143.0): the parts the badge count is the sum of. */
-export interface NeedPart {
-  kind: "answer" | "failed" | "stuck" | "vigil" | "candle" | "key" | "unreadable";
-  count: number;
-}
-
-/** What makes up the need-you count of a project, the kinds with a count above zero, in a fixed order. The count is their sum, nothing else. */
-function needPartsOf(needs: ProjectNeeds): NeedPart[] {
-  const parts: NeedPart[] = [
-    { kind: "answer", count: needs.held.length + needs.asks.length },
-    { kind: "failed", count: needs.failed.length },
-    { kind: "stuck", count: needs.stuck.length },
-    { kind: "vigil", count: needs.flagged.length },
-    { kind: "candle", count: needs.project.candles.lit },
-    { kind: "key", count: needs.keys.length },
-    { kind: "unreadable", count: needs.unreadable ? 1 : 0 },
-  ];
-  return parts.filter((part) => part.count > 0);
-}
-
-function needsSize(needs: ProjectNeeds): number {
-  return needPartsOf(needs).reduce((sum, part) => sum + part.count, 0);
-}
-
-export interface NeedCounts {
-  /** The things that need the operator over the workspaces the all-workspaces Overview counts, and the keys for all workspaces that block runs: the number in its verdict. */
-  total: number;
-  /** The same count for each project by name, self-test projects included (they add to the total only when the operator shows them). */
-  byProject: Record<string, number>;
-  /** What each count is made of, by project: the parts sum to `byProject` (0.143.0). */
-  partsByProject: Record<string, NeedPart[]>;
-}
-
-/** The things that need the operator, per project and in total: what the verdict says and the badges show. */
-export function needCounts(status: HostStatus, includeSelftest = false): NeedCounts {
-  const clock: Clock = { now: Date.parse(status.generatedAt), today: status.today, offset: status.utcOffset };
-  const byProject: Record<string, number> = {};
-  const partsByProject: Record<string, NeedPart[]> = {};
-  let total = 0;
-  for (const project of status.projects) {
-    const needs = projectNeeds(clock, status.generatedAt, project, status.keys);
-    const size = needsSize(needs);
-    byProject[project.name] = size;
-    partsByProject[project.name] = needPartsOf(needs);
-    if (includeSelftest || !isSelftest(project.name)) total += size;
-  }
-  // A key for all workspaces is no workspace's: it counts in the total only, as the all-workspaces Overview lists it.
-  return { total: total + globalKeys(status).length, byProject, partsByProject };
-}
-
-/** The parts of several workspaces as one list: the same kinds added up, in the order of `needPartsOf`. */
-function sumNeedParts(lists: readonly (readonly NeedPart[])[]): NeedPart[] {
-  const kinds: readonly NeedPart["kind"][] = ["answer", "failed", "stuck", "vigil", "candle", "key", "unreadable"];
-  return kinds.map((kind) => ({ kind, count: lists.flat().filter((part) => part.kind === kind).reduce((sum, part) => sum + part.count, 0) })).filter((part) => part.count > 0);
+  return { project, runs, states };
 }
 
 /** The anchor of the Needs you block on an Overview: every counted part of its headline links to it. */
@@ -773,9 +777,11 @@ export type DoneRow = DoneRun | DoneReceipt | DonePending;
 
 /** The ledger events and the pending starts the Overview reads besides the status. */
 export interface HomeFeed {
+  /** What waits for the operator, from the server inbox (`WebContext.inbox`, 0.154.0): every project, the self-test one too. The Needs you cards are these items filtered to the scope. Absent: none. */
+  inbox?: readonly InboxItem[];
   activity: readonly ProjectActivityEntry[];
   pending: readonly PendingStart[];
-  /** The candles of the scope, every status: the lit ones are cards in Needs you (0.112.0). Absent: none. */
+  /** The candles of the scope, every status: a lit candle's card takes its row from here (0.112.0). Absent: the card has no buttons. */
   candles?: readonly CandleRow[];
   /** False for the loopback viewer, whose cards draw no check line; a pending check then keeps its Now row. Default true. */
   canWrite?: boolean;
@@ -783,10 +789,9 @@ export interface HomeFeed {
 
 const NO_FEED: HomeFeed = { activity: [], pending: [] };
 
-/** What `doneLately` needs besides its four inputs: the workspaces it covers and the way to read a run. */
+/** What `doneLately` needs besides its four inputs: the workspaces it covers. */
 export interface DoneOptions {
   scope?: HomeScope;
-  readRun?: ReadRun;
 }
 
 /** Dismissals by one person of one ritual within this many milliseconds read as one: "Dismissed 3 asks". */
@@ -1021,7 +1026,6 @@ export function nowStarts(status: HostStatus, pending: readonly PendingStart[], 
  */
 export function doneLately(status: HostStatus, pending: readonly PendingStart[], events: readonly ProjectActivityEntry[], now: number, options: DoneOptions = {}): DoneRow[] {
   const scope = options.scope ?? ALL_WORKSPACES;
-  const readRun = options.readRun ?? (() => null);
   const clock: Clock = { now, today: status.today, offset: status.utcOffset };
   const projects = scopeProjects(status, scope);
   const byName = new Map(projects.map((project) => [project.name, project]));
@@ -1054,11 +1058,11 @@ export function doneLately(status: HostStatus, pending: readonly PendingStart[],
   for (const key of absorbed) covered.add(key);
 
   const finished: DoneRun[] = projects.flatMap((project) => {
-    const needs = projectNeeds(clock, status.generatedAt, project, status.keys);
-    return needs.states.flatMap((state) => {
+    const own = projectState(clock, project);
+    return own.states.flatMap((state) => {
       const last = state.last;
       if (last === null || !isDone(last, state.own) || now - Date.parse(last.startedAt) >= DAY || covered.has(`${project.name}/${last.run}`)) return [];
-      return [{ kind: "run" as const, id: `done-${state.project}-${state.ritual.slug}`, at: last.startedAt, card: finishedCard(clock, readRun, state, last) }];
+      return [{ kind: "run" as const, id: `done-${state.project}-${state.ritual.slug}`, at: last.startedAt, card: finishedCard(clock, state, last) }];
     });
   });
 
@@ -1149,34 +1153,23 @@ export function scopeProjects(status: HostStatus, scope: HomeScope): ProjectStat
 export function homeView(status: HostStatus, readRun: ReadRun, scope: HomeScope = ALL_WORKSPACES, feed: HomeFeed = NO_FEED): Home {
   const clock: Clock = { now: Date.parse(status.generatedAt), today: status.today, offset: status.utcOffset };
   const scoped = scopeProjects(status, scope);
-  const all = scoped.map((project) => projectNeeds(clock, status.generatedAt, project, status.keys));
-  // The keys for all workspaces are the machine's: only the Overview of all workspaces lists them.
-  const machineKeys = scope.workspace === null ? globalKeys(status) : [];
-  const states = all.flatMap((needs) => needs.states);
-  const runs = all.flatMap((needs) => needs.runs).toSorted(newest);
+  const all = scoped.map((project) => projectState(clock, project));
+  const states = all.flatMap((entry) => entry.states);
+  const runs = all.flatMap((entry) => entry.runs).toSorted(newest);
 
-  const inScope = new Set(scoped.map((project) => project.name));
-  const needs: Card[] = [
-    ...(feed.candles ?? []).filter((row) => row.status === "lit" && inScope.has(row.project)).toSorted(worstFirst).map((row) => candleCard(clock, row)),
-    ...all.flatMap((entry) => entry.held).toSorted(newest).map((run) => heldCard(clock, run)),
-    ...all
-      .flatMap((entry) => entry.asks.map((stack) => ({ stack, ritual: entry.project.rituals.find((candidate) => `ritual/${candidate.slug}` === stack.main.item) })))
-      .toSorted((left, right) => newest(left.stack.main, right.stack.main))
-      .map(({ stack, ritual }) => asksCard(clock, readRun, stack, ritual)),
-    ...all.flatMap((entry) => entry.failed).flatMap((state) => (state.last === null ? [] : [finishedCard(clock, readRun, state, state.last)])),
-    ...all.flatMap((entry) => entry.stuck).toSorted((left, right) => newest(left.run, right.run)).map(({ run, size }) => stuckCard(clock, run, size)),
-    ...all.flatMap((entry) => entry.flagged.map((vigil) => flaggedCard(clock, entry.project, vigil, runs, status.generatedAt, feed.pending))),
-    ...[...machineKeys, ...all.flatMap((entry) => entry.keys)].map((key) => keyCard(key)),
-    ...all.filter((entry) => entry.unreadable).map((entry) => unreadableCard(entry.project)),
-  ];
-  const done = doneLately(status, feed.pending, feed.activity, clock.now, { scope, readRun }).slice(0, DONE_ROWS);
+  // Needs you is the inbox, in its order. The keys for all workspaces are the machine's: only the Overview of all workspaces lists them.
+  const items = scopeInbox(feed.inbox ?? [], scope);
+  const needs = needCards({ clock, status, readRun, candles: feed.candles ?? [], runs, pending: feed.pending }, items);
+  const done = doneLately(status, feed.pending, feed.activity, clock.now, { scope }).slice(0, DONE_ROWS);
   const agenda = buildAgenda({ projects: all.map((entry) => entry.project), today: clock.today, offset: clock.offset });
-  const now = runs.filter((run) => run.phase === "running" && stuckFor(run, status.generatedAt) === null).map((run) => nowRun(run, feed.activity));
+  const stuckIds = new Set(items.filter((item) => item.kind === "stuck-run").map((item) => item.ref.run));
+  // A stuck run has its card in Needs you; the other runs that run now are Now rows.
+  const now = runs.filter((run) => run.phase === "running" && !stuckIds.has(run.run)).map((run) => nowRun(run, feed.activity));
 
   return {
     next: nextLine(agenda, clock.today),
-    needParts: sumNeedParts([...all.map(needPartsOf), ...(machineKeys.length === 0 ? [] : [[{ kind: "key" as const, count: machineKeys.length }]])]),
-    needTotal: all.reduce((sum, entry) => sum + needsSize(entry), 0) + machineKeys.length,
+    needParts: needPartsOf(items),
+    needTotal: items.length,
     calm: calmParts(now.length, agenda, scope.workspace, openFindings(scoped), vigilsDue(scoped, clock.today)),
     now,
     starting: nowStarts(status, feed.pending, needs, scope, feed.canWrite ?? true),
@@ -1223,13 +1216,13 @@ export function workspaceIcon(project: ProjectStatus): WorkspaceIcon | null {
  * One row per workspace in the scope, the ones that need you first (most
  * first), then by name. A workspace that cannot be read has no next item.
  */
-export function workspaceRows(status: HostStatus, scope: HomeScope = ALL_WORKSPACES): WorkspaceRow[] {
+export function workspaceRows(status: HostStatus, inbox: readonly InboxItem[], scope: HomeScope = ALL_WORKSPACES): WorkspaceRow[] {
   const clock: Clock = { now: Date.parse(status.generatedAt), today: status.today, offset: status.utcOffset };
   const rows = scopeProjects(status, scope).map((project): WorkspaceRow => {
-    const needs = projectNeeds(clock, status.generatedAt, project, status.keys);
+    const own = inbox.filter((item) => item.project === project.name);
     const row = project.error === null ? buildAgenda({ projects: [project], today: clock.today, offset: clock.offset }).next : null;
     const next = row === null || row.date === null ? null : { title: row.title, date: row.date, when: datePhrase(clock.today, row.date) };
-    return { name: project.name, needs: needsSize(needs), needParts: needPartsOf(needs), unreadable: needs.unreadable, next, href: href({ to: "overview", ws: project.name }), icon: workspaceIcon(project) };
+    return { name: project.name, needs: own.length, needParts: needPartsOf(own), unreadable: own.some((item) => item.kind === "unreadable-project"), next, href: href({ to: "overview", ws: project.name }), icon: workspaceIcon(project) };
   });
   return rows.toSorted((left, right) => right.needs - left.needs || left.name.localeCompare(right.name));
 }

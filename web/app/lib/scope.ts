@@ -10,9 +10,11 @@
 
 import { data } from "react-router";
 
+import type { InboxItem } from "../../../src/core/inbox.ts";
 import type { FleetWorkspaces, HostStatus, ProjectStatus, WorkspaceHealth, WorkspaceIcon } from "../../../src/web/api.ts";
 import { buildAgenda, vigilsDue } from "./agenda.ts";
-import { needCounts, openFindings, scopeProjects, selftestLines, workspaceIcon, type HomeScope, type SelftestLine } from "./home.ts";
+import { openFindings, scopeProjects, selftestLines, workspaceIcon, type HomeScope, type SelftestLine } from "./home.ts";
+import { needCounts } from "./inbox.ts";
 import { placeOf, type Place } from "./paths.ts";
 import { readScopeCookie, readSettings, type Settings } from "./settings.ts";
 
@@ -128,9 +130,9 @@ export interface ShellData {
   lastScope: string | null;
 }
 
-export function shellData(status: HostStatus, request: Request, fleet: FleetWorkspaces): ShellData {
+export function shellData(status: HostStatus, inbox: readonly InboxItem[], request: Request, fleet: FleetWorkspaces): ShellData {
   const settings = readSettings(request.headers.get("Cookie"));
-  const counts = needCounts(status, settings.showSelftest);
+  const counts = needCounts(inbox, settings.showSelftest);
   return {
     needs: counts.total,
     selftest: settings.showSelftest ? [] : selftestLines(status),

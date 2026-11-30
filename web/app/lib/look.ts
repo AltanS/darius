@@ -14,7 +14,7 @@ import { shownReasons } from "./fleet.ts";
 import { withProblems, type PlacedRitual, type RitualProblem } from "./lists.ts";
 import type { Attention, AttentionKey } from "./machines.ts";
 import type { Section, Target } from "./paths.ts";
-import type { NeedPart } from "./home.ts";
+import type { NeedPart } from "./inbox.ts";
 import { age, counted, link, plain, statePart, termPart, time, type Part } from "./sentence.ts";
 import type { GlyphName } from "./glyphs.ts";
 import { STATE_MARKS, type StateKey } from "./state-marks.ts";

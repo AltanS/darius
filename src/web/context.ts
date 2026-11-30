@@ -21,6 +21,7 @@ import { activityOf, pendingActivity } from "./activity.ts";
 import { collectBackups } from "./backups.ts";
 import { collectCandleRows, candleDetail } from "./candles.ts";
 import { collectFleet } from "./fleet.ts";
+import { collectInbox, type InboxItem } from "../core/inbox.ts";
 import { collectKeys } from "./keys.ts";
 import { webLogin } from "./login.ts";
 import { collectWorkspaces } from "./workspaces.ts";
@@ -165,12 +166,14 @@ function withCheck(detail: VigilDetail | null): VigilDetail | null {
 export const STATUS_TTL_MS = 10_000;
 
 let statusCache: { key: string; at: number; value: HostStatus } | null = null;
+let inboxCache: { key: string; at: number; value: InboxItem[] } | null = null;
 let statusCacheOn = false;
 
 /** Turns the status cache on or off, and forgets what it holds. `darius serve` turns it on while it listens; the dev server and tests leave it off, so they always read the store. */
 export function useStatusCache(on: boolean): void {
   statusCacheOn = on;
   statusCache = null;
+  inboxCache = null;
 }
 
 /**
@@ -191,6 +194,20 @@ export function cachedStatus(now: number = Date.now()): HostStatus {
 /** Forgets the cached status: the next read is fresh. */
 export function clearStatusCache(): void {
   statusCache = null;
+  inboxCache = null;
+}
+
+/**
+ * The inbox of every project, self-test included (0.154.0), reused for STATUS_TTL_MS like the status: the root loader
+ * reads it on every page, and a read walks every ledger. Cleared with the status cache after every write POST.
+ */
+export function cachedInbox(now: number = Date.now()): InboxItem[] {
+  if (!statusCacheOn) return collectInbox({ includeSelftest: true });
+  const key = `${stateDir()}\0${configDir()}`;
+  if (inboxCache !== null && inboxCache.key === key && now - inboxCache.at >= 0 && now - inboxCache.at < STATUS_TTL_MS) return inboxCache.value;
+  const value = collectInbox({ includeSelftest: true });
+  inboxCache = { key, at: now, value };
+  return value;
 }
 
 export function newNonce(): string {
@@ -204,6 +221,7 @@ export function webContext(viewer: string, nonce: string = newNonce(), local = f
     nonce,
     canWrite: !local,
     status: () => cachedStatus(),
+    inbox: () => cachedInbox(),
     ritual: (project, slug) => ritualDetail(project, slug),
     vigil: (project, slug) => withCheck(vigilDetail(project, slug)),
     run: (project, run) => runDetail(project, run),

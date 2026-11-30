@@ -24,7 +24,8 @@ test.after(() => rmSync(sandbox, { recursive: true, force: true }));
 import type { HostStatus, KeyNeed, KeyRow, KeysStatus, LoginStatus, ProjectStatus } from "../src/web/api.ts";
 
 const lib = await import("../web/app/lib/keys.ts");
-const { homeView, needCounts, needGroups, needHeadline } = await import("../web/app/lib/home.ts");
+const { needGroups, needHeadline } = await import("../web/app/lib/home.ts");
+const { homeView, needCounts } = await import("./helpers/home-inbox.ts");
 const { headlineWords } = await import("../web/app/lib/headline.ts");
 const { machineAttention, machineFacts } = await import("../web/app/lib/machines.ts");
 const look = await import("../web/app/lib/look.ts");
@@ -144,10 +145,10 @@ test("Needs you: one card for each blocked key, and the badge, the headline and 
   const [group] = needGroups(view.needs);
   assert.equal(needGroups(view.needs).length, 1);
   assert.equal(group?.lead, "Key blocked");
-  assert.deepEqual(view.needs.map((card) => card.title), ["Anthropic key", "OpenAI key", "Google Gemini key"]);
-  assert.equal(view.needs[0]?.sentence, "It has no credit left, so runs that need it stop. Add credit with the provider, then check it again.");
-  assert.equal(view.needs[1]?.sentence, "The provider rejected it, so runs that need it stop. Set a new key.");
-  assert.equal(view.needs[2]?.sentence, "Its monthly budget is used up until 2026-12-01, so runs that need it stop. Raise the budget or unblock the key.");
+  assert.deepEqual(view.needs.map((card) => card.title), ["Anthropic key", "Google Gemini key", "OpenAI key"]);
+  assert.equal(view.needs[0]?.sentence, "No credit left, so runs that need it stop. Add credit with the provider, then check it again.");
+  assert.equal(view.needs[1]?.sentence, "Monthly budget used up until 2026-12-01, so runs that need it stop. Raise the budget or unblock the key.");
+  assert.equal(view.needs[2]?.sentence, "Rejected by the provider, so runs that need it stop. Set a new key.");
   assert.ok(view.needs.every((card) => card.href === "/settings/keys"));
 });
 
@@ -415,7 +416,7 @@ test("the Overview of all workspaces lists the blocked key, and its count is in 
   const all = await page("/all");
   assert.ok(all.html.includes("1 key to fix"), "the headline counts it");
   assert.ok(all.html.includes("Key blocked"), "its card");
-  assert.ok(all.html.includes("The provider rejected it, so runs that need it stop. Set a new key."));
+  assert.ok(all.html.includes("Rejected by the provider, so runs that need it stop. Set a new key."));
   assert.ok(all.html.includes('href="/settings/keys"'));
   const atlas = await page("/w/atlas-docs");
   assert.ok(atlas.html.includes("1 key to fix"), "the workspace of the key counts it too");

@@ -1,7 +1,7 @@
 /**
- * The inbox (0.153.0, src/core/inbox.ts): one store fixture with every kind and its near misses, compared
- * with the browser's own count (`needCounts` of web/app/lib/home.ts over the `HostStatus` of the same store); stable
- * ids, the order, `--project`, text cleaning, the CLI, the guard inside a run and the API route.
+ * The inbox (0.153.0, src/core/inbox.ts): one store fixture with every kind and its near misses, with the
+ * expected count per kind (0.154.0: the web app no longer counts on its own, so the count is written out);
+ * stable ids, the order, `--project`, text cleaning, the CLI, the guard inside a run and the API route.
  *
  * SAFETY: the state and config dirs are `mkdtemp` dirs. Nothing is sent. Every key and name is a placeholder.
  */
@@ -29,8 +29,6 @@ const { openProject, putBlob, GLOBAL_PROJECT } = await import("../src/core/store
 const { addVigil, pauseVigil } = await import("../src/core/sweep.ts");
 const { GLOBAL_SCOPE, setKey, workspaceScope } = await import("../src/core/keys.ts");
 const { collectInbox, inboxCounts, inboxId, inboxJson, INBOX_KINDS, inboxLine } = await import("../src/core/inbox.ts");
-const { collectStatus } = await import("../src/web/status.ts");
-const { needCounts } = await import("../web/app/lib/home.ts");
 const { href } = await import("../web/app/lib/paths.ts");
 const { WebApp, respond } = await import("../src/cli/serve.ts");
 const { ulid } = await import("../src/core/ulid.ts");
@@ -99,6 +97,7 @@ function candle(project: Project, key: string, severity: string, more: LedgerLin
 interface Seeded {
   held: string;
   ask: string;
+  olderAsk: string;
   fail: string;
   stuck: string;
   docsFail: string;
@@ -113,6 +112,7 @@ async function seed(): Promise<Seeded> {
   const held = run(shop, { slug: "r-held", startedHoursAgo: 5, held: ["may I push the branch?"] });
   run(shop, { slug: "r-held", startedHoursAgo: 40, held: ["old question"], end: { outcome: "complete" } });
   const ask = run(shop, { slug: "r-ask", startedHoursAgo: 8, end: { outcome: "complete", questions: 2 } });
+  const olderAsk = run(shop, { slug: "r-ask", startedHoursAgo: 30, end: { outcome: "complete", questions: 1 } });
   run(shop, { slug: "r-ask-acked", startedHoursAgo: 9, end: { outcome: "complete", questions: 1 }, ack: true });
   const fail = run(shop, { slug: "r-fail", startedHoursAgo: 6, end: { outcome: "failed", reason: "timeout" } });
   run(shop, { slug: "r-fail-acked", startedHoursAgo: 7, end: { outcome: "failed", reason: "timeout" }, ack: true });
@@ -154,33 +154,25 @@ async function seed(): Promise<Seeded> {
   const global = openProject(GLOBAL_PROJECT, { create: true });
   appendLine(global, { who: "t", type: "key.blocked", fingerprint: rejected.record.fingerprint, reason: "rejected", detail: "HTTP 401.", at: hoursAgo(9) });
   appendLine(global, { who: "t", type: "key.blocked", fingerprint: noCredit.record.fingerprint, reason: "no-credit", detail: "HTTP 402.", at: hoursAgo(11) });
-  return { held, ask, fail, stuck, docsFail, pausedStuck };
+  return { held, ask, olderAsk, fail, stuck, docsFail, pausedStuck };
 }
 
 const seeded = await seed();
 
-// --- the fixture against the browser ---------------------------------------------------------------
+// --- the fixture ---------------------------------------------------------------
 
-test("the count per kind equals the browser's parts for the status of the same store (needPartsOf, web/app/lib/home.ts)", () => {
-  const status = collectStatus(NOW);
-  const browser = needCounts(status);
-  const sum = (kind: string): number => Object.values(browser.partsByProject).flat().filter((part) => part.kind === kind).reduce((total, part) => total + part.count, 0);
-  const got = inboxCounts(collectInbox({ now: NOW }));
-  assert.deepEqual(
-    {
-      answer: got.hold + got.question,
-      failed: got["failed-run"],
-      stuck: got["stuck-run"],
-      vigil: got.vigil,
-      candle: got.candle,
-      unreadable: got["unreadable-project"],
-    },
-    { answer: sum("answer"), failed: sum("failed"), stuck: sum("stuck"), vigil: sum("vigil"), candle: sum("candle"), unreadable: sum("unreadable") },
-  );
-  // Keys: the parts of a project count its own workspace keys; a key for all workspaces is in the total only.
-  assert.equal(got["key-blocked"], sum("key") + status.keys.filter((key) => key.workspace === null).length);
-  assert.equal(collectInbox({ now: NOW }).length, browser.total, "the total is the badge of Places");
-  assert.deepEqual(got, { hold: 1, question: 1, "failed-run": 2, "stuck-run": 2, candle: 2, vigil: 1, "key-blocked": 2, "unreadable-project": 1 }, "and the hand-written expectation: the near misses are not in it");
+test("the count per kind for the fixture store: the near misses are not in it", () => {
+  const items = collectInbox({ now: NOW });
+  assert.deepEqual(inboxCounts(items), { hold: 1, question: 1, "failed-run": 2, "stuck-run": 2, candle: 2, vigil: 1, "key-blocked": 2, "unreadable-project": 1 });
+  assert.equal(items.length, 12, "the total is the badge of Places");
+});
+
+test("an older open ask of the same ritual folds under the newest and is no item of its own (`earlier`, newest first)", () => {
+  const ask = collectInbox({ now: NOW }).find((item) => item.kind === "question" && item.ref.ritual === "r-ask");
+  assert.equal(ask?.ref.run, seeded.ask);
+  assert.deepEqual(ask?.earlier, [seeded.olderAsk]);
+  assert.equal(collectInbox({ now: NOW }).filter((item) => item.ref.run === seeded.olderAsk).length, 0);
+  assert.equal(collectInbox({ now: NOW }).find((item) => item.kind === "question" && item.ref.ritual !== "r-ask")?.earlier, undefined, "no older ask: the field is absent");
 });
 
 test("the near misses wait for nobody: an answered ask, an acknowledged failure, a manual ritual, a ritual with no skill, a young run, a candle that is out or answered, a paused vigil, a passing vigil, an imported run", () => {
@@ -189,13 +181,13 @@ test("the near misses wait for nobody: an answered ask, an acknowledged failure,
   for (const near of ["r-ask-acked", "r-fail-acked", "r-manual", "r-noskill", "r-young", "r-ok", "r-imported", "c-out", "c-answered", "v-ok"]) assert.equal(slugs.has(near), false, near);
   assert.equal(items.some((item) => item.kind === "vigil" && item.ref.vigil === "v-paused"), false, "a paused vigil asks nothing");
   assert.equal(items.some((item) => item.kind === "stuck-run" && item.ref.vigil === "v-flag"), false, "the stuck check of a flagged vigil shows on the vigil");
-  assert.equal(items.find((item) => item.kind === "stuck-run" && item.ref.vigil === "v-paused")?.ref.run, seeded.pausedStuck, "the stuck check of a paused vigil is a stuck run, as in the browser");
+  assert.equal(items.find((item) => item.kind === "stuck-run" && item.ref.vigil === "v-paused")?.ref.run, seeded.pausedStuck, "the stuck check of a paused vigil is a stuck run, ");
   assert.equal(items.find((item) => item.kind === "hold")?.ref.run, seeded.held, "the older held-then-completed run is not held");
 });
 
 // --- the shape of an item ---------------------------------------------------------------------------
 
-test("an item has its id, severity, since, host, ref, act and the href of the browser's card", () => {
+test("an item has its id, severity, since, host, ref, act and the href of its card", () => {
   const items = collectInbox({ now: NOW });
   const byId = new Map(items.map((item) => [item.id, item]));
   const hold = byId.get(inboxId("hold", "shop", seeded.held));
@@ -232,6 +224,7 @@ test("an item has its id, severity, since, host, ref, act and the href of the br
     [null, "high", "/settings/keys", "darius key list", "Anthropic key", "no credit left"],
     ["shop", "high", "/settings/keys", "darius key list", "OpenAI key", "rejected by the provider"],
   ]);
+  assert.deepEqual(keys.map((item) => [item.title, item.fix]).toSorted(), [["Anthropic key", "Add credit with the provider, then check it again."], ["OpenAI key", "Set a new key."]]);
   assert.ok(keys.every((item) => item.id.startsWith("key-blocked:") && /:[0-9a-f]{12}:[0-9a-f]{8}$/u.test(item.id)), "the id ends with the fingerprint and the hash of it");
   assert.ok(keys.some((item) => item.id.startsWith("key-blocked:_global:")), "a global key has the project _global in its id");
 
@@ -264,12 +257,12 @@ test("--project narrows to one workspace and leaves out the keys for all workspa
   assert.deepEqual(collectInbox({ project: "docs", now: NOW }).map((item) => item.kind).toSorted(), ["candle", "failed-run"]);
 });
 
-test("the project that tests darius itself is left out, as in the browser's total, unless it is named", () => {
+test("the project that tests darius itself is left out, as in the web app's total, unless it is named or includeSelftest is set", () => {
   const selftest = openProject("darius-selftest", { create: true });
   candle(selftest, "self", "high");
   assert.equal(collectInbox({ now: NOW }).some((item) => item.project === "darius-selftest"), false);
   assert.equal(collectInbox({ project: "darius-selftest", now: NOW }).length, 1);
-  assert.equal(needCounts(collectStatus(NOW), true).byProject["darius-selftest"], 1);
+  assert.equal(collectInbox({ includeSelftest: true, now: NOW }).filter((item) => item.project === "darius-selftest").length, 1, "includeSelftest lists it for the web app, which filters by its setting");
 });
 
 // --- text ------------------------------------------------------------------------------------------

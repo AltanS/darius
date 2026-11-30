@@ -309,10 +309,13 @@ function NeedSubject({ card, workspace }: { card: Card; workspace: string | null
  * sentence with the cause, and the next step. The step is a button; where the
  * answer is a form (a question, a candle, an acknowledge), the form is folded
  * under the row and its label is the button. A lit candle carries its
- * severity before the sentence.
+ * severity before the sentence. An item that has waited more than 14 days
+ * carries its age, "60 d", in the muted colour after the sentence (0.154.0).
  */
 function needRow(card: Card, canWrite: boolean, workspace: string | null): AttentionRow {
-  const row: AttentionRow = { id: card.id, subject: <NeedSubject card={card} workspace={workspace} />, children: card.candle === null ? card.sentence : (<><SeverityTag row={card.candle} /> {card.sentence}</>) };
+  const sentence = card.candle === null ? card.sentence : (<><SeverityTag row={card.candle} /> {card.sentence}</>);
+  // An item that has waited more than 14 days says so, quietly, after its sentence (0.154.0).
+  const row: AttentionRow = { id: card.id, subject: <NeedSubject card={card} workspace={workspace} />, children: card.age === null ? sentence : (<>{sentence} <span className="text-muted need-age" title="How long it has waited">{card.age}</span></>) };
   const open = { text: "Open run", to: card.href };
   switch (card.kind) {
     case "candle":

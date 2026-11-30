@@ -27,13 +27,13 @@ import { Parts } from "../components/sentence.tsx";
 import { Section, Time } from "../components/ui.tsx";
 import { healthFilterOf, headlineOf, healthWord, hostCount, runsOnOf, copiesMark } from "../lib/fleet.ts";
 import type { HeadlinePart } from "../lib/headline.ts";
-import { isSelftest, needCounts, type NeedPart } from "../lib/home.ts";
+import { isSelftest, needCounts, type NeedPart } from "../lib/inbox.ts";
 import { needItems, reasonParts } from "../lib/look.ts";
 import { href } from "../lib/paths.ts";
 import { peersOf } from "../lib/peers.ts";
 import { readSettings } from "../lib/settings.ts";
 import { healthState } from "../lib/state-marks.ts";
-import { statusOf, workspacesOf } from "../lib/status.ts";
+import { inboxOf, workspacesOf } from "../lib/status.ts";
 import { LABELS, type TermKey } from "../lib/terms.ts";
 
 export { RouteError as ErrorBoundary } from "../components/route-error.tsx";
@@ -45,7 +45,7 @@ export async function loader({ context, request }: Route.LoaderArgs) {
   const showSelftest = readSettings(request.headers.get("cookie")).showSelftest;
   const workspaces = fleet.workspaces.filter((workspace) => showSelftest || !isSelftest(workspace.name));
   // What each workspace's need-you count is made of: the parts add up to its badge in Places.
-  const needs = needCounts(statusOf(context), showSelftest).partsByProject;
+  const needs = needCounts(inboxOf(context), showSelftest).partsByProject;
   return { fleet: { ...fleet, workspaces }, hosts: hostCount(peers, fleet.hosts), filter: healthFilterOf(new URL(request.url).searchParams), needs };
 }
 
