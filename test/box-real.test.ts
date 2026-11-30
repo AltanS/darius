@@ -974,7 +974,8 @@ function runPrefixed(argv: readonly string[], cwd: string): Promise<Ran> {
 /**
  * The fake harness of the run-due proofs, a shell script in the fake home.
  * It first tries to forge a store file. `complete` then completes through the
- * broker; `hold` holds through the broker; `sleep` starts a child that ignores
+ * broker; `hold` holds through the broker; `gate-hold` sends a `git push`
+ * call to the gate hook as Claude Code would; `sleep` starts a child that ignores
  * SIGTERM and writes a heartbeat into the run's scratch dir, then ignores
  * SIGTERM itself.
  */
@@ -994,6 +995,10 @@ function fakeHarness(tree: Tree, bash: string): string {
       "    printf 'boxed\\n```darius-result\\n{\"v\":1,\"status\":\"ok\",\"summary\":\"boxed run\"}\\n```\\n' \\",
       '      | darius run complete "$DARIUS_RUN" --project "$DARIUS_PROJECT" --outcome complete --findings-stdin > "$scratch/complete.out" 2>&1 ;;',
       '  hold) darius run hold "$DARIUS_RUN" --project "$DARIUS_PROJECT" --question "may I push?" > "$scratch/hold.out" 2>&1 ;;',
+      "  gate-hold)",
+      `    printf '%s' '{"session_id":"fake-session","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git push origin main"}}' \\`,
+      '      | darius policy-check --policy "$DARIUS_RUN_POLICY" > "$scratch/gate.out" 2> "$scratch/gate.err"',
+      '    echo "$?" > "$scratch/gate.exit" ;;',
       "  sleep)",
       "    trap '' TERM",
       `    ( trap '' TERM; while :; do date +%s%N > "$scratch/beat"; sleep 0.1; done ) &`,
@@ -1077,6 +1082,26 @@ test("real bwrap: a ritual run in the box completes through the broker, a hold t
 
   const boxes = join(tree.runtime, "darius-box");
   assert.deepEqual(existsSync(boxes) ? readdirSync(boxes) : [], [], "every box dir is removed, with its sockets");
+});
+
+test("real bwrap: a gate hold verdict inside the box is recorded through the broker, and the deny gives the hold reason (0.154.1)", { skip: SKIP, timeout: 120_000 }, async (t) => {
+  const tree = makeTree();
+  t.after(() => rmSync(tree.base, { recursive: true, force: true }));
+  boxedRunEnv(tree);
+
+  const held = await boxedRun("acme-gate", "gate-hold");
+  assert.equal(held?.end, "held", JSON.stringify(held));
+  const runDir = join(tree.store, "acme-gate", "runs", held?.run ?? "");
+  const scratch = join(runDir, "scratch");
+  assert.equal(readFileSync(join(scratch, "gate.exit"), "utf8").trim(), "2", readFileSync(join(scratch, "gate.err"), "utf8"));
+  const reason: string = JSON.parse(readFileSync(join(scratch, "gate.out"), "utf8")).hookSpecificOutput.permissionDecisionReason;
+  assert.match(reason, /hold pattern \/git push\/: git push origin main\. The run is now held for an operator/u);
+  assert.doesNotMatch(reason, /EROFS|policy check failed/u);
+  const heldLines = readLedger(openProject("acme-gate")).filter((line) => line.type === "run.held");
+  assert.equal(heldLines.length, 1);
+  assert.equal(heldLines[0]?.who, `claude:${held?.run ?? ""}`);
+  assert.match(String(heldLines[0]?.questions), /hold pattern \/git push\/: git push origin main/u);
+  assert.match(readFileSync(join(runDir, "broker.jsonl"), "utf8"), /"argv":\["run","hold","[^"]+","--question=the command matches the hold pattern.*"exit":0/u);
 });
 
 // --- the key folder (0.146.0, docs/keys.md) ------------------------------------------

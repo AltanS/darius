@@ -2,6 +2,15 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.154.1] - 2026-11-30
+
+Rollout: update each host that runs rituals in the box. Nothing else changes.
+
+### Fixed
+
+- **A gate hold inside the box held nothing.** When the `PreToolUse` hook (`darius policy-check`) held a call in a boxed run, it wrote `run.held` itself, but the store is read-only in the box, so the write failed. The call was denied with a text that still said the run was held, the run stayed running and the operator got no question. The hook now sends the hold to the box broker as the run's own `run hold <run> --question=<reason>`, the way `darius run hold` does in the box. Outside the box nothing changes. The `run.held` line of such a hold names the run (`claude:<run>`) as `who`, as every hold through the broker does, and not the session.
+- **A deny never says the run is held when it is not.** When the broker refuses or fails, the hook reads the ledger again: if the run is held by then (a parallel call held it), the deny says so; otherwise it says the hold could not be recorded and the call is denied. An error in the hook also gives a deny without "The run is now held".
+
 ## [0.154.0] - 2026-11-30
 
 Rollout: update the host that serves the web app, then restart `darius serve`. Nothing else changes. The "Needs you" count can go UP on the first load after the update. The web app used to see only the newest 20 runs of each workspace, so an old open question or an old held run was hidden. The inbox reads every run, so those items show now. To clear one, run the command on its card, or list them all with `darius inbox`: the command under each item (`darius run show <run>`, then `darius run ack <run>` to acknowledge it or `darius run ack <run> --note ...` to answer it) is the one that ends it.

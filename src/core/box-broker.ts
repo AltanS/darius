@@ -8,7 +8,8 @@
  * `{argv, stdin}` to it, one JSON line. The broker checks the argv, runs the
  * real CLI outside as an argv list (no shell), and sends back
  * `{exit, stdout, stderr}`, so a refused result block reaches the model as it
- * would outside the box.
+ * would outside the box. The gate hook (src/cli/policy-check.ts) sends its
+ * hold the same way, as `run hold <run> --question=<reason>` (0.154.1).
  *
  * WHAT PASSES, and nothing else:
  *

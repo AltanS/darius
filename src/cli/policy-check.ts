@@ -12,6 +12,10 @@
  * only while the run is running), print the harness's deny output saying the
  * run is held, exit with its blocking code (2 for Claude Code). On deny: the
  * same output without the hold, so the model goes on within the policy.
+ * Inside the box (0.154.1) the store is read-only, so the hold goes through
+ * the box broker as `run hold <run> --question=<reason>`; a hold that could
+ * not be recorded is a deny that does not say the run is held. An error in
+ * the hook is a deny that does not say so either.
  * Allow: print nothing, exit 0 (src/harness/gate.ts, "allow, deny or hold").
  *
  * Every decision also goes to `<run>/gate.jsonl` next to the policy file,
@@ -48,6 +52,7 @@
 import { appendFileSync, existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
+import { askBroker, boxBrokerSocket } from "../core/box-broker.ts";
 import { readLedger } from "../core/ledger.ts";
 import type { JsonValue, LedgerLine } from "../core/model.ts";
 import { openProject, sha256Hex } from "../core/store.ts";
@@ -249,7 +254,7 @@ function logDecision(policyFile: string, call: ToolCall, decision: GateDecision)
   }
 }
 
-function check(args: ParsedArgs, harness: HarnessAdapter): number {
+async function check(args: ParsedArgs, harness: HarnessAdapter): Promise<number> {
   const call = harness.gateInput(parseJsonText(args.stdin ?? readStdin(), "hook input"));
   const policyFile = policyPath(args);
   const text = readPolicyText(policyFile);
@@ -267,9 +272,49 @@ function check(args: ParsedArgs, harness: HarnessAdapter): number {
   logDecision(policyFile, call, decision);
   if (decision.verdict === "allow") return EXIT_ALLOW;
   if (decision.verdict === "deny") return deny(harness, decision.reason, false);
+  const broker = boxBrokerSocket();
+  if (broker !== undefined) return holdThroughBroker(harness, { broker, policy, reason: decision.reason, isHeld: isRunHeld(policy, ledger) });
   const who = call.sessionId === undefined ? "policy-check" : `${harness.id}:${call.sessionId}`;
   recordHold(policy, { question: decision.reason, who });
   return deny(harness, decision.reason);
+}
+
+interface BoxHold {
+  broker: string;
+  policy: RunPolicy;
+  reason: string;
+  /** The run was already held when the hook read the ledger. */
+  isHeld: boolean;
+}
+
+/**
+ * A hold inside the box (0.154.1). The store is read-only there, so the hook
+ * sends the run's own `run hold <run> --question=<reason>` to the broker, as
+ * `darius run hold` does in the box. The `=` form keeps a reason that starts
+ * with `-` a value. The broker writes run.held with the run's `who` only
+ * while the run is running. When it refuses (the run is held already, or a
+ * parallel call holds the broker) or fails, the ledger is read again: the
+ * deny says the run is held only when it is.
+ */
+async function holdThroughBroker(harness: HarnessAdapter, hold: BoxHold): Promise<number> {
+  if (hold.isHeld) return deny(harness, hold.reason);
+  const why = await askHold(hold);
+  if (why === undefined) return deny(harness, hold.reason);
+  if (isRunHeld(hold.policy, readLedger(openProject(hold.policy.project)))) return deny(harness, hold.reason);
+  console.error(`darius policy-check: the hold could not be recorded: ${why}`);
+  return deny(harness, `${hold.reason}. darius could not record the hold for an operator (${why}), so the call is denied`, false);
+}
+
+/** Sends the hold to the broker. Returns why it did not write, or undefined when it did. */
+async function askHold(hold: BoxHold): Promise<string | undefined> {
+  try {
+    const reply = await askBroker(hold.broker, { argv: ["run", "hold", hold.policy.run, `--question=${hold.reason}`] });
+    if (reply.exit === 0) return undefined;
+    const last = reply.stderr.trim().split("\n").at(-1) ?? "";
+    return last === "" ? `the box broker answered exit ${String(reply.exit)}` : last;
+  } catch (cause) {
+    return errorMessage(cause);
+  }
 }
 
 /** The text a blocked stop sends back to the session. */
@@ -318,12 +363,12 @@ export const policyCheckCommand: Command = {
       if (known === undefined) throw new Error(`unknown harness "${id}" (known: ${HARNESS_IDS.join(", ")})`);
       harness = known;
       if (args.flags.stop === true) return stopOrAllow(args, harness);
-      return check(args, harness);
+      return await check(args, harness);
     } catch (cause) {
       console.error(`darius policy-check: ${errorMessage(cause)}`);
       // A preflight must see the error: this gate would deny every call of the run.
       if (args.flags.preflight === true) return EXIT_PREFLIGHT_FAILED;
-      return deny(harness, `policy check failed (${errorMessage(cause)}), denied to be safe`);
+      return deny(harness, `policy check failed (${errorMessage(cause)}), denied to be safe`, false);
     }
   },
 };
