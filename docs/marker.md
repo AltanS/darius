@@ -360,6 +360,34 @@ Keep the procedure in the skill and the differences in the ritual:
   Then list the union of the `may` rules of both steps on the ritual, so review sees what the
   wrapper may do.
 
+## Orders
+
+`[orders]` (0.155.0) turns on orders for the workspace: `darius order add` and `darius order
+continue` (see "Orders" in [`concept.md`](concept.md)).
+
+```toml
+[rituals.djinn]
+title = "Djinn"
+skill = "djinn"
+mode = "act"
+may = ["Bash(pnpm test *)", "Read", "Write", "Edit"]
+
+[orders]
+ritual = "djinn"   # an on-demand ritual (no cadence) in mode act
+base = "main"      # optional: where a new worktree starts; default: the checkout's HEAD
+per_day = 20       # optional: at most this many order add plus order continue per day
+```
+
+- `ritual` names a `[rituals.<slug>]` table of the same file. It must have no cadence, and its
+  effective mode must be `act`. Its skill, policy, profile, model, max_turns, timeout, net and
+  host are what every order run uses. There is no second policy format.
+- `base` is a branch name. `per_day` is a whole number from 1 to 1000.
+- A missing ritual, a cadence, a mode below act, an unknown key or a bad value is a marker error
+  with its file and line. `[orders]` needs `v = 3`. A host older than 0.155.0 refuses the section,
+  so update every host first.
+- The order ritual runs only for an order, in the order's worktree. `darius run now` of it skips as
+  `order-only`.
+
 ## How a v3 marker runs
 
 The timer fires every 15 minutes at `*:05/15` (:05, :20, :35, :50). A ritual with `at = "07:00"`

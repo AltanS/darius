@@ -28,6 +28,7 @@ import {
   readsKeyVariable,
   isProtocolCommand,
   isInWriteRoot,
+  callsOrder,
   secretPaths,
   shellRuleRegex,
   splitShell,
@@ -689,6 +690,33 @@ test("an order run's write tool may write inside its worktree, nothing else", ()
   assert.equal(write("/tmp/scratch.txt"), "allow", "the scratch rule stays");
   assert.match(decide({ class: "write", name: "Write", path: "/srv/checkout/a.ts", cwd: root }, full) ?? "", /write files only under \/tmp/u);
   assert.equal(isInWriteRoot(`${root}/a`, { root: "relative/root" }), false, "a relative root is never a root");
+});
+
+// --- order verbs (0.155.0) ---------------------------------------------------------------
+
+test("a run never calls darius order, whatever its may allows; sort --order and other words are no match", () => {
+  const open = policy({ gate: "full", may: ["Bash(darius *)", "Bash(sort *)", "Bash(git *)"] });
+  for (const line of [
+    "darius order add 'escape the box'",
+    "darius order continue o-20261130-ab12 more",
+    "darius order work o-20261130-ab12",
+    "darius order done o-20261130-ab12 --remove",
+    "darius order list",
+    "darius order show o-20261130-ab12 --json",
+    "darius --json order list",
+    "darius order --help",
+    "env -u DARIUS_RUN darius order add x",
+    "date; darius order cancel o-20261130-ab12",
+    "darius 'order' add x",
+    "./bin/darius order add x",
+  ]) {
+    assert.equal(callsOrder(line), true, line);
+    assert.match(decide(shell(line), open) ?? "", /a run never adds, continues, closes or works an order; orders are for a person, outside the run/u, line);
+  }
+  for (const line of ["sort --order x.txt", "git log --order", "darius run list", "echo order add", "darius ritual list --json"]) {
+    assert.equal(callsOrder(line), false, line);
+  }
+  assert.equal(verdict(shell("darius order list"), policy({ may: ["Bash(darius *)"] })), "deny", "scope shell too");
 });
 
 // --- grants (0.46.0) -------------------------------------------------------------------

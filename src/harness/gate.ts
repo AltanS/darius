@@ -897,6 +897,20 @@ export function changesCollie(command: string): boolean {
   return allReadings(command).some((plain) => changesDefault(plain, COLLIE_WORD, COLLIE_READ_VERB));
 }
 
+/** The word `order` as a darius verb (0.155.0): it needs `darius` or the CLI entry right before it, so `sort --order` or `git log --order` is no match. */
+const ORDER_WORD = /\border(?=[ ;&|()`<>]|$)/gu;
+/** No order verb is a read a run may make: every one is denied, `list`, `show` and `--help` too. */
+const NO_ORDER_READ = /(?!)/u;
+
+/**
+ * True when the line calls `darius order ...` (0.155.0), under any prefix. Built as changesCollie, with no read that
+ * passes. An order is the operator's: a run never adds, continues, closes or works one, and no `may` rule can let it.
+ * The CLI refuses inside a run as well (DARIUS_RUN), and in the box the broker passes only run hold and run complete.
+ */
+export function callsOrder(command: string): boolean {
+  return allReadings(command).some((plain) => changesDefault(plain, ORDER_WORD, NO_ORDER_READ));
+}
+
 /**
  * True when one command of the line forces a reconcile (`darius ritual
  * reconcile --force`, 0.129.0), under any prefix, as startsFollowUp reads a
@@ -1520,6 +1534,7 @@ function decideShell(command: string, policy: RunPolicy, scope: GateScope, call:
   if (changesWatch(command)) return deny(`a run never changes the watch default; a person does, outside the run: ${clip(command)}`);
   if (changesRitualBlock(command)) return deny(`a run never lifts the block on a ritual; a person does, outside the run: ${clip(command)}`);
   if (changesCollie(command)) return deny(`a run never changes the Collie agent's switch; a person does, outside the run: ${clip(command)}`);
+  if (callsOrder(command)) return deny(`a run never adds, continues, closes or works an order; orders are for a person, outside the run: ${clip(command)}`);
   if (readsKeyVariable(command)) return deny(`a run does not read its API key from the environment; the harness uses it, and the run needs nothing more: ${clip(command)}`);
   if (namesSecretPath(command, secrets)) return deny(`a run does not read secret paths; use a darius verb, or report what is missing in the result block: ${clip(command)}`);
   if (callsWebWrite(command)) return deny(`a run never writes through the web API; report it in the result block: ${clip(command)}`);

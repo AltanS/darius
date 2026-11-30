@@ -53,6 +53,7 @@ export const DARIUS_COMMANDS: ReadonlySet<string> = new Set([
   "marker",
   "milestone",
   "onboard",
+  "order",
   "policy-check",
   "profile",
   "push",

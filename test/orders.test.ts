@@ -26,7 +26,7 @@ import { reconcileProject } from "../src/core/reconcile.ts";
 import { openProject } from "../src/core/store.ts";
 import { ulid, ulidTime } from "../src/core/ulid.ts";
 import { writeLink } from "../src/core/links.ts";
-import { addOrder, closeOrder, continueOrder, workOrder, type OrderAct, type OrderHooks } from "../src/runner/orders.ts";
+import { addOrder, closeOrder, continueOrder, startOrderWork, workOrder, type OrderAct, type OrderHooks } from "../src/runner/orders.ts";
 import { orderWorktreeRoot } from "../src/runner/order-git.ts";
 import { commitAll, initRepo, NO_GIT } from "./helpers/git.ts";
 
@@ -385,4 +385,28 @@ test("the [orders] ritual does not run by hand outside an order: it would edit t
   const report = JSON.parse(ran.stdout);
   assert.equal(report.projects[0].rituals[0].reason, "order-only", ran.stdout);
   assert.equal(lines(project, "run.started").length, 0);
+});
+
+test("the detached start is a transient user unit with the timer's PATH and the store dirs; without systemd-run it is a detached process with a log", { skip: NO_GIT }, async () => {
+  const project = "ord-start";
+  orderCheckout(project);
+  const order = orderOf(await addOrder({ project, text: "Start me", who: "operator" }, NO_START));
+  const record = join(SANDBOX, "systemd-run.argv");
+  const fake = join(BIN, "fake-systemd-run");
+  writeFileSync(fake, `#!${BASH}\nprintf '%s\\0' "$@" > ${JSON.stringify(record)}\n`);
+  chmodSync(fake, 0o755);
+  const before = process.env.DARIUS_SYSTEMD_RUN;
+  process.env.DARIUS_SYSTEMD_RUN = fake;
+  try {
+    startOrderWork({ project: openProject(project), order, turn: 1, who: "operator" });
+  } finally {
+    if (before === undefined) delete process.env.DARIUS_SYSTEMD_RUN;
+    else process.env.DARIUS_SYSTEMD_RUN = before;
+  }
+  const argv = readFileSync(record, "utf8").split("\0").filter((word) => word !== "");
+  assert.deepEqual(argv.slice(0, 4), ["--user", "--collect", "--quiet", `--unit=darius-order-${order}-1`]);
+  assert.ok(argv.some((word) => word.startsWith("--setenv=PATH=/")), "the unit gets the timer's PATH");
+  assert.ok(argv.includes(`--setenv=DARIUS_STATE_DIR=${process.env.DARIUS_STATE_DIR ?? ""}`), "and this store");
+  assert.deepEqual(argv.slice(argv.indexOf("--") + 2), ["order", "work", order, "--project", project, "--who", "operator"]);
+  assert.equal(existsSync(join(openProject(project).root, "orders", `${order}.log`)), false, "no fallback when the unit started");
 });

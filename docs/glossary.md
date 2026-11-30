@@ -105,6 +105,13 @@ runs. A djinn performs a ritual. It is never a row, a column or a count.
 - The Machines pages do not use the word; they say "starts 11 rituals". Never say "11 djinns".
 - Do not say: agent, bot, worker, daemon, for a ritual.
 
+**Order.** A job you give the djinn of one workspace (0.155.0): an id, a branch, a git worktree,
+your texts and its runs. `darius order add` makes one, `darius order continue` adds your next text.
+Its state is queued, running, held, idle (the djinn waits for you), failed or closed. The
+`[orders]` table of `.darius.toml` names the ritual its runs use.
+- Web and CLI: order. Say "2 open orders".
+- Do not say: task, ticket, job (in the interface).
+
 **Skill.** A folder `.claude/skills/<name>/SKILL.md` in the repo. It holds the steps of one
 ritual. A ritual names its skill with `skill = "..."`.
 - Do not say: script, prompt, playbook.

@@ -4,9 +4,22 @@ All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
 ## [0.155.0] - 2026-11-30
 
+Rollout: update every host before a `.darius.toml` gets an `[orders]` table: an older darius refuses the section and skips the workspace. Nothing changes for a workspace without one.
+
 ### Added
 
-- **Orders: a djinn you can talk to.** (In progress.)
+- **Orders: a djinn you can talk to.** `darius order add "<task>"` makes an order: an id, the branch `darius/order-<id>`, a git worktree under `$XDG_DATA_HOME/darius-orders/<project>/<id>`, and a first run that starts at once. `darius order continue <id> "<text>"` adds your next text and starts the next run in the same worktree, in the same Claude session when this host still has it. `order list`, `order show` (texts, runs with their result lines, commits, the diff stat against the base) and `order done|cancel [--remove]` complete the verbs. See "Orders" in `docs/concept.md`.
+- **`[orders]` in `.darius.toml`.** `ritual` names an on-demand ritual in mode act whose policy, profile and box keys every order run uses; `base` and `per_day` (default 20) are optional. `marker check` refuses a missing ritual, a cadence or a mode below act, with the line.
+- **darius commits, the djinn edits.** An order run works in its worktree, where the box keeps the worktree's `.git` file and the main repo read-only, so the djinn cannot commit, push or move a branch. After the run, outside the box, darius commits what changed as `darius djinn`, with no hooks, and records `order.committed`. It never pushes and never merges an order branch.
+- **One active order per workspace.** While a run of the order ritual is open or held, other orders wait as queued; when a run ends, the same process starts the oldest queued one. `order add` and `order continue` start the work as a transient user unit with the timer's PATH (else a detached process with a log) and answer at once; `--wait` runs it in the terminal.
+- **Keys and a daily limit.** `--key K` answers a repeated request with the same order and `replayed: true`, and writes nothing. `per_day` caps `order add` plus `order continue` per day.
+- **Ledger lines** `order.created`, `order.said`, `order.committed`, `order.closed`, and an optional `order` on `run.started`.
+
+### Changed
+
+- **The gate lets an order run write its worktree.** `policy.json` of an order run carries `write_root`, the worktree's real path. A write tool may write a path strictly inside it: absolute against the call's cwd, no `..`, no `.git`, `.claude`, `.darius.toml` or `.mcp.json` segment. Report mode never does. Without `write_root` every decision is as before.
+- **The order ritual runs only for an order.** `darius run now` of the `[orders]` ritual skips as `order-only`: in the checkout it would edit the main checkout. A `run resume` of a held order run works in the order's worktree and starts the queued orders after it.
+- **Every order verb refuses inside a run**, and the box broker still passes only `run hold` and `run complete`.
 
 ## [0.154.1] - 2026-11-30
 
