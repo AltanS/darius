@@ -179,7 +179,7 @@ store between hosts (steps 2 and 3 of [Install](#install)).
 - [Quick start](#quick-start-one-host-no-bucket)
 - [Install](#install), [Update](#update), [NixOS and Nix](#nixos-and-nix), [API keys for runs](#api-keys-for-runs)
 - [Link a repo](#link-a-repo), [Move a repo's tracker into the store](#move-a-repos-tracker-into-the-store)
-- [Milestones, specs and tasks](#milestones-specs-and-tasks), [Vigils](#vigils), [Runs](#runs), [Candles](#candles), [Worktrees](#worktrees), [Exit codes](#exit-codes)
+- [Milestones, specs and tasks](#milestones-specs-and-tasks), [Vigils](#vigils), [Runs](#runs), [Candles](#candles), [Inbox and digest](#inbox-and-digest), [Worktrees](#worktrees), [Exit codes](#exit-codes)
 - [Commands](#commands)
 - [Develop](#develop)
 - More: [Backups](docs/backups.md), [Marker reference](docs/marker.md), [Design](docs/concept.md)
@@ -999,6 +999,28 @@ The provider receives:
   recipient count or an error.
 - Update every host to 0.127.0 before you add the key: an older host refuses it.
 
+## Inbox and digest
+
+Two read-only programs with no model call (0.153.0). Both work from any folder, cover every workspace of this
+host's store, and refuse inside a run.
+
+`darius inbox [--project P] [--json]` lists everything that waits for you. It is the "Needs you" list of the web
+app, built on the server: held runs, runs that ask questions, failed runs nobody acknowledged, stuck runs (two
+hours or more), lit candles, flagged vigils, blocked API keys and workspaces darius cannot read. Findings are not
+in it. Critical first, then the oldest first. Each item has one command to run for it, for example
+`darius run show <run> --project <project>`. The same list is `GET /api/inbox.json` (`?project=` narrows it).
+
+`darius digest [--since 24h|7d|ISO] [--json]` gives the facts of a window: the runs that started in it by state,
+the failures by reason, the cost split into billed (key runs) and notional (plan runs), each key's month spend
+against its budget, and the first five items of the inbox. The default window is 24 hours.
+
+The daily send is off by default. `darius digest daily on [--at HH:MM] [--email] [--all-hosts]` turns it on (default
+07:30 local time, latest 23:30, by push). `--email` also mails the full text to the `to` list of `email.json`. One host sends it,
+the watcher host that also watches for stale backups, from its 15-minute run-due run, once a day. A send is tried at
+most three times a day, 60 minutes apart, and only the timer batch sends it. `darius digest daily status` shows the switch, the watcher, the last day sent and
+the next time. `darius doctor` warns when the digest is on and the watcher host has no push (or no email, when you
+chose it). Turn it off with `darius digest daily off`.
+
 ## Cadence and the first due date
 
 `cadence` takes `Nd`, `Nw` or `Nm`: `1d` is every day, `1w` every week, `2w` every two weeks, `1m`
@@ -1044,6 +1066,8 @@ the full reference.
   reports. See [Candles by email](#candles-by-email) and [Mail recipients per project](#mail-recipients-per-project).
 - `darius box check [--json] | status [--json] | clear <work dir>`: prove the run sandbox on this host with a fake harness and no paid call, say whether the box is on here by default or by `[run] sandbox` and list the newest box check per host and darius version and this host's tainted work dirs, or remove a work dir's taint. A work dir is tainted when the box could not settle what a run left there; every run there skips as `box-broken` until you clear it. See [Unattended runs: the box](#unattended-runs-the-box).
 - `darius due [--all-projects] [--brief]`: what is due now: rituals, and the vigils of a project with `vigil` in `kinds`. `--brief` prints one line or nothing, for a session start hook.
+- `darius inbox [--project P] [--json]`: everything that waits for you, across all workspaces (0.153.0), for a person. Read only, no model call. See [Inbox and digest](#inbox-and-digest).
+- `darius digest [--since 24h|7d|ISO] [--json]`, `darius digest daily on|off|unset|status`: the facts of the last day across all workspaces, and the daily send (off by default). See [Inbox and digest](#inbox-and-digest).
 - `darius skill [install|uninstall|status|hook]`: print, install or remove the Claude Code skill for darius, say where sessions learn it, check whether the three hooks are in `settings.json`, or print the hooks to paste. darius only reads `settings.json`; it never writes it. When the skill is installed and stamped, `darius setup` refreshes its files and also installs any file a new release adds. With no skill installed, setup installs nothing. Setup also says which hooks are missing.
 - `darius vigil add|set-body|set|list|show|close|pause|resume|sweep`: one-shot checks that wait for a date or an event. With `vigil` in `kinds` they are store items, and the daily sweep runs the Commands of one whose date is due. It skips a heavy vigil; an imported open vigil is heavy until `vigil set <slug> --no-heavy`.
 - `darius run-due --unattended`: start each due ritual in a headless `claude -p` session.

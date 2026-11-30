@@ -12,6 +12,9 @@
  *                            other hosts report (0.146.0, src/web/keys.ts): the
  *                            Keys page's model. Same access as a page. No key, no
  *                            ciphertext, no path
+ *   GET /api/inbox.json      everything that waits for the operator, built on the
+ *                            server (0.153.0, src/web/inbox-api.ts); `?project=`
+ *                            narrows it. Same access as a page
  *   GET /api/login.json      the login defaults, this host's plan login and the
  *                            plan blocks (0.147.0, src/web/login.ts). Same access
  *                            as a page. No email, no organization, no key
@@ -96,6 +99,7 @@ import { enablePeerProbe, HOST_JSON_PATH, PEER_REFRESH_MS } from "../web/peers.t
 import { plainPage, renderForbidden, renderWrongHost } from "../web/html.ts";
 import { MAX_BODY, PUSH_API_PREFIX, pushApi } from "../web/push-api.ts";
 import { KEY_API_PREFIX, keyApi } from "../web/key-api.ts";
+import { INBOX_JSON_PATH, inboxApi } from "../web/inbox-api.ts";
 import { KEYS_JSON_PATH, keysJson } from "../web/keys.ts";
 import { LOGIN_API_PREFIX, loginApi } from "../web/login-api.ts";
 import { LOGIN_JSON_PATH, webLogin } from "../web/login.ts";
@@ -313,6 +317,11 @@ export async function respond(method: string, url: URL, requestHeaders: Headers,
   if (path === KEYS_JSON_PATH) return reply(200, "application/json", `${JSON.stringify(keysJson())}\n`, "default-src 'none'");
   // The same access as the keys JSON (0.147.0): the login defaults and plan blocks, never an email, an organization or a key.
   if (path === LOGIN_JSON_PATH) return reply(200, "application/json", `${JSON.stringify(webLogin())}\n`, "default-src 'none'");
+  // The inbox (0.153.0): what waits for the operator, built on the server. The same access as the keys JSON; `?project=` narrows it.
+  if (path === INBOX_JSON_PATH) {
+    const answer = inboxApi(url.searchParams);
+    return reply(answer.status, "application/json", `${JSON.stringify(answer.body)}\n`, "default-src 'none'");
+  }
   if (path === HOST_JSON_PATH) return reply(200, "application/json", `${JSON.stringify(collectHostLive())}\n`, "default-src 'none'");
   // The path names the project only; the file comes from its marker (src/web/workspace-icon.ts).
   if (path.startsWith(WORKSPACE_ICON_PREFIX)) return workspaceIconReply(path, requestHeaders.get("if-none-match"));

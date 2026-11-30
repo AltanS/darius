@@ -32,6 +32,7 @@ import { boxDoctorLines } from "./runner/box-check.ts";
 import { keyDoctorLines } from "./core/key-doctor.ts";
 import { planDoctorLines } from "./runner/plan-login.ts";
 import { watchDoctorLines } from "./cli/watch.ts";
+import { digestDoctorLines } from "./core/digest-daily.ts";
 import { blockedDoctorLinesAt } from "./cli/ritual-block.ts";
 import { collieDoctorLines } from "./cli/collie.ts";
 import { readCollieAgent } from "./collie/switch.ts";
@@ -396,10 +397,10 @@ function boxLines(): string[] {
   }
 }
 
-/** This host's API keys, their spend, the plan login block (0.146.0), a plan login that is named but missing (0.147.0), and a watch of hc with no hc core (0.148.0), and the Collie agent on with no socket served (0.149.0). */
+/** This host's API keys, their spend, the plan login block (0.146.0), a plan login that is named but missing (0.147.0), and a watch of hc with no hc core (0.148.0), the Collie agent on with no socket served (0.149.0), and the daily digest on with no channel on the watcher host (0.153.0). */
 function keyLines(): string[] {
   try {
-    return [...keyDoctorLines(), ...planDoctorLines({ cwd: process.cwd() }), ...watchDoctorLines({ cwd: process.cwd() }), ...collieDoctorLines({ view: readCollieAgent() })];
+    return [...keyDoctorLines(), ...planDoctorLines({ cwd: process.cwd() }), ...watchDoctorLines({ cwd: process.cwd() }), ...collieDoctorLines({ view: readCollieAgent() }), ...digestDoctorLines()];
   } catch (cause) {
     return [`WARN: cannot read the keys: ${errorMessage(cause)}`];
   }

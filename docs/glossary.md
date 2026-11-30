@@ -272,6 +272,20 @@ or has its budget used up. The web app shows these on Overview. A key for one wo
 that workspace. A key for all workspaces counts on the Overview of all workspaces only, as "1 key to fix".
 - Do not say: action required, attention, pending (Pending is a flagged-vigil word).
 
+**Inbox.** One list of everything that waits for you, across all workspaces, built on the server from the
+ledgers. `darius inbox`, and `GET /api/inbox.json`. Its items are a held run, a run that asks questions, a
+failed run nobody acknowledged, a stuck run, a lit candle, a flagged vigil, a blocked key and a workspace darius
+cannot read. It is the list of "Needs you" in the web app, made again on the server. A held run is an item of the
+inbox, not a candle. Nothing is stored: the list is derived at each read. A paused flagged vigil is not in it. A vigil that only a legacy checkout holds is never flagged, so it is not in it either.
+- Do not say: queue, notifications (for the list), to-do list.
+
+**Digest.** The facts of a window of time across all workspaces: runs by state, failures by reason, cost billed and
+notional, the keys against their budgets, and the first items of the inbox. `darius digest`. A program with no
+model. The **daily digest** is its send, off by default: the watcher host sends one push, and one mail when chosen,
+once a day, at 00:00 to 23:30 local time. `darius digest daily`. Billed is the cost of key runs, which a provider bills. Notional is the figure of
+a plan run, which nobody bills.
+- Do not say: report (a report is a ritual's findings), summary (for the digest), newsletter.
+
 ## Tracker
 
 **Milestone.** A goal with an ordered list of specs. It is open until its specs are done.

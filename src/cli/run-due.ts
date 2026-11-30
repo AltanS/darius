@@ -24,6 +24,7 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 
 import { flushAlerts, sendAlerts } from "../core/alerts.ts";
+import { sendDailyDigest } from "../core/digest-daily.ts";
 import { defaultWho, hostId, readLedger } from "../core/ledger.ts";
 import type { Document, LedgerLine, Ritual } from "../core/model.ts";
 import { resolveProject, stateDir } from "../core/paths.ts";
@@ -128,7 +129,7 @@ function noteDigest(report: BatchReport, scope: ReportScope): void {
  * Best effort: a failed send never changes the exit code, and the next batch
  * or sync tries it again.
  */
-async function alertBatch(report: BatchReport, command: string): Promise<void> {
+export async function alertBatch(report: BatchReport, command: string, options: { withDigest?: boolean } = {}): Promise<void> {
   if (report.dryRun || isInsideMask()) return;
   const failures: string[] = [];
   try {
@@ -140,6 +141,8 @@ async function alertBatch(report: BatchReport, command: string): Promise<void> {
     const keyAlerts = report.alerts ?? [];
     if (keyAlerts.length > 0) failures.push(...((await sendAlerts(openProject(GLOBAL_PROJECT, { create: true }), keyAlerts))?.failed ?? []));
     failures.push(...((await flushAlerts())?.failed ?? []));
+    // 0.153.0: the daily digest, off by default, from the timer batch only (`run now`, `run resume` and `run follow-up` do not pass `withDigest`). No model call and no paid call; `digest.try` and `digest.sent` in `_global` keep it to three tries and one send a day.
+    if (options.withDigest === true) failures.push(...(await sendDailyDigest()).failures);
   } catch (cause) {
     failures.push(errorMessage(cause));
   }
@@ -154,7 +157,7 @@ export const runDueCommand: Command = {
     const scope = reportScope(report);
     await deliverReport(report, { webhook: cfg?.notify.webhook ?? "", isJson: args.json, scope });
     noteDigest(report, scope);
-    await alertBatch(report, "run-due");
+    await alertBatch(report, "run-due", { withDigest: true });
     for (const failure of report.errors) console.error(`darius run-due: ${failure.project}: ${failure.error}`);
     return runDueExitCode(report);
   },

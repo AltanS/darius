@@ -102,13 +102,25 @@ export function collectKeys(now: Date = new Date()): KeysStatus {
  * why). A key that was never checked, or whose provider did not answer, blocks nothing.
  */
 export function keyNeeds(now: Date = new Date()): KeyNeed[] {
+  return blockedKeys(now).map(({ fingerprint: _fingerprint, at: _at, host: _host, ...need }) => need);
+}
+
+/** A blocked key with the facts the inbox needs (0.153.0): its fingerprint, and the time and host of the block line. */
+export interface BlockedKey extends KeyNeed {
+  fingerprint: string;
+  at: string;
+  host: string;
+}
+
+/** The keys of this machine that block runs, as `keyNeeds` reads them, each with its fingerprint and block line. */
+export function blockedKeys(now: Date = new Date()): BlockedKey[] {
   const { records } = ownRecords();
   if (records.length === 0) return [];
   const view = readKeyView(now);
-  return records.flatMap((record): KeyNeed[] => {
+  return records.flatMap((record): BlockedKey[] => {
     const block = activeBlock(view, record.fingerprint);
     if (block === undefined) return [];
-    return [{ provider: record.provider, providerLabel: provider(record.provider).label, workspace: workspaceOfScope(record.scope), reason: block.reason, until: block.until?.slice(0, 10) ?? null }];
+    return [{ provider: record.provider, providerLabel: provider(record.provider).label, workspace: workspaceOfScope(record.scope), reason: block.reason, until: block.until?.slice(0, 10) ?? null, fingerprint: record.fingerprint, at: block.at, host: block.host }];
   });
 }
 
