@@ -4,6 +4,8 @@ Collie is a phone app that shows terminals and durable agents. Since 0.149.0 dar
 
 Since 0.152.0 a held run can also show a **question card** (see "Question cards" below). Cards are off by default, behind a second switch. An answer on a card is saved as a web app answer is, and the run starts again.
 
+Since 0.155.0 you can also **talk to a djinn** from the phone: start an order and send it your next text, turn by turn (see "Orders" below). Orders are off by default, behind a third switch, and they need question cards.
+
 darius implements the durable agent SDK of Collie, `@colliepwa/durable-sdk`, version 0.3.0 (MIT). The SDK and the wire it speaks are marked experimental by Collie. See "Limits" below.
 
 ## What the phone shows
@@ -80,6 +82,8 @@ Without question cards darius declares one capability to Collie, `history`. The 
 
 With question cards active darius declares `history` and `asks`, and nothing else. Every other act stays as above. There are no starters and no hooks, and there are no cards for candles, for starting a run, for sending text, or for closing a pane.
 
+With orders active darius declares `history`, `asks`, `send` and `starters`, and nothing else. Only an order pane or a draft takes text; a run pane still answers a send with 409 `not-supported`. Stop, buttons, rename, close and reopen stay as above.
+
 ## Question cards (0.152.0)
 
 ### What shows
@@ -135,7 +139,47 @@ cat /proc/<pid of the Collie service>/cgroup
 
 The last segment of the cgroup path is the name to give, for example `collie.service`. The path must be `/user.slice/user-<uid>.slice/user@<uid>.service/` with only `.slice` folders between it and the unit, such as `app.slice/collie.service`; a Collie in another place (a system unit, a login session, your terminal's scope) cannot answer. A Collie that you start by hand from a terminal runs in your terminal's scope: run it as a user service to use cards.
 
-## Security
+## Orders (0.155.0)
+
+An order is a job for a djinn: a branch, a git worktree, your texts and its runs (see "Orders" in [concept.md](concept.md)). With orders active, the phone shows them and you can talk to the djinn.
+
+### What shows
+
+In the tab `djinn <project>`, beside the run panes (which stay as they are):
+
+- **One order pane per open order** of a project whose order ritual has its home on this host (pinned there, or its checkout is linked there), created in the last 7 days. Its title is `order: <title>`, its `cwd` the worktree, and Collie's history id is the order id.
+- **Its items:** each of your texts as your own line, each ended run as one markdown item (the result line, then the findings, clipped as on a run pane), and a short notice with the reason for a failed run.
+- **Its state:**
+
+| The order is | State | What else the phone shows |
+|---|---|---|
+| queued | `working` | The subtitle `queued`. |
+| running | `working` | The subtitle says the login and the model. |
+| held | `waiting` | The badge `held`. The card for the hold stays on the run pane. |
+| idle | `idle` | The subtitle `<n> commits on <branch>`. The djinn waits for your next text. |
+| failed | `idle` | The badge `failed`, and the subtitle with the commits. |
+| closed | | The pane goes at the next look for new orders (at most 10 seconds). |
+
+The agent reads the orders from the web service's ledger cache, in its existing ticks. After a restart the order panes are shown again before the agent says it is ready.
+
+### Talk to the djinn
+
+- **Next text.** Type into an order pane while it is `idle` or `failed`. darius takes the text as `darius order continue` does, with `who` `collie:phone` and the phone's request id as the key, so a repeat of the same request starts nothing twice. While the order works or waits, the pane takes no text: the send is refused with a sentence that says why.
+- **New order.** Each project with an `[orders]` table whose order ritual has its home on this host has one starter, `New order: <project>`. It opens a draft pane with one notice: "Type the task for the djinn of <project>. darius starts it at once in a new worktree." Your first text there starts the order, as `darius order add` does, and the draft becomes that order's pane. A draft that gets no text in 60 minutes closes. Drafts are not shown again after a restart.
+- **Refusals.** When darius refuses the text (the per-day limit, a paused ritual, the wrong host), the pane shows the reason as a notice. A draft stays a draft.
+- darius passes the text on in the background, as it makes a worktree. The pane says `sending` until then; the agent never waits for it.
+
+### The third switch
+
+```
+darius collie orders on [--target <host>]
+darius collie orders off [--target <host>]
+darius collie orders unset [--target <host>]
+```
+
+A `collie.orders` line in the `_global` ledger, off by default. Without `--target` it changes this host; `--target` names a host, or `*` for all hosts. A host's own setting wins over the one for all hosts. `on` refuses unless question cards are on for that target with at least one unit. These verbs are for a person: they refuse inside a run, and the run gate denies the line.
+
+Orders are active only when the Collie agent and the question cards are active (the caller rule taken, on Bun on Linux), and the orders switch is on. Otherwise the agent declares exactly the caps of cards only, or of read only, and `darius collie status` prints one line `orders: ...` with the setting and why they are not active. `--json` has the same facts under `orders`.
 
 ## Security
 
@@ -144,6 +188,7 @@ The last segment of the cgroup path is the name to give, for example `collie.ser
 - **Text is cleaned and masked.** Every text, titles included, goes through three steps before it reaches the SDK: control characters are removed (a forged escape sequence in a model's text cannot do anything), obvious secrets are masked, and only then is the text clipped. The SDK cleans and cuts it once more.
 - **No tool output is sent**, and no secret file is read. What the socket serves: the transcript's assistant text blocks, each tool call's name and its allow-listed summary (above), the gate log's reasons for a denial, the run's questions, its failure reason and its result and findings.
 - **Without cards the phone changes nothing in darius** (see above).
+- **Orders use the cards' caller rule for every act.** A send and a starter pass the same check as an answer: only a process directly in one of the cards' units may act. darius never declares `send` or `starters` under the SDK's default check. A text from the phone goes through the order verbs, with their limits (one active order per workspace, `per_day`), and the djinn runs in the box of the order ritual: it can edit files in its worktree, and it cannot commit, push or touch another branch.
 - **With cards, only a process in a named unit may answer.** The SDK refuses an act from darius's own process, from a child of it, and from a caller it cannot place, before it asks darius. For every other caller darius reads `/proc/<pid>/cgroup` itself. It allows the act only when the file is cgroup v2 (one line, `0::<path>`) and the path is exactly `/user.slice/user-<uid>.slice/user@<uid>.service/`, then zero or more segments that end in `.slice`, then one of the names you gave as the last segment. `<uid>` is darius's own uid. A deeper path, a system unit, another user, a fake nesting such as `.../evil.service/collie.service`, a v1 or hybrid file, an unreadable file and no pid are refusals (403 `caller-refused`). Reads, such as the snapshot and history, are not checked.
 - **The rule is a heuristic, not a wall.** A process of your user outside the box can get around it in three ways, all checked on a real host:
   1. `systemd-run --user --unit=<name> ...` while the real unit does not run. While it runs, systemd refuses a second unit of that name ("was already loaded"), so this way needs a moment when the Collie service is stopped, or a name that is not running.

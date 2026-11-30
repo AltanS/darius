@@ -66,9 +66,14 @@ function valueOfLine(line: LedgerLine): CollieValue | null | undefined {
 
 /** The settings in force, from `_global` lines in ledger order: the newest line per target wins, and null unsets. */
 export function collieAgentView(lines: readonly LedgerLine[]): CollieAgentView {
+  return onOffView(lines, COLLIE_AGENT);
+}
+
+/** The settings in force of one on/off switch (`collie.agent`, `collie.orders`), by its line type. */
+function onOffView(lines: readonly LedgerLine[], type: string): CollieAgentView {
   const byTarget = new Map<string, CollieSetting | null>();
   for (const line of lines) {
-    if (line.type !== COLLIE_AGENT) continue;
+    if (line.type !== type) continue;
     const target = targetOfLine(line);
     const value = valueOfLine(line);
     if (target === undefined || value === undefined) continue;
@@ -229,4 +234,53 @@ export function setCollieCards(input: { target: string; value: CollieValue | nul
   if (bad !== undefined) throw new Error(`'${bad.slice(0, 80)}' is not a systemd unit name such as collie.service`);
   const line = { who: input.who ?? defaultWho(), type: COLLIE_CARDS, target: input.target, value: input.value, units, own_push: input.ownPush ?? true };
   appendLines(openProject(GLOBAL_PROJECT, { create: true }), [line]);
+}
+
+// --- the orders switch (0.155.0) ---------------------------------------------------------------
+
+/**
+ * The third switch: orders from the phone (0.155.0, docs/collie.md, "Orders"). Off by default, on per host or for all
+ * hosts: a `collie.orders` line in `_global`, `{ target, value }`, read as `collie.agent` is (the newest line per
+ * target wins, a host's own line beats the `*` line). Orders ride on the cards' caller rule, so they are wanted only
+ * when the cards are wanted too (agent on, cards on, a unit named).
+ */
+export const COLLIE_ORDERS = "collie.orders";
+
+/** The orders settings in force, from `_global` lines in ledger order. Same shape and rules as the agent switch. */
+export function collieOrdersView(lines: readonly LedgerLine[]): CollieAgentView {
+  return onOffView(lines, COLLIE_ORDERS);
+}
+
+/** The orders settings in force now, read from the `_global` ledger. */
+export function readCollieOrders(): CollieAgentView {
+  return collieOrdersView(globalLines());
+}
+
+/** What the switches want for orders on a host: on only with the cards wanted; else why not. */
+export type OrdersWanted = { orders: true } | { orders: false; why: string };
+
+/** The orders the switches ask for on `host`, before the service has its say (the rule taken, an order core). */
+export function wantedOrders(input: { agent: CollieAgentView; cards: CollieCardsView; orders: CollieAgentView; host: string }): OrdersWanted {
+  const choice = chooseCollie(input.orders, input.host);
+  if (choice.value !== "on") return { orders: false, why: choice.from === "built-in" ? "the orders switch is not set (off by default)" : "the orders switch is off for this host" };
+  const cards = wantedCards(input);
+  if (!cards.cards) return { orders: false, why: `orders need question cards, and ${cards.why}` };
+  return { orders: true };
+}
+
+/**
+ * Why `collie orders on` for `target` must be refused: orders need the cards' caller rule, so the cards must be on for
+ * that target with at least one unit. Undefined when it may be written.
+ */
+export function ordersOnRefusal(cards: CollieCardsView, target: string): string | undefined {
+  const choice = chooseCards(cards, target);
+  const where = target === ALL_HOSTS ? "all hosts" : `host ${target}`;
+  if (choice.value !== "on") return `orders need question cards, and they are off for ${where}: darius collie cards on --unit <name> first`;
+  if (choice.units.length === 0) return `orders need question cards with a unit, and the cards setting for ${where} names none: darius collie cards on --unit <name> first`;
+  return undefined;
+}
+
+/** Writes one `collie.orders` line for `target` (a host id or `*`): the value, or null to unset it. */
+export function setCollieOrders(input: { target: string; value: CollieValue | null; who?: string }): void {
+  appendLines(openProject(GLOBAL_PROJECT, { create: true }), [{ who: input.who ?? defaultWho(), type: COLLIE_ORDERS, target: input.target, value: input.value }]);
 }

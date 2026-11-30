@@ -12,7 +12,7 @@
 import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 
-import { ALL_CAPS, askIdFor, createCore, openCollie, safeId, SDK_VERSION, WIRE_VERSION } from "../../vendor/collie-durable-sdk/dist/index.js";
+import { ALL_CAPS, askIdFor, createCore, HttpError, openCollie, safeId, SDK_VERSION, WIRE_VERSION } from "../../vendor/collie-durable-sdk/dist/index.js";
 import type {
   Answer,
   Badge,
@@ -25,13 +25,16 @@ import type {
   HistoryProvider,
   Item,
   PaneHandle,
+  OpenOptions,
   PaneState,
+  SendContext,
+  Starter,
   TextAskInput,
   WorkspaceHandle,
 } from "../../vendor/collie-durable-sdk/dist/index.js";
 
-export { ALL_CAPS, askIdFor, createCore, openCollie, safeId, SDK_VERSION, WIRE_VERSION };
-export type { Answer, Badge, CallerCheck, CallerInfo, Collie, CollieCore, ConversationRow, FormAskInput, HistoryProvider, PaneHandle, PaneState, TextAskInput, WorkspaceHandle };
+export { ALL_CAPS, askIdFor, createCore, HttpError, openCollie, safeId, SDK_VERSION, WIRE_VERSION };
+export type { Answer, Badge, CallerCheck, CallerInfo, Collie, CollieCore, ConversationRow, FormAskInput, HistoryProvider, PaneHandle, PaneState, SendContext, Starter, TextAskInput, WorkspaceHandle };
 
 /** One item of a conversation as the phone shows it. */
 export type ChatItem = Item;
@@ -46,6 +49,8 @@ export interface AgentSdk {
   readonly address: string;
   readonly core: CollieCore;
   workspace(id: string, o: { title: string; cwd?: string }): WorkspaceHandle;
+  /** The starters the phone may tap (0.155.0, orders); they work only with the `starters` cap. */
+  starters(list: Starter[]): void;
   history(provider: HistoryProvider): void;
   ready(): void;
   close(): Promise<void>;
@@ -64,9 +69,18 @@ export const AGENT_CAPS = { history: true } as const;
  */
 export const CARDS_CAPS = { history: true, asks: true } as const;
 
-/** What the caller rule needs: the units that may answer, and, for a test, the uid and a reader of `/proc/<pid>/cgroup`. */
+/**
+ * The caps with orders on (0.155.0): question cards, plus text to an order pane (`send`) and one starter per project
+ * for a new order (`starters`). Orders need the cards' caller rule, so these caps exist only with a `CardsRule`:
+ * send and starters are never declared under the SDK's default caller check.
+ */
+export const ORDERS_CAPS = { history: true, asks: true, send: true, starters: true } as const;
+
+/** What the caller rule needs: the units that may act, and, for a test, the uid and a reader of `/proc/<pid>/cgroup`. */
 export interface CardsRule {
   units: readonly string[];
+  /** Orders on (0.155.0): the same rule also guards send and starters, and the caps are ORDERS_CAPS. */
+  isOrders?: boolean;
   /** darius's own uid; default: this process's. */
   uid?: number;
   /** Reads `/proc/<pid>/cgroup`; default: the file. A throw is a refusal. */
@@ -128,14 +142,20 @@ export function cardsCallerCheck(rule: CardsRule): (caller: CallerInfo) => boole
 /** The SDK's options for darius's core. */
 export interface AgentCoreOptions {
   hostName: string;
-  caps: typeof AGENT_CAPS | typeof CARDS_CAPS;
+  caps: typeof AGENT_CAPS | typeof CARDS_CAPS | typeof ORDERS_CAPS;
   tailLimit: number;
   warn: (line: string) => void;
 }
 
+/** The caps for a rule: none, read only; cards; cards and orders. */
+function capsOf(cards: CardsRule | undefined): AgentCoreOptions["caps"] {
+  if (cards === undefined) return AGENT_CAPS;
+  return cards.isOrders === true ? ORDERS_CAPS : CARDS_CAPS;
+}
+
 /** The SDK's options for darius's core: its name, the caps and a raw tail long enough for a long run. */
 export function coreOptions(warn: (line: string) => void, cards?: CardsRule): AgentCoreOptions {
-  return { hostName: HOST_NAME, caps: cards === undefined ? AGENT_CAPS : CARDS_CAPS, tailLimit: 1000, warn };
+  return { hostName: HOST_NAME, caps: capsOf(cards), tailLimit: 1000, warn };
 }
 
 /** A new core with no socket, for tests and for anything that brings its own transport. With `cards`, it declares asks. */
@@ -144,15 +164,24 @@ export function newCore(warn: (line: string) => void, cards?: CardsRule): Collie
 }
 
 /**
- * Opens the private socket at `socket` and serves a new core on it. Throws the SDK's error (bad folder mode, path
- * too long, ...). Read only, the SDK keeps its default `descendant` check. With `cards`, the caller rule is the
- * function of `cardsCallerCheck`: the SDK takes it on Bun on Linux only, and elsewhere the start throws an error
- * that names `callerCheck`.
+ * The SDK's open options for `socket`. Read only, the SDK keeps its default `descendant` check and the caps are
+ * history only. With `cards` (and with orders, which ride on the cards' rule), the caller rule is the function of
+ * `cardsCallerCheck` with the cards' units, for every act: answer, send and starter alike. No other path declares
+ * an act cap.
+ */
+export function openOptions(socket: string, warn: (line: string) => void, cards?: CardsRule): OpenOptions {
+  if (cards === undefined) return { ...coreOptions(warn), socket };
+  const callerCheck: CallerCheck = cardsCallerCheck(cards);
+  return { ...coreOptions(warn, cards), socket, callerCheck };
+}
+
+/**
+ * Opens the private socket at `socket` and serves a new core on it (`openOptions`). Throws the SDK's error (bad
+ * folder mode, path too long, ...). The SDK takes a caller rule on Bun on Linux only; elsewhere the start throws an
+ * error that names `callerCheck`.
  */
 export async function openAgentSdk(socket: string, warn: (line: string) => void, cards?: CardsRule): Promise<AgentSdk> {
-  if (cards === undefined) return openCollie({ ...coreOptions(warn), socket });
-  const callerCheck: CallerCheck = cardsCallerCheck(cards);
-  return openCollie({ ...coreOptions(warn, cards), socket, callerCheck });
+  return openCollie(openOptions(socket, warn, cards));
 }
 
 /** True when this runtime can run the caller rule at all: Bun on Linux (the SDK's own rule). */

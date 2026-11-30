@@ -839,7 +839,7 @@ test("the real SDK serves a socket: the probe says served with the host name and
   sdk.ready();
   try {
     const probe = await probeSocket(socket);
-    assert.deepEqual(probe, { served: true, hostName: "darius", ready: true, panes: 1, asks: false });
+    assert.deepEqual(probe, { served: true, hostName: "darius", ready: true, panes: 1, asks: false, send: false });
     assert.equal(agent.paneCount(), 1);
     assert.ok(agent.runIds().includes(seeded.run));
   } finally {

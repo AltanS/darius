@@ -20,6 +20,8 @@ export interface StatusNote {
   socket?: string;
   /** Question cards (0.152.0): whether this service declared them, and why not when it did not. */
   cards?: CardsNote;
+  /** Orders (0.155.0): whether this service declared send and starters, and why not when it did not. */
+  orders?: CardsNote;
   at: string;
   pid: number;
 }
@@ -47,6 +49,13 @@ function stateOf(value: string | undefined): StatusNote["state"] | undefined {
   return value === "serving" || value === "error" || value === "off" ? value : undefined;
 }
 
+/** `{ active, why? }` of the note, or undefined when it does not read. */
+function noteOf(value: JsonValue | undefined): CardsNote | undefined {
+  if (!isRecord(value) || (value.active !== true && value.active !== false)) return undefined;
+  const why = textOf(value.why);
+  return why === undefined ? { active: value.active } : { active: value.active, why };
+}
+
 /** The note in `file`, or null when there is none or it does not read. */
 export function readNote(file: string | undefined): StatusNote | null {
   if (file === undefined || !existsSync(file)) return null;
@@ -61,11 +70,10 @@ export function readNote(file: string | undefined): StatusNote | null {
     if (error !== undefined) note.error = error;
     const socket = textOf(parsed.socket);
     if (socket !== undefined) note.socket = socket;
-    const { cards } = parsed;
-    if (isRecord(cards) && (cards.active === true || cards.active === false)) {
-      const why = textOf(cards.why);
-      note.cards = why === undefined ? { active: cards.active } : { active: cards.active, why };
-    }
+    const cards = noteOf(parsed.cards);
+    if (cards !== undefined) note.cards = cards;
+    const orders = noteOf(parsed.orders);
+    if (orders !== undefined) note.orders = orders;
     return note;
   } catch {
     return null;

@@ -18,6 +18,11 @@
  *                            push for a held run. Cards are active only when the agent is on too, a unit is named,
  *                            and the SDK took the caller rule (status says why not)
  *
+ *   collie orders on|off|unset [--target <host>]
+ *                            orders from the phone (0.155.0): one `collie.orders` line in `_global` for this host, or
+ *                            for `--target` (a host id, or `*` for all hosts). `on` refuses unless question cards are on
+ *                            for that target with a unit: orders use the cards' caller rule for every act
+ *
  * A person's command, with the guards of `darius watch set`: no `audience`; set, on, off and unset refuse
  * --project (exit 2) and refuse while DARIUS_RUN or DARIUS_RUN_POLICY is set, and the gate denies the line
  * (src/harness/gate.ts, changesCollie). darius NEVER runs `collie durable attach` itself: the operator does.
@@ -33,12 +38,16 @@ import {
   chooseCollie,
   collieAgentView,
   MAX_UNITS,
+  ordersOnRefusal,
   readCollieAgent,
   readCollieCards,
+  readCollieOrders,
   setCollieAgent,
   setCollieCards,
+  setCollieOrders,
   UNIT_NAME,
   wantedCards,
+  wantedOrders,
   type CollieAgentView,
   type CollieCardsView,
   type CollieValue,
@@ -47,13 +56,14 @@ import { hostId } from "../core/ledger.ts";
 import { errorMessage } from "../runtime.ts";
 import { UsageError, type Command, type ParsedArgs } from "./registry.ts";
 
-const VERBS = "status | on | off | unset | cards";
+const VERBS = "status | on | off | unset | cards | orders";
 const VERB_FLAGS = new Map<string, readonly string[]>([
   ["status", []],
   ["on", ["all-hosts"]],
   ["off", ["all-hosts"]],
   ["unset", ["all-hosts"]],
   ["cards", ["all-hosts", "unit", "no-own-push"]],
+  ["orders", ["target"]],
 ]);
 /** What each verb writes: `unset` writes null. */
 const SET_VALUES = new Map<string, CollieValue | null>([
@@ -135,6 +145,34 @@ export function cardsStatus(input: { agent: CollieAgentView; cards: CollieCardsV
   return { ...base, active: false, why: noted ?? "the web service has not taken the cards yet (it reads the switch every 60 s)" };
 }
 
+/** What `status` says about orders: on or off, and why they are not active. */
+interface OrdersStatus {
+  value: CollieValue;
+  from: string;
+  active: boolean;
+  why: string | null;
+}
+
+/**
+ * Whether orders are active on this host, and why not: the switches first (orders on, and the cards wanted), then the
+ * web service (it serves, and the wire's hello declares send), then the service's note (the rule, the order core).
+ */
+export function ordersStatus(input: { agent: CollieAgentView; cards: CollieCardsView; orders: CollieAgentView; host: string; probe: Probe; note: StatusNote | null }): OrdersStatus {
+  const choice = chooseCollie(input.orders, input.host);
+  const base = { value: choice.value, from: choice.from };
+  const wanted = wantedOrders(input);
+  if (!wanted.orders) return { ...base, active: false, why: wanted.why };
+  if (!input.probe.served) return { ...base, active: false, why: "the web service does not serve the socket" };
+  if (input.probe.send === true) return { ...base, active: true, why: null };
+  const noted = input.note?.orders?.active === false ? input.note.orders.why : undefined;
+  return { ...base, active: false, why: noted ?? "the web service has not taken the orders yet (it reads the switch every 60 s)" };
+}
+
+function ordersWords(orders: OrdersStatus): string {
+  const setting = orders.value === "on" ? "on" : orders.from === "built-in" ? "off (nothing set)" : "off";
+  return orders.active ? `${setting}, active` : `${setting}, not active: ${orders.why ?? "unknown"}`;
+}
+
 async function statusVerb(args: ParsedArgs): Promise<number> {
   const host = hostId();
   const view = readCollieAgent();
@@ -146,6 +184,8 @@ async function statusVerb(args: ParsedArgs): Promise<number> {
   const note = probe.served ? null : liveNote(collieStatusPath());
   const command = socket === undefined ? null : attachCommand(socket);
   const cards = cardsStatus({ agent: view, cards: cardsView, host, probe, note: liveNote(collieStatusPath()) });
+  const ordersView = readCollieOrders();
+  const orders = ordersStatus({ agent: view, cards: cardsView, orders: ordersView, host, probe, note: liveNote(collieStatusPath()) });
   if (args.json) {
     printJson({
       ok: true,
@@ -161,6 +201,7 @@ async function statusVerb(args: ParsedArgs): Promise<number> {
       lastError: note?.state === "error" ? (note.error ?? null) : null,
       attach: command,
       cards: { ...cards, settings: { all: cardsView.all, hosts: cardsView.hosts } },
+      orders: { ...orders, settings: { all: ordersView.all, hosts: ordersView.hosts } },
     });
     return 0;
   }
@@ -170,6 +211,7 @@ async function statusVerb(args: ParsedArgs): Promise<number> {
   if (note?.state === "error" && note.error !== undefined) console.log(`! the web service could not open it: ${note.error}`);
   if (choice.value === "on" && !probe.served) console.log("! the agent is on, and the web service does not serve the socket: start it with systemctl --user restart darius-web, or darius serve");
   console.log(`question cards: ${cardsWords(cards)}`);
+  console.log(`orders: ${ordersWords(orders)}`);
   if (command !== null) console.log(`attach it to Collie, once, yourself: ${command}`);
   return 0;
 }
@@ -226,6 +268,49 @@ function cardsVerb(args: ParsedArgs): number {
   return 0;
 }
 
+// --- orders ---------------------------------------------------------------------------------
+
+/** The target of `collie orders`: `--target <host>` (a host id or `*`), else this host. */
+function ordersTarget(args: ParsedArgs): string {
+  const flag = args.flags.target;
+  if (flag === undefined) return hostId();
+  // A bare `--target` parses as true.
+  if (flag === true || flag === false || flag === "" || flag.length > 128 || /\s/u.test(flag)) throw new UsageError("collie orders --target takes a host id, or * for all hosts");
+  return flag;
+}
+
+function ordersVerb(args: ParsedArgs): number {
+  const sub = args.positional[1];
+  if (sub === undefined || !CARDS_VERBS.has(sub)) throw new UsageError("collie orders needs on, off or unset");
+  if (args.positional.length > 2) throw new UsageError(`collie orders ${sub} takes no argument`);
+  const value = CARDS_VERBS.get(sub) ?? null;
+  const target = ordersTarget(args);
+  // A run must not open a way to start runs from the phone.
+  if (isSet("DARIUS_RUN") || isSet("DARIUS_RUN_POLICY")) return refuse(args, "darius collie orders is for a person; a run does not open the phone to new runs");
+  if (value === "on") {
+    const refusal = ordersOnRefusal(readCollieCards(), target);
+    if (refusal !== undefined) return refuse(args, refusal);
+  }
+  try {
+    setCollieOrders({ target, value });
+  } catch (cause) {
+    return refuse(args, errorMessage(cause));
+  }
+  const where = target === ALL_HOSTS ? "all hosts" : `host ${target}`;
+  const message =
+    value === null
+      ? `The orders setting for ${where} is unset: ${target === ALL_HOSTS ? "a host with its own setting keeps it, the rest are off" : "this host takes the default for all hosts, else off"}.`
+      : value === "off"
+        ? `Orders are off for ${where}. The web service reads this within 60 s.`
+        : `Orders are on for ${where}: the phone can start and continue orders, with the cards' caller rule. They are active when the Collie agent and the question cards are active too. The web service reads this within 60 s.`;
+  if (args.json) {
+    printJson({ ok: true, target, value, message });
+    return 0;
+  }
+  console.log(`✓ ${message}`);
+  return 0;
+}
+
 // --- on, off, unset -------------------------------------------------------------------------
 
 function setVerb(args: ParsedArgs, value: CollieValue | null): number {
@@ -273,7 +358,7 @@ export function collieDoctorLines(input: { view?: CollieAgentView; host?: string
 
 export const collieCommand: Command = {
   name: "collie",
-  summary: "show runs in Collie as conversations, with question cards for held runs, for a person: status, on, off, unset, cards",
+  summary: "show runs in Collie as conversations, with question cards for held runs and orders from the phone, for a person: status, on, off, unset, cards, orders",
   usage: `collie ${VERBS.replaceAll(" | ", "|")}`,
   help: `usage: darius collie status|on|off|unset|cards
 
@@ -283,6 +368,7 @@ export const collieCommand: Command = {
   collie unset [--all-hosts] [--json]
   collie cards on --unit <name> [--unit <name>...] [--no-own-push] [--all-hosts] [--json]
   collie cards off|unset [--all-hosts] [--json]
+  collie orders on|off|unset [--target <host>] [--json]
 
 darius shows each unattended run in Collie as one conversation, through the durable agent SDK.
 The web service (darius serve) serves a private socket when the agent is on for this host.
@@ -290,6 +376,8 @@ Without question cards it is read only: nothing is asked or answered from the ph
 With cards on, a held run shows one card, and only a process in one of the named systemd
 units (the Collie service) may answer it. The answer takes the web app's path: darius saves
 it and starts the run again. Cards are off by default. See docs/collie.md.
+With orders on (they need question cards), the phone can start an order (a djinn in a new
+worktree) and talk to it, turn by turn. Only the cards' units may do so. Orders are off by default.
 darius never attaches itself to Collie. status prints the command you run once:
   collie durable attach darius --socket <path> --restart
 Without --all-hosts, on, off and unset change this host. With it, they change the default for all hosts.
@@ -299,6 +387,7 @@ A host's own setting wins over the default. With nothing set the agent is off. S
     if (verb === undefined || !VERB_FLAGS.has(verb)) throw new UsageError(`collie needs a verb: ${VERBS}`);
     checkFlags(args, verb);
     if (verb === "cards") return Promise.resolve(cardsVerb(args));
+    if (verb === "orders") return Promise.resolve(ordersVerb(args));
     if (verb === "status") {
       if (args.positional.length > 1) throw new UsageError("collie status takes no argument");
       return statusVerb(args);

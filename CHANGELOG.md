@@ -2,6 +2,14 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.155.0] - 2026-11-30
+
+### Added
+
+- **Talk to a djinn from the phone (Collie side of orders).** With orders on, the Collie agent shows one pane per open order of a project whose order ritual has its home on this host (last 7 days), with your texts, each ended run and the order's state. A text on an idle or failed order continues it; a starter per project, `New order: <project>`, opens a draft whose first text starts an order. The acts run in the background, so the agent never waits. See docs/collie.md, "Orders".
+- **`darius collie orders on|off|unset [--target <host>]`:** a third switch, a `collie.orders` line in `_global`, off by default. `on` refuses unless question cards are on for that host with a unit. `darius collie status` prints an `orders:` line, and `--json` has `orders`.
+- **Send and starters only with the cards' caller rule.** With orders active the caps are `history`, `asks`, `send` and `starters`, and every act passes the rule of the cards' units. Read only and cards only keep exactly their caps.
+
 ## [0.154.1] - 2026-11-30
 
 Rollout: update each host that runs rituals in the box. Nothing else changes.
