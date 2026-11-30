@@ -109,7 +109,7 @@ function readPolicyText(path: string): string {
 export function parseRunPolicy(text: string, path: string): RunPolicy {
   const parsed = parseJsonText(text, path);
   if (!isJsonRecord(parsed)) throw new Error(`${path}: not a JSON object`);
-  const { project, ritual, run, mode, may, hold, gate, result, grants, follow_up_of: followUpOf, cwd, on_hold: onHold } = parsed;
+  const { project, ritual, run, mode, may, hold, gate, result, grants, follow_up_of: followUpOf, cwd, on_hold: onHold, write_root: writeRoot } = parsed;
   const knownMode = MODES.find((candidate) => candidate === mode);
   if (!isJsonText(project) || !isJsonText(ritual) || !isJsonText(run) || knownMode === undefined) {
     throw new Error(`${path}: needs project, ritual, run and mode`);
@@ -133,6 +133,11 @@ export function parseRunPolicy(text: string, path: string): RunPolicy {
   if (cwd !== undefined) {
     if (!isJsonText(cwd) || !isAbsolute(cwd)) throw new Error(`${path}: cwd must be an absolute path`);
     policy.cwd = cwd;
+  }
+  // 0.155.0: the order's worktree. A bad value is an error, and the hook then denies every call.
+  if (writeRoot !== undefined) {
+    if (!isJsonText(writeRoot) || !isAbsolute(writeRoot)) throw new Error(`${path}: write_root must be an absolute path`);
+    policy.write_root = writeRoot;
   }
   return policy;
 }
