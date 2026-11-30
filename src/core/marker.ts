@@ -123,6 +123,15 @@
  * read-only, so a boxed run cannot choose its recipients. A host older than
  * 0.128.0 refuses the section, so update every host first.
  *
+ * `[orders]` (v = 3 only, 0.155.0) turns on orders for the project
+ * (src/core/orders.ts): `ritual = "<slug>"` names an on-demand ritual (no
+ * cadence) in mode act whose skill, policy, profile and box keys every order
+ * run uses; `base = "<branch>"` (optional) is where a new worktree starts,
+ * else the checkout's HEAD; `per_day = <n>` (optional, default 20) caps
+ * `order add` plus `order continue` per day. A ritual it does not name, one
+ * with a cadence, or one not in mode act is an error with its line. A host
+ * older than 0.155.0 refuses the section.
+ *
  * `notes` is advice for the prompt, not a gate, so a ritual that names a
  * `policy` may carry its own `notes` (0.58.0). The effective notes are the
  * policy's notes, a blank line, then the ritual's. `mode`, `may` and `hold`
@@ -288,7 +297,22 @@ export interface Marker {
    * `[]` means no mail. Absent when the key is: the host's default applies.
    */
   emailTo?: string[];
+  /** `[orders]` (v3 only, 0.155.0): orders are on, with this ritual's walls. Absent when the section is. */
+  orders?: MarkerOrders;
 }
+
+/** The `[orders]` table as parsed (0.155.0). */
+export interface MarkerOrders {
+  ritual: string;
+  base?: string;
+  /** `per_day`: at most this many `order add` plus `order continue` per day. */
+  perDay: number;
+  /** The `[orders]` header line, for messages. */
+  line: number;
+}
+
+/** `per_day` when the key is absent. */
+export const ORDERS_PER_DAY = 20;
 
 const KEYS: ReadonlySet<string> = new Set(["v", "project", "max_mode", "tz", "kinds", "icon"]);
 /** The longest emoji `icon`, in UTF-16 code units: room for a ZWJ family or a subdivision flag. */
@@ -311,6 +335,10 @@ const PROFILE_KEYS: ReadonlySet<string> = new Set(["harness", "model", "effort",
 const DEFAULTS_KEYS: ReadonlySet<string> = new Set(["ritual", "follow_up"]);
 const EMAIL_KEYS: ReadonlySet<string> = new Set(["to"]);
 const EMAIL_SECTION = "email";
+const ORDERS_SECTION = "orders";
+const ORDERS_KEYS: ReadonlySet<string> = new Set(["ritual", "base", "per_day"]);
+/** A branch name `base` may give: no space, no `..`, no leading `-`, nothing git refuses in a ref. */
+const BRANCH_TEXT = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)[A-Za-z0-9._/-]{1,200}(?<![./])$/u;
 const RITUAL_KEYS: ReadonlySet<string> = new Set([
   "title", "cadence", "anchor", "at", "tz", "from", "skill", "args", "timeout", "profile", "model", "max_turns",
   "policy", "mode", "may", "hold", "notes", "on_hold", "may_extra", "hold_extra",
@@ -879,16 +907,22 @@ function decodeSections(document: TomlDocument, file: string, marker: Marker): v
   const { lines, sectionLines } = document;
   const source: Source = { file, lines, sectionLines };
   const rituals: [string, Table][] = [];
+  let orders: Table | undefined;
   for (const [section, table] of Object.entries(document.sections)) {
     const at = { file, lines, prefix: section };
     const firstLine = lines[`${section}.${Object.keys(table)[0] ?? ""}`] ?? sectionLines[section];
     const isProfile = section.startsWith("profiles.");
     const isPolicy = section.startsWith("policies.");
     const isRitual = section.startsWith("rituals.");
-    if (!isProfile && !isPolicy && !isRitual && section !== "defaults" && section !== EMAIL_SECTION) {
+    if (!isProfile && !isPolicy && !isRitual && section !== "defaults" && section !== EMAIL_SECTION && section !== ORDERS_SECTION) {
       throw new Error(
-        `${where(file, firstLine)}: [${section}] is not a ${MARKER_FILE} section (known: [profiles.<name>], [defaults], [rituals.<slug>], [policies.<name>], [email])`,
+        `${where(file, firstLine)}: [${section}] is not a ${MARKER_FILE} section (known: [profiles.<name>], [defaults], [rituals.<slug>], [policies.<name>], [email], [orders])`,
       );
+    }
+    if (section === ORDERS_SECTION) {
+      if (marker.version !== REPO_VERSION) throw new Error(`${where(file, firstLine)}: [orders] needs v = ${String(REPO_VERSION)} at the top of ${MARKER_FILE}`);
+      orders = table;
+      continue;
     }
     if (section === EMAIL_SECTION) {
       if (marker.version !== REPO_VERSION) throw new Error(`${where(file, firstLine)}: [email] needs v = ${String(REPO_VERSION)} at the top of ${MARKER_FILE}`);
@@ -919,6 +953,35 @@ function decodeSections(document: TomlDocument, file: string, marker: Marker): v
   for (const [slug, table] of rituals) {
     marker.rituals.push(decodeRitual(slug, table, { source, policies: marker.policies, maxMode: marker.maxMode }));
   }
+  if (orders !== undefined) marker.orders = decodeOrders(orders, source, marker.rituals);
+}
+
+/**
+ * `[orders]` (0.155.0), after the rituals: `ritual` must name one of them,
+ * on demand (no cadence) and in mode act, since an order run edits files.
+ */
+function decodeOrders(table: Table, source: Source, rituals: readonly RepoRitual[]): MarkerOrders {
+  checkKeys(table, ORDERS_KEYS, { file: source.file, lines: source.lines, prefix: ORDERS_SECTION });
+  const header = source.sectionLines[ORDERS_SECTION] ?? 0;
+  const at = (key: string): string => where(source.file, source.lines[`${ORDERS_SECTION}.${key}`] ?? header);
+  const slug = table.ritual;
+  if (!isText(slug) || slug === "") throw new Error(`${where(source.file, header)}: [orders] needs ritual = "<slug>", an on-demand ritual in mode act`);
+  const ritual = rituals.find((one) => one.slug === slug);
+  if (ritual === undefined) throw new Error(`${at("ritual")}: [orders] ritual = "${slug}" names no [rituals.${slug}] table`);
+  if (ritual.cadence !== undefined) throw new Error(`${at("ritual")}: [orders] ritual "${slug}" has cadence = "${ritual.cadence}"; an order ritual runs on demand only, so remove its cadence`);
+  if (ritual.policy.mode !== "act") throw new Error(`${at("ritual")}: [orders] ritual "${slug}" is in mode ${ritual.policy.mode}; an order ritual needs mode "act"`);
+  const orders: MarkerOrders = { ritual: slug, perDay: ORDERS_PER_DAY, line: header };
+  const base = table.base;
+  if (base !== undefined) {
+    if (!isText(base) || !BRANCH_TEXT.test(base)) throw new Error(`${at("base")}: [orders] base must be a branch name, such as "main"`);
+    orders.base = base;
+  }
+  const perDay = table.per_day;
+  if (perDay !== undefined) {
+    if (!isPositiveInteger(perDay) || perDay > 1000) throw new Error(`${at("per_day")}: [orders] per_day must be a whole number from 1 to 1000`);
+    orders.perDay = perDay;
+  }
+  return orders;
 }
 
 /**

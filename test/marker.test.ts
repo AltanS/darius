@@ -14,6 +14,7 @@ import { appendLine, hostId, readLedger } from "../src/core/ledger.ts";
 import { linksFile, readLinks, writeLink } from "../src/core/links.ts";
 import { definitionHash, findMarker, isAboveCap, readMarker, resolvedLines, resolvedPolicy, shellOperatorIn, type Marker, type RepoRitual } from "../src/core/marker.ts";
 import { DEFAULT_KINDS } from "../src/core/kinds.ts";
+import { ordersConfigOf } from "../src/core/orders.ts";
 import { ownedKinds, resolveProject } from "../src/core/paths.ts";
 import type { Document, LedgerLine, Ritual } from "../src/core/model.ts";
 import { openProject } from "../src/core/store.ts";
@@ -356,7 +357,7 @@ const V3_ERRORS: readonly (readonly [string, string, RegExp])[] = [
   ["tz below v3", 'v = 2\nproject = "ws"\ntz = "UTC"\n', /:3: tz needs v = 3/u],
   ["rituals below v3", `v = 2\nproject = "ws"\n${RITUAL}`, /:4: \[rituals\.daily\] needs v = 3/u],
   ["policies below v3", 'v = 2\nproject = "ws"\n[policies.p]\nmode = "off"\n', /:4: \[policies\.p\] needs v = 3/u],
-  ["unknown section", v3("[runner]\nx = \"y\"\n"), /:6: \[runner\] is not a \.darius\.toml section \(known: \[profiles\.<name>\], \[defaults\], \[rituals\.<slug>\], \[policies\.<name>\], \[email\]\)/u],
+  ["unknown section", v3("[runner]\nx = \"y\"\n"), /:6: \[runner\] is not a \.darius\.toml section \(known: \[profiles\.<name>\], \[defaults\], \[rituals\.<slug>\], \[policies\.<name>\], \[email\], \[orders\]\)/u],
   ["unknown ritual key", v3(`${RITUAL}dir = "x"\n`), /:9: unknown key "dir"/u],
   ["unknown policy key", v3('[policies.p]\nmode = "off"\nfoo = 1\n'), /:7: unknown key "foo"/u],
   ["uppercase slug", v3(RITUAL.replace("daily", "Daily")), /:5: \[rituals\.Daily\]: a ritual slug is/u],
@@ -427,6 +428,37 @@ const V3_ERRORS: readonly (readonly [string, string, RegExp])[] = [
 
 for (const [name, text, expected] of V3_ERRORS) {
   test(`v3 error: ${name}`, () => {
+    assert.throws(() => readMarker(checkout(text)), expected);
+  });
+}
+
+// --- [orders] (0.155.0) -----------------------------------------------------------------
+
+const DJINN = '[rituals.djinn]\ntitle = "Djinn"\nskill = "djinn"\nmode = "act"\n';
+
+test("v3 [orders]: the ritual, the base and per_day; per_day defaults to 20", () => {
+  const full = readMarker(checkout(v3(`${DJINN}[orders]\nritual = "djinn"\nbase = "main"\nper_day = 5\n`)));
+  assert.deepEqual(full?.orders, { ritual: "djinn", base: "main", perDay: 5, line: 9 });
+  assert.deepEqual(ordersConfigOf(full ?? null), { ritual: "djinn", base: "main", perDay: 5 });
+  const bare = readMarker(checkout(v3(`[orders]\nritual = "djinn"\n${DJINN}`)));
+  assert.deepEqual(bare?.orders, { ritual: "djinn", perDay: 20, line: 5 }, "the section may come before the ritual");
+  assert.equal(readMarker(checkout(v3(DJINN)))?.orders, undefined);
+  assert.equal(ordersConfigOf(null), undefined);
+});
+
+const ORDER_ERRORS: readonly (readonly [string, string, RegExp])[] = [
+  ["no ritual key", v3(`${DJINN}[orders]\nbase = "main"\n`), /:9: \[orders\] needs ritual = "<slug>"/u],
+  ["an unknown ritual", v3(`${DJINN}[orders]\nritual = "nope"\n`), /:10: \[orders\] ritual = "nope" names no \[rituals\.nope\] table/u],
+  ["a ritual with cadence", v3(`${RITUAL}mode = "act"\n[orders]\nritual = "daily"\n`), /:11: \[orders\] ritual "daily" has cadence = "1d"/u],
+  ["a report ritual", v3('[rituals.djinn]\ntitle = "D"\nskill = "djinn"\nmode = "report"\n[orders]\nritual = "djinn"\n'), /:10: \[orders\] ritual "djinn" is in mode report; an order ritual needs mode "act"/u],
+  ["an unknown key", v3(`${DJINN}[orders]\nritual = "djinn"\npolicy = "x"\n`), /:11: unknown key "policy"/u],
+  ["a bad base", v3(`${DJINN}[orders]\nritual = "djinn"\nbase = "-x"\n`), /:11: \[orders\] base must be a branch name/u],
+  ["a bad per_day", v3(`${DJINN}[orders]\nritual = "djinn"\nper_day = 0\n`), /:11: \[orders\] per_day must be a whole number/u],
+  ["below v3", 'v = 2\nproject = "ws"\n[orders]\nritual = "djinn"\n', /:4: \[orders\] needs v = 3/u],
+];
+
+for (const [name, text, expected] of ORDER_ERRORS) {
+  test(`v3 [orders] error: ${name}`, () => {
     assert.throws(() => readMarker(checkout(text)), expected);
   });
 }

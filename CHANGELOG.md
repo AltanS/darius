@@ -2,6 +2,12 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.155.0] - 2026-11-30
+
+### Added
+
+- **Orders: a djinn you can talk to.** (In progress.)
+
 ## [0.154.1] - 2026-11-30
 
 Rollout: update each host that runs rituals in the box. Nothing else changes.

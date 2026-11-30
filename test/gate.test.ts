@@ -27,6 +27,7 @@ import {
   normalizeGrant,
   readsKeyVariable,
   isProtocolCommand,
+  isInWriteRoot,
   secretPaths,
   shellRuleRegex,
   splitShell,
@@ -660,6 +661,34 @@ test("a write tool may write a scratch file under /tmp, nothing else", () => {
   const base = { mode: "report" as const, hold: [], may: [] };
   assert.deepEqual(disallowedTools(base, "skip"), ["NotebookEdit", "WebFetch", "WebSearch", "Agent"]);
   assert.deepEqual(disallowedTools(base, "gated"), ["Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch"], "gated runs keep the write tools off");
+});
+
+// --- write root of an order run (0.155.0) ----------------------------------------------
+
+test("an order run's write tool may write inside its worktree, nothing else", () => {
+  const root = "/data/darius-orders/p/o-20261130-ab12";
+  const full = policy({ gate: "full", write_root: root, cwd: root });
+  const write = (path: string, cwd: string | null = root, runPolicy = full): string =>
+    verdict(cwd === null ? { class: "write", name: "Edit", path } : { class: "write", name: "Edit", path, cwd }, runPolicy);
+  assert.equal(write(`${root}/src/a.ts`), "allow", "inside");
+  assert.equal(write(`${root}/README.md`), "allow", "inside, at the top");
+  assert.equal(write("src/a.ts"), "allow", "relative, against the call's cwd");
+  assert.equal(write("b.ts", `${root}/src`), "allow", "relative, from a folder below the root");
+  for (const outside of [root, `${root}/`, `${root}x/a.ts`, "/data/darius-orders/p/other/a.ts", "/srv/checkout/a.ts", "/home/u/.bashrc"]) {
+    assert.equal(write(outside), "deny", outside);
+  }
+  for (const climb of [`${root}/../o-20261130-zz99/a.ts`, `${root}/src/../../x`, "../x", `${root}/src/..`]) assert.equal(write(climb), "deny", climb);
+  for (const guard of [".git/config", ".git", "sub/.git/hooks/pre-commit", ".claude/settings.json", ".darius.toml", "pkg/.mcp.json"]) {
+    assert.equal(write(`${root}/${guard}`), "deny", guard);
+    assert.equal(write(guard), "deny", `relative ${guard}`);
+  }
+  assert.equal(write("src/a.ts", null), "deny", "a relative path without a cwd");
+  assert.equal(write("src/a.ts", "/srv/checkout"), "deny", "a relative path from a cwd outside the root");
+  assert.equal(write(`${root}/a.ts`, root, policy({ gate: "full", cwd: root })), "deny", "no write_root");
+  assert.equal(write(`${root}/a.ts`, root, policy({ gate: "full", write_root: root, mode: "report" })), "deny", "report mode");
+  assert.equal(write("/tmp/scratch.txt"), "allow", "the scratch rule stays");
+  assert.match(decide({ class: "write", name: "Write", path: "/srv/checkout/a.ts", cwd: root }, full) ?? "", /write files only under \/tmp/u);
+  assert.equal(isInWriteRoot(`${root}/a`, { root: "relative/root" }), false, "a relative root is never a root");
 });
 
 // --- grants (0.46.0) -------------------------------------------------------------------

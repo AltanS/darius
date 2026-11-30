@@ -80,6 +80,13 @@ export interface RunPolicy {
    * approved for one checkout, and a `cd` must not move it elsewhere.
    */
   cwd?: string;
+  /**
+   * The order's worktree (0.155.0), an absolute real path. darius sets it only
+   * for a run of an order (src/runner/orders.ts): a write tool may then write
+   * a file strictly inside it (isInWriteRoot). The run cannot change it:
+   * policy.json is in the run dir, read-only in the box.
+   */
+  write_root?: string;
 }
 
 export type GateScope = "shell" | "full";
@@ -285,6 +292,25 @@ const REDIRECT_TARGET = /^(?:\/dev\/null|\/tmp\/[\w.,+=@%:/-]+)$/u;
  */
 export function isScratchPath(path: string): boolean {
   return path.startsWith("/tmp/") && path.length > "/tmp/".length && !path.split("/").includes("..") && !path.includes("\0");
+}
+/** The names a write tool never writes below a write root, as a path segment: the box keeps them read-only too. */
+const WRITE_ROOT_GUARDS: ReadonlySet<string> = new Set([".git", ".claude", ".darius.toml", ".mcp.json"]);
+
+/**
+ * True when a write tool's `path` lies strictly inside the order's worktree
+ * `root` (0.155.0): made absolute against the call's `cwd`, with no `..`
+ * step, no NUL, and no `.git`, `.claude`, `.darius.toml` or `.mcp.json`
+ * segment below the root. A relative path without a cwd is never inside.
+ */
+export function isInWriteRoot(path: string, at: { root: string; cwd?: string | undefined }): boolean {
+  const { root, cwd } = at;
+  if (!isAbsolute(root) || path === "" || path.includes("\0")) return false;
+  if (path.split("/").includes("..")) return false;
+  if (!isAbsolute(path) && (cwd === undefined || !isAbsolute(cwd) || cwd.split("/").includes(".."))) return false;
+  const full = resolve(cwd ?? "/", path);
+  const top = resolve(root);
+  if (!full.startsWith(`${top}/`)) return false;
+  return full.slice(top.length + 1).split("/").every((segment) => segment !== "" && !WRITE_ROOT_GUARDS.has(segment));
 }
 /** Where a redirection target ends. */
 const TARGET_END = /[\s;&|<>()]/u;
@@ -1529,6 +1555,8 @@ function decideTool(call: ToolCall, policy: RunPolicy): GateDecision {
       return ALLOW;
     case "write":
       if (call.path !== undefined && isScratchPath(call.path)) return ALLOW;
+      // 0.155.0: an order run writes its own worktree; report mode never writes there.
+      if (policy.write_root !== undefined && policy.mode !== "report" && call.path !== undefined && isInWriteRoot(call.path, { root: policy.write_root, cwd: call.cwd })) return ALLOW;
       return deny(`unattended runs write files only under /tmp (${call.name} ${clip(call.path ?? "without a path")}); put proposed changes in the findings`);
     case "agent":
       return decideSubagent(call, policy);
