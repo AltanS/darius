@@ -12,7 +12,7 @@ import { decide } from "../src/harness/gate.ts";
 
 const ROOT = "/work/orders/demo/o-20261130-abcd";
 
-function policyText(extra: Record<string, unknown>): string {
+function policyText(extra: { write_root?: string | number }): string {
   return JSON.stringify({ v: 1, project: "demo", ritual: "order-djinn", run: "r1", mode: "act", may: [], hold: [], gate: "full", ...extra });
 }
 
