@@ -29,6 +29,10 @@
  * One notice says what happened. A card whose hold was answered elsewhere (web app, CLI) or that is no longer held
  * is closed with `decideAsk`. After a restart `rebuild()` raises the cards of every still-held, unanswered run again,
  * with the same ids, before the service calls `ready()`.
+ *
+ * ORDERS (0.155.0, `orders` given): a second set of panes in the same tabs, one per open order, with a starter per
+ * project for a new order (src/collie/order-panes.ts). The agent only calls it in `discover()` and `poll()`, so
+ * `rebuild()` lays out the order panes before `ready()` too, and no new timer exists.
  */
 
 import { writeFileSync } from "node:fs";
@@ -72,6 +76,13 @@ export interface CardHooks {
   answer: (request: HeldAnswerRequest) => Promise<HeldAnswerOutcome<ResumeOutcome>>;
 }
 
+/** More panes the agent lays out in its own ticks: the order panes (0.155.0, src/collie/order-panes.ts). */
+export interface PaneSet {
+  discover(): void;
+  poll(): void;
+  paneCount(): number;
+}
+
 export interface AgentOptions {
   workspace: WorkspaceHandle;
   host: string;
@@ -80,6 +91,8 @@ export interface AgentOptions {
   log?: (line: string) => void;
   /** Question cards: given only when they are active (both switches on, a unit named, the caller rule taken). */
   cards?: CardHooks;
+  /** Order panes: given only when orders are active (cards active, the orders switch on, an order core). */
+  orders?: PaneSet;
 }
 
 /** The most cards one hold gets: the first, and the raises after an answer that was not usable or not saved. */
@@ -282,6 +295,16 @@ export class CollieAgent {
     // A pane whose run has no pane any more goes: the run ended 60 s ago, was acknowledged, has a newer run or is 48 hours old, or it is gone from the store.
     for (const id of this.live.keys()) if (!keepIds.has(id)) this.drop(id);
     for (const run of keep) if (!this.live.has(run.run)) this.open(run);
+    this.guardOrders("discover", () => this.opts.orders?.discover());
+  }
+
+  /** The order panes fail on their own: a throw there must not stop the run panes. */
+  private guardOrders(what: string, run: () => void): void {
+    try {
+      run();
+    } catch (cause) {
+      this.opts.log?.(`collie: orders ${what}: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
   }
 
   private open(run: AgentRun): void {
@@ -343,6 +366,7 @@ export class CollieAgent {
         this.opts.log?.(`collie: cannot read run ${id}: ${cause instanceof Error ? cause.message : String(cause)}`);
       }
     }
+    this.guardOrders("poll", () => this.opts.orders?.poll());
   }
 
   private emit(pane: LivePane, items: readonly ChatItem[]): void {

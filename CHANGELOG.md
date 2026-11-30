@@ -14,6 +14,9 @@ Rollout: update every host before a `.darius.toml` gets an `[orders]` table: an 
 - **One active order per workspace.** While a run of the order ritual is open or held, other orders wait as queued; when a run ends, the same process starts the oldest queued one. `order add` and `order continue` start the work as a transient user unit with the timer's PATH (else a detached process with a log) and answer at once; `--wait` runs it in the terminal.
 - **Keys and a daily limit.** `--key K` answers a repeated request with the same order and `replayed: true`, and writes nothing. `per_day` caps `order add` plus `order continue` per day.
 - **Ledger lines** `order.created`, `order.said`, `order.committed`, `order.closed`, and an optional `order` on `run.started`.
+- **Talk to a djinn from the phone (Collie side of orders).** With orders on, the Collie agent shows one pane per open order of a project whose order ritual has its home on this host (last 7 days), with your texts, each ended run and the order's state. A text on an idle or failed order continues it; a starter per project, `New order: <project>`, opens a draft whose first text starts an order. The acts run in the background, so the agent never waits. See docs/collie.md, "Orders".
+- **`darius collie orders on|off|unset [--target <host>]`:** a third switch, a `collie.orders` line in `_global`, off by default. `on` refuses unless question cards are on for that host with a unit. `darius collie status` prints an `orders:` line, and `--json` has `orders`.
+- **Send and starters only with the cards' caller rule.** With orders active the caps are `history`, `asks`, `send` and `starters`, and every act passes the rule of the cards' units. Read only and cards only keep exactly their caps.
 
 ### Changed
 

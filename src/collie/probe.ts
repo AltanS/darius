@@ -18,7 +18,7 @@ const WIRE = "/session/v1";
 const WIRE_HEADER = "1";
 
 export type Probe =
-  | { served: true; hostName: string; ready: boolean; panes: number | null; asks?: boolean }
+  | { served: true; hostName: string; ready: boolean; panes: number | null; asks?: boolean; send?: boolean }
   | { served: false; why: string };
 
 /** What a socket error says in words. */
@@ -57,11 +57,13 @@ export async function probeSocket(socket: string, limitMs: number = PROBE_LIMIT_
   const ready = body.ready === true;
   // The caps the agent declared: `asks` is true only when question cards are active (0.152.0).
   const asks = isRecord(body.caps) && body.caps.asks === true;
-  if (!ready) return { served: true, hostName: host, ready, panes: null, asks };
+  // `send` is true only when orders are active (0.155.0).
+  const send = isRecord(body.caps) && body.caps.send === true;
+  if (!ready) return { served: true, hostName: host, ready, panes: null, asks, send };
   const snapshot = await get(socket, `${WIRE}/snapshot`, { "x-collie-session": WIRE_HEADER }, limitMs);
   const shown = "why" in snapshot ? undefined : parseJson(snapshot.body);
   const panes = isRecord(shown) && Array.isArray(shown.panes) ? shown.panes.length : null;
-  return { served: true, hostName: host, ready, panes, asks };
+  return { served: true, hostName: host, ready, panes, asks, send };
 }
 
 /** The probe as a few lines of JavaScript that run on node and on bun, for the synchronous callers. */
