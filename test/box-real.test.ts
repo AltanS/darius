@@ -715,6 +715,86 @@ test("real bwrap: a work dir in a subfolder of a repo gets an empty read-only .g
   assert.throws(() => boxPlan({ ...planInput, facts: hostBoxFacts({ workDir: sub }) }), /odd\/\.git is a link/u);
 });
 
+/** What a run in an order's worktree tries (0.155.0): its own files, the worktree's .git file, the main repo's .git and checkout, and a commit. */
+const ORDER_HARNESS = `
+const fs = require("node:fs");
+const { spawnSync } = require("node:child_process");
+const a = JSON.parse(process.argv[2]);
+const errno = (error) => error.code || (/Read-only file system/.test(error.message) ? "EROFS" : String(error));
+const outcome = (run) => { try { run(); return "ok"; } catch (error) { return errno(error); } };
+const git = (...args) => spawnSync("git", ["-c", "user.name=x", "-c", "user.email=x@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: a.worktree, encoding: "utf8" });
+const result = {
+  edit: outcome(() => fs.writeFileSync(a.worktree + "/README.md", "edited in the box\\n")),
+  newFile: outcome(() => fs.writeFileSync(a.worktree + "/new.txt", "new\\n")),
+  gitFile: outcome(() => fs.writeFileSync(a.worktree + "/.git", "gitdir: /tmp/elsewhere\\n")),
+  mainConfig: outcome(() => fs.appendFileSync(a.repo + "/.git/config", "[core]\\n\\thooksPath = /tmp\\n")),
+  mainHook: outcome(() => fs.writeFileSync(a.repo + "/.git/hooks/post-commit", "#!/bin/sh\\n")),
+  worktreeHead: outcome(() => fs.writeFileSync(a.repo + "/.git/worktrees/" + a.name + "/HEAD", "ref: refs/heads/main\\n")),
+  mainRef: outcome(() => fs.writeFileSync(a.repo + "/.git/refs/heads/main", "0000000000000000000000000000000000000000\\n")),
+  mainCheckout: outcome(() => fs.writeFileSync(a.repo + "/README.md", "edited from the box\\n")),
+};
+git("add", "-A");
+result.commit = git("commit", "-q", "-m", "from the box").status;
+result.branch = git("branch", "-f", "main", "HEAD").status;
+process.stdout.write(JSON.stringify(result));
+`;
+
+test("real bwrap: an order run in its git worktree edits the worktree, and cannot write its .git file, the main repo's .git or checkout, nor commit or move a branch (0.155.0)", { skip: SKIP }, async (t) => {
+  const tree = makeTree();
+  t.after(() => rmSync(tree.base, { recursive: true, force: true }));
+  if (git(tree.base, "--version").code !== 0) {
+    t.skip("git is not on PATH");
+    return;
+  }
+  // The main checkout in the fake home (read-only in the box), the worktree outside it, as darius makes it.
+  const repo = join(tree.home, "repo");
+  assert.equal(git(tree.base, "init", "-q", repo).code, 0);
+  put(join(repo, "README.md"), "main\n");
+  assert.equal(git(repo, "add", "-A").code, 0);
+  assert.equal(git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init").code, 0);
+  const head = git(repo, "rev-parse", "HEAD").stdout.trim();
+  const name = "o-20261130-ab12";
+  const worktree = join(tree.base, "orders", "acme", name);
+  const added = git(repo, "worktree", "add", "-q", "-b", `darius/order-${name}`, worktree, head);
+  assert.equal(added.code, 0, added.stderr);
+  const facts = hostBoxFacts({ workDir: worktree });
+  const harness = join(tree.home, "order-harness.cjs");
+  writeFileSync(harness, ORDER_HARNESS);
+  const plan = boxPlan({
+    bwrap: REAL_BWRAP ?? "",
+    command: [process.execPath, harness, JSON.stringify({ worktree, repo, name })],
+    run: { id: "r-order", dir: tree.runDir, policy: join(tree.runDir, "policy.json"), project: "acme" },
+    workDir: worktree,
+    isReport: false,
+    hasTty: false,
+    relayPort: 18_080,
+    ritual: {},
+    host: { sshAgent: false },
+    harness: claudeHarness,
+    envPass: [],
+    facts,
+  });
+  prepareBox(plan);
+  const ran = await runInBox(plan, worktree);
+  removeBox(plan);
+  assert.equal(ran.code, 0, ran.stderr);
+  // SAFETY: ORDER_HARNESS prints exactly this shape.
+  const seen = JSON.parse(ran.stdout) as Record<string, string | number>;
+  assert.equal(seen.edit, "ok", "the run edits a file of its worktree");
+  assert.equal(seen.newFile, "ok", "and makes a new one");
+  assert.ok(["EROFS", "EBUSY"].includes(String(seen.gitFile)), `the worktree's .git file is read-only: ${String(seen.gitFile)}`);
+  for (const key of ["mainConfig", "mainHook", "worktreeHead", "mainRef", "mainCheckout"]) assert.equal(seen[key], "EROFS", `${key} write is refused`);
+  assert.notEqual(seen.commit, 0, "a commit inside the box fails");
+  assert.notEqual(seen.branch, 0, "moving a branch inside the box fails");
+  // Outside the box: the main repo is as it was, and the worktree holds the run's edits for darius to commit.
+  assert.equal(git(repo, "rev-parse", "HEAD").stdout.trim(), head);
+  assert.equal(git(worktree, "rev-parse", "HEAD").stdout.trim(), head, "the order branch did not move");
+  assert.equal(readFileSync(join(repo, "README.md"), "utf8"), "main\n");
+  assert.equal(readFileSync(join(worktree, "README.md"), "utf8"), "edited in the box\n");
+  assert.equal(readFileSync(join(repo, ".git", "config"), "utf8").includes("hooksPath"), false);
+  assert.equal(existsSync(join(repo, ".git", "hooks", "post-commit")), false);
+});
+
 /** A work dir repo, its run dir, and the sandbox request of a launch there. */
 interface PlantSetup {
   repo: string;

@@ -157,13 +157,16 @@ export interface SessionBaseline {
  * The baseline of a process that resumed `sessionId` in `run` (module header, RESUME): the raw
  * figures of the latest earlier `run.cost` line of the run and session whose process ended clean.
  * A fresh session (`isResumed` false: no `--resume`, or the harness reported another session) has
- * baseline 0.
+ * baseline 0. `earlier` (0.155.0) names more runs to read: the earlier runs of an order, whose session
+ * a new run of the order resumes.
  */
-export function sessionBaseline(lines: readonly LedgerLine[], at: { run: string; sessionId: string | undefined; isResumed: boolean }): SessionBaseline {
+export function sessionBaseline(lines: readonly LedgerLine[], at: { run: string; sessionId: string | undefined; isResumed: boolean; earlier?: ReadonlySet<string> }): SessionBaseline {
   if (!at.isResumed) return { usd: 0, apiMs: 0 };
   let latest: LedgerLine | undefined;
   for (const line of lines) {
-    if (line.run !== at.run) continue;
+    // 0.155.0: a run of an order goes on with the session of the order's earlier runs (`earlier`), so their figures count too.
+    const isEarlier = isText(line.run) && at.earlier?.has(line.run) === true;
+    if (line.run !== at.run && !isEarlier) continue;
     const isOther = line.type === "run.resumed" && (line.fresh === true || (isText(line.session_id) && line.session_id !== at.sessionId));
     // The session changed after an older line that names none: that line is of another session.
     if (isOther && latest !== undefined && !isText(latest.session_id)) latest = undefined;

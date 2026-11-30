@@ -59,6 +59,8 @@ export type SkipReason =
   | "no-login"
   /** Three equal failures stopped the ritual on this host (0.150.0). Not a failing skip: the candle is the notice, the timer stays quiet, the daily digest lists it, a person who asks gets exit 1. */
   | "ritual-blocked"
+  /** The `[orders]` ritual runs only for an order, in the order's worktree (0.155.0): a run of it by hand would edit the main checkout. */
+  | "order-only"
   | "error";
 
 /** How a started run ended, read back from the ledger after `claude` exited. */
@@ -113,6 +115,10 @@ export interface RitualEntry {
   failure?: string;
   /** The one word for why the runner failed this run (0.150.0, `RunReason` in src/runner/failure.ts); on every entry whose run the runner failed. */
   runReason?: RunReason;
+  /** The order the run worked on (0.155.0, src/core/orders.ts). */
+  order?: string;
+  /** The commit darius made on the order's branch after the run; absent when the run changed nothing. */
+  commit?: string;
 }
 
 export interface ProjectEntry {

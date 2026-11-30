@@ -84,6 +84,15 @@
  *      blocks the ritual and lights its candle.
  *   6. Release the lease, sync again.
  *
+ * A run of an order (0.155.0, option `order`, src/runner/orders.ts) takes the
+ * same path in the order's git worktree: the worktree is the work dir, the
+ * prompt has an `## Order` section, policy.json names the worktree as
+ * `write_root`, and the run goes on with the order's last session when this
+ * host still has it. After the run, outside the box and after the plants
+ * check, darius commits what changed on the order's branch. A resume of an
+ * order run works in the same worktree. The order ritual never runs outside
+ * an order (`order-only`): it would edit the main checkout.
+ *
  * A run's id is minted here the same way src/cli/run.ts mints it: a ulid
  * carried as the `run` payload field (see that file's header). `run now`
  * and `run resume` take the same path (options `now` and `resume`); a
@@ -92,7 +101,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { behindLine, checkBehind, writeBehindRecord, type BehindCheck } from "../core/checkout-behind.ts";
@@ -107,6 +116,7 @@ import type { FetchImpl } from "../core/key-providers.ts";
 import { appendLine, hostId, ledgerStamp, readLedger, type LedgerLineInput } from "../core/ledger.ts";
 import { takeLease, type LeaseOutcome } from "../core/lease.ts";
 import { isAboveCap, MARKER_FILE, type Marker, type RepoRitual } from "../core/marker.ts";
+import { ORDER_COMMITTED, orderView, pendingTurns, type OrderView } from "../core/orders.ts";
 import type { Document, JsonValue, LedgerLine, Profile, ProfileFields, Ritual, SurfaceId } from "../core/model.ts";
 import { projectDir } from "../core/paths.ts";
 import { reconcileProject, skillDirty, skillFolder } from "../core/reconcile.ts";
@@ -140,8 +150,9 @@ import { acknowledgeRun, recordHold } from "./hold.ts";
 import { classifyFailure, decideReason, isRitualLevel, type FailureClass, type RunReason } from "./failure.ts";
 import { boxLogin, boxSecretInput, decideLogin, harnessEnv, HARNESS_PROVIDER, loginDrops, loginKey, recordLoginFailure, runLimitUsd, settleLogin, type LoginDecision, type LoginFrom, type PassedOver, type RunLogin } from "./login.ts";
 import { withRunSandbox, type RunSandbox, type SandboxRequest } from "./box-launch.ts";
-import { buildEnv, followUpRitual, gateCommand, preflightGate, writeRunFiles, type PromptInput } from "./launch.ts";
+import { buildEnv, fenced, followUpRitual, gateCommand, preflightGate, writeRunFiles, type OrderPrompt, type PromptInput } from "./launch.ts";
 import { readSessionNote, resumeMessage, writeSessionNote } from "./resume.ts";
+import { commitOrderRun } from "./order-git.ts";
 import { boxMissingDetail, boxMissingTools, missingTools, namedTools } from "./tools.ts";
 import { blockAfterFailure, sendBlockNotice } from "./ritual-block.ts";
 import { beginWatch, endWatch, noteSession, recordRunInfo, type WatchLaunch } from "./watch.ts";
@@ -180,6 +191,14 @@ export interface RunDueOptions {
    */
   followUp?: FollowUp;
   /**
+   * `darius order work` (0.155.0): a new run of ritual `only` (the
+   * `[orders]` ritual) for order `id`, in its worktree `cwd`. `text` is what
+   * the operator said since the last run; `sessionId` the session of the
+   * order's last run, which the run goes on with when the harness still has
+   * it. Pass `now: {}` with it: the checks of `now` apply.
+   */
+  order?: OrderRunOption;
+  /**
    * Called with the run id right after `run.started` is written (0.69.0), or
    * `run.resumed` (0.80.0). `darius run follow-up`, `run now` and `run resume`
    * print it, so the web page that started it, here or over ssh, learns the
@@ -191,6 +210,14 @@ export interface RunDueOptions {
    * and its `[remote]`. `fetchImpl` answers the live key check after a rejected key (0.146.0).
    */
   inject?: { cfg: Config | null; s3: S3 | null; fetchImpl?: FetchImpl };
+}
+
+/** What `darius order work` hands run-due for one run of an order (0.155.0). */
+export interface OrderRunOption {
+  id: string;
+  cwd: string;
+  text: string;
+  sessionId?: string;
 }
 
 // --- run view: what the ledger says about one run -----------------------------
@@ -551,7 +578,7 @@ function loginLineFields(target: Pick<RunTarget, "login" | "loginFrom" | "passed
 /** Appends run.started under the project lock, or returns the open run that blocks it. */
 function startRun(
   ctx: ProjectContext,
-  target: { doc: Document<Ritual>; run: string; policySha: string; skillHash?: string | undefined; answersRead: readonly string[]; isRitualOff: boolean; login: LoginLineFields },
+  target: { doc: Document<Ritual>; run: string; policySha: string; skillHash?: string | undefined; answersRead: readonly string[]; isRitualOff: boolean; login: LoginLineFields; order?: string | undefined },
 ): { run: string } | { blockedBy: string } {
   const { doc, run, policySha } = target;
   return ctx.project.withLock(() => {
@@ -567,6 +594,8 @@ function startRun(
     if (target.isRitualOff) line.sandbox = "off";
     // 0.147.0: the login, where its order came from, and the sources passed over (left out when none).
     Object.assign(line, target.login);
+    // 0.155.0: the order this run works on. Left out otherwise, so a line reads as before.
+    if (target.order !== undefined) line.order = target.order;
     const { followUp } = ctx.options;
     if (followUp !== undefined) {
       line.follow_up_of = followUp.parent;
@@ -889,6 +918,19 @@ interface RunTarget {
   watch: WatchDecision;
   /** The Collie agent is on for this host (0.149.0, src/collie/switch.ts): a headless run's transcript must be known. */
   collie: boolean;
+  /** The order this run works on (0.155.0); absent for every other run. */
+  order?: OrderTarget;
+}
+
+/** A run of an order (0.155.0): the order as the ledger has it, and its worktree. */
+interface OrderTarget {
+  view: OrderView;
+  /** The worktree as a real path: the run's work dir and the gate's `write_root`. */
+  root: string;
+  /** What the operator said since the order's last run; empty for a resume of a held order run. */
+  text: string;
+  /** The session to go on with, when `darius order work` names one. */
+  sessionId?: string;
 }
 
 /** True when the run's transcript must be known (0.149.0): a viewer is on, or the Collie agent is on and the run is headless. */
@@ -926,6 +968,58 @@ function resumePlan(ctx: ProjectContext, target: RunTarget, harness: Resolution[
   const view = viewRun(readLedger(ctx.project), run);
   const message = resumeMessage({ run, slug: doc.header.slug, view, isFresh: sessionId === undefined });
   return sessionId === undefined ? { message } : { message, sessionId };
+}
+
+/** The first message of a run, and the harness session it goes on with, if any. */
+interface FirstTurn {
+  message: string;
+  sessionId?: string;
+}
+
+/**
+ * The first message of a new run of an order (0.155.0), and the session it
+ * goes on with: the session of the order's newest run, when its note is on
+ * this host and the harness still has it. With it, the message is the
+ * operator's new text; without it, a new session starts with the whole
+ * order in its system prompt.
+ */
+function orderPlan(ctx: ProjectContext, target: RunTarget, order: OrderTarget, harness: Resolution["harness"]): FirstTurn {
+  const { run } = target;
+  const id = order.view.order;
+  const candidate = order.sessionId ?? lastOrderSession(ctx, order.view, harness.id);
+  const sessionId = candidate !== undefined && harness.canResume(candidate) ? candidate : undefined;
+  if (sessionId === undefined) return { message: `Work on order ${id} now. Run id ${run}. Follow the protocol and the Order section in your system prompt.` };
+  const message = [
+    `The operator wrote again on order ${id}. This is a new run: run id ${run}. Use this run id for darius run hold and darius run complete, not the id of an earlier run.`,
+    "",
+    "The operator's new text:",
+    "",
+    ...fenced(order.text),
+    "",
+    "Do what it asks in the same worktree. Follow the protocol and the Order section in your system prompt, and finish with darius run complete. After it succeeds, your last message is the sign-off block it printed, copied exactly inside a code block, and nothing else.",
+  ].join("\n");
+  return { message, sessionId };
+}
+
+/** The session of the order's newest run, from its session note on this host, when the same harness wrote it. */
+function lastOrderSession(ctx: ProjectContext, view: OrderView, harness: string): string | undefined {
+  const newest = view.runs.at(-1);
+  if (newest === undefined) return undefined;
+  const note = readSessionNote(join(ctx.project.root, "runs", newest.run));
+  return note !== null && note.harness === harness ? note.session_id : undefined;
+}
+
+/** The `## Order` section's facts: the operator's texts, and the result lines of the order's ended runs but `run`. */
+function orderPrompt(view: OrderView, run: string): OrderPrompt {
+  const results = view.runs
+    .filter((one) => one.phase === "closed" && one.run !== run)
+    .map((one) => {
+      const line: OrderPrompt["results"][number] = { run: one.run };
+      if (one.outcome !== undefined) line.outcome = one.outcome;
+      if (one.result !== undefined) line.result = one.result;
+      return line;
+    });
+  return { order: view.order, branch: view.branch, turns: view.turns.map(({ text, who, at }) => ({ text, who, at })), results };
 }
 
 /** The harness executable on this host: `[runner] claude` for Claude Code, else the adapter's default. */
@@ -994,20 +1088,25 @@ function prepareRun(ctx: ProjectContext, target: RunTarget): PreparedRun {
   const { profile, harness } = target.resolution;
   const project = ctx.project.name;
   const ledger = readLedger(ctx.project);
-  const handoff = latestHandoff(ctx.project, ledger, doc.header.slug, ctx.now);
+  const { order } = target;
+  // 0.155.0: a run of an order works on its order only: no handoff, findings or candles of the ritual's other runs.
+  const handoff = order === undefined ? latestHandoff(ctx.project, ledger, doc.header.slug, ctx.now) : null;
   const { followUp } = ctx.options;
-  const prompt: PromptInput = { project, run, ritual: doc.header, body: doc.body, handoff, candles: candlePromptLines(collectCandles(ctx.project, ledger), doc.header.slug) };
+  const candles = order === undefined ? candlePromptLines(collectCandles(ctx.project, ledger), doc.header.slug) : [];
+  const prompt: PromptInput = { project, run, ritual: doc.header, body: doc.body, handoff, candles };
   if (followUp !== undefined) prompt.followUp = followUpSection(followUp, parentResult(ctx.project, ledger, followUp.parent));
-  else prompt.findings = findingPromptLines(collectFindings(ctx.project, ledger).filter((finding) => finding.ritual === doc.header.slug));
+  else if (order === undefined) prompt.findings = findingPromptLines(collectFindings(ctx.project, ledger).filter((finding) => finding.ritual === doc.header.slug));
+  else prompt.order = orderPrompt(order.view, run);
   // A skill can grant tools of its own (`allowed-tools`), so a ritual that
   // names one gets the full gate, which enforces `may` itself. So does one
   // that may start subagents: the gate must see each of their calls.
   const needsFull = doc.header.skill !== undefined || allowsSubagents(doc.header.policy.may);
   const scope = needsFull ? "full" : harness.gateScope(profile);
   prompt.scope = scope;
-  const resume = ctx.options.resume === undefined ? undefined : resumePlan(ctx, target, harness);
+  const resumed = ctx.options.resume === undefined ? undefined : resumePlan(ctx, target, harness);
+  const resume = resumed ?? (order === undefined ? undefined : orderPlan(ctx, target, order, harness));
   const granted = followUp === undefined ? undefined : { grants: followUp.grants, followUpOf: followUp.parent, cwd: target.cwd };
-  const files = writeRunFiles(ctx.project.root, prompt, scope, granted);
+  const files = writeRunFiles(ctx.project.root, prompt, scope, granted, order?.root);
   // run.started (or run.resumed) records it; the gate trusts grants only in this file (0.47.1).
   // A `_sha` key names a blob that sync pushes, so the policy goes into the store too.
   const policySha = putBlob(ctx.project, readFileSync(files.policy, "utf8"));
@@ -1210,7 +1309,8 @@ function costFacts(ctx: ProjectContext, target: RunTarget, ended: { facts: Resul
   if (target.resolution.profile.model !== undefined) spent.model = target.resolution.profile.model;
   const sessionId = facts.sessionId ?? resumed;
   if (sessionId !== undefined) spent.sessionId = sessionId;
-  const baseline = sessionBaseline(readLedger(ctx.project), { run: target.run, sessionId, isResumed: resumed !== undefined && sessionId === resumed });
+  const earlier = target.order === undefined ? undefined : new Set(target.order.view.runs.map((one) => one.run));
+  const baseline = sessionBaseline(readLedger(ctx.project), { run: target.run, sessionId, isResumed: resumed !== undefined && sessionId === resumed, earlier });
   if (facts.totalUsd !== undefined) {
     spent.sessionTotalUsd = facts.totalUsd;
     spent.costUsd = sinceBaseline(facts.totalUsd, baseline.usd);
@@ -1287,7 +1387,7 @@ async function launchRun(ctx: ProjectContext, target: RunTarget, prepared: Prepa
     model: resolution.profile.model,
     sessionId,
     isBox: sandbox.isBox,
-    isResume: ctx.options.resume !== undefined,
+    isResume: ctx.options.resume !== undefined || prepared.sessionId !== undefined,
     limitMs: watchLimit(envNumber("DARIUS_WATCH_LIMIT_MS", WATCH_LIMIT_MS)),
   });
   const watching = target.watch.isOn ? beginWatch(launchOf()) : undefined;
@@ -1449,7 +1549,7 @@ async function runRitual(ctx: ProjectContext, target: Omit<RunTarget, "run">): P
       if (tools.missing.length > 0) return { entry: skipped(slug, "tool-missing", boxMissingDetail(tools.missing)), isDiscarded: true };
       const started =
         resume === undefined
-          ? startRun(ctx, { doc, run, policySha: prepared.policySha, skillHash: skillHash(target.cwd, doc.header.skill), answersRead: prepared.answersRead, isRitualOff: sandbox.isRitualOff, login: loginLineFields(target) })
+          ? startRun(ctx, { doc, run, policySha: prepared.policySha, skillHash: skillHash(target.cwd, doc.header.skill), answersRead: prepared.answersRead, isRitualOff: sandbox.isRitualOff, login: loginLineFields(target), order: target.order?.view.order })
           : resumeRun(ctx, { run, sessionId: prepared.sessionId, policySha: prepared.policySha, answersRead: prepared.answersRead, isRitualOff: sandbox.isRitualOff });
       if ("blockedBy" in started) return { entry: skipped(slug, resume === undefined ? "open-run" : "not-resumable", `run ${started.blockedBy}`), isDiscarded: true };
       if (ctx.options.followUp !== undefined) ackParent(ctx, ctx.options.followUp, started.run);
@@ -1467,6 +1567,8 @@ async function runRitual(ctx: ProjectContext, target: Omit<RunTarget, "run">): P
       return skipped(slug, "lease-held", sandboxed.busy);
     }
     if (sandboxed.ran.isDiscarded === true) discard(prepared.files);
+    // 0.155.0: outside the box, after its plants check, darius commits what the order run changed.
+    else if (target.order !== undefined) commitAfterRun(ctx, target.order, sandboxed.ran.entry);
     // 0.150.0: a block's notice, now that the box lock is released.
     if (ctx.isNoticePending === true) {
       ctx.isNoticePending = false;
@@ -1476,6 +1578,36 @@ async function runRitual(ctx: ProjectContext, target: Omit<RunTarget, "run">): P
     return sandboxed.ran.entry;
   } finally {
     await lease.handle.release();
+  }
+}
+
+/**
+ * Commits what a run of an order changed on the order's branch (0.155.0,
+ * src/runner/order-git.ts) and records `order.committed`. No commit when the
+ * run changed nothing, or when the box's check after the run could not settle
+ * what the run made in the worktree (the work dir is tainted then). A commit
+ * that fails is a warning: the run's own lines are written.
+ */
+function commitAfterRun(ctx: ProjectContext, order: OrderTarget, entry: RitualEntry): void {
+  const { run } = entry;
+  if (run === undefined) return;
+  const id = order.view.order;
+  entry.order = id;
+  const warn = (text: string): void => {
+    entry.warnings = [...(entry.warnings ?? []), text];
+  };
+  const unsettled = readLedger(ctx.project).some((line) => line.type === RUN_BOX_BLOCKED && line.run === run && line.unresolved === true);
+  if (unsettled) {
+    warn(`order ${id}: no commit: the box check after the run could not settle what the run made in ${order.root}; look at the worktree before you commit by hand`);
+    return;
+  }
+  try {
+    const commit = commitOrderRun({ cwd: order.root, order: id, run, title: order.view.title });
+    if (commit === undefined) return;
+    appendLine(ctx.project, { who: ctx.options.who, type: ORDER_COMMITTED, order: id, run, sha: commit.sha, files: commit.files });
+    entry.commit = commit.sha;
+  } catch (cause) {
+    warn(`order ${id}: cannot commit the run's changes: ${errorMessage(cause)}`);
   }
 }
 
@@ -1563,6 +1695,39 @@ async function behindOf(ctx: ProjectContext, dir: string): Promise<BehindCheck> 
   return check;
 }
 
+/**
+ * The order a run works on (0.155.0): the one `darius order work` names, or
+ * the order of the held run a resume goes on with. Without one, the
+ * `[orders]` ritual does not run (`order-only`): it is in mode act, and out of
+ * a worktree it would edit the checkout. A missing order, a closed one, or a
+ * worktree that is gone is a skip too.
+ */
+function orderTargetOf(
+  ctx: ProjectContext,
+  ledger: readonly LedgerLine[],
+  at: { slug: string; marker: Marker | null | undefined; from: string },
+): { order?: OrderTarget } | { skip: RitualEntry } {
+  const { slug } = at;
+  const option = ctx.options.order;
+  const resumed = ctx.options.resume === undefined ? undefined : ledger.find((line) => line.type === "run.started" && line.run === ctx.options.resume?.run);
+  const id = option?.id ?? (isJsonText(resumed?.order) ? resumed.order : undefined);
+  if (id === undefined) {
+    if (at.marker?.orders?.ritual !== slug) return {};
+    return { skip: skipped(slug, "order-only", `ritual ${slug} is the [orders] ritual of ${ctx.project.name}; it runs only for an order, in the order's worktree: darius order add --project ${ctx.project.name} "<task>"`) };
+  }
+  const view = orderView(ctx.project, ledger, id);
+  if (view === undefined) return { skip: skipped(slug, "error", `no order ${id} in ${ctx.project.name}`) };
+  if (view.ritual !== slug) return { skip: skipped(slug, "error", `order ${id} runs ritual ${view.ritual}, not ${slug}`) };
+  if (view.state === "closed") return { skip: skipped(slug, "not-active", `order ${id} is closed`) };
+  if (at.from === "store") return { skip: skipped(slug, "no-workdir", `an order runs in a worktree of a checkout of ${ctx.project.name}, and none is linked on this host`) };
+  const cwd = option?.cwd ?? view.worktree;
+  if (cwd === "" || !existsSync(cwd)) return { skip: skipped(slug, "no-workdir", `the worktree of order ${id} is not on this host (${cwd === "" ? "no path" : cwd})`) };
+  const text = option?.text ?? pendingTurns(ctx.project, ledger, id).map((turn) => turn.text).join("\n\n");
+  const order: OrderTarget = { view, root: realpathSync(cwd), text };
+  if (option?.sessionId !== undefined) order.sessionId = option.sessionId;
+  return { order };
+}
+
 async function handleRitual(ctx: ProjectContext, slug: string): Promise<RitualEntry | null> {
   const stored = ctx.project.readItem<Ritual>("ritual", slug);
   if (stored === null) return null;
@@ -1579,10 +1744,15 @@ async function handleRitual(ctx: ProjectContext, slug: string): Promise<RitualEn
   try {
     const where = projectWorkdir(ctx.project, ledger);
     if ("missing" in where) return skipped(slug, "no-workdir", where.detail);
+    const ordered = orderTargetOf(ctx, ledger, { slug, marker: where.marker, from: where.from });
+    if ("skip" in ordered) return ordered.skip;
+    const { order } = ordered;
+    // 0.155.0: a run of an order works in the order's worktree, never in the checkout.
+    const runDir = order?.root ?? where.dir;
     // 0.126.0: an outdated host's lines cannot sync, so the timer does not run there. A person may.
     if (ctx.outdated !== undefined && !isByHand) return skipped(slug, "darius-outdated", ctx.outdated);
     const { skill } = doc.header;
-    const skillCheck = skill === undefined || where.from === "store" ? { warnings: [] } : skillPreflight(slug, skill, { dir: where.dir, isByHand });
+    const skillCheck = skill === undefined || where.from === "store" ? { warnings: [] } : skillPreflight(slug, skill, { dir: runDir, isByHand });
     if ("skip" in skillCheck) return skillCheck.skip;
     const repoRitual = where.marker?.rituals.find((ritual) => ritual.slug === slug);
     const timeoutMs = repoRitual?.timeoutMs ?? ctx.options.timeoutMs;
@@ -1592,7 +1762,7 @@ async function handleRitual(ctx: ProjectContext, slug: string): Promise<RitualEn
       return skipped(slug, "no-workdir", `a follow-up runs in a checkout of ${ctx.project.name}, and none is linked on this host: run darius link inside one`);
     }
     const { mode, may } = doc.header.policy;
-    const missing = missingTools(may, process.env.PATH ?? "", where.dir);
+    const missing = missingTools(may, process.env.PATH ?? "", runDir);
     if (missing.length > 0) {
       return skipped(slug, "tool-missing", `${missing.join(", ")} not on the runner PATH; add the dir, then darius setup --systemd`);
     }
@@ -1652,7 +1822,9 @@ async function handleRitual(ctx: ProjectContext, slug: string): Promise<RitualEn
       const retry = `darius harness check ${resolution.harness.id}`;
       return skipped(slug, "subagents-unproven", `an act ritual with subagents needs the gate check of ${resolution.harness.id} ${ready.version} to prove them on this host; run ${retry}`);
     }
-    return await runRitual(ctx, { doc: proven.doc, cwd: where.dir, resolution, surface, warnings: [...markerWarnings, ...proven.warnings], timeoutMs, box: boxKeys(repoRitual), login, loginFrom: decided.from, passedOver: decided.passedOver, watch, collie: isCollieOn(ctx.host) });
+    const target: Omit<RunTarget, "run"> = { doc: proven.doc, cwd: runDir, resolution, surface, warnings: [...markerWarnings, ...proven.warnings], timeoutMs, box: boxKeys(repoRitual), login, loginFrom: decided.from, passedOver: decided.passedOver, watch, collie: isCollieOn(ctx.host) };
+    if (order !== undefined) target.order = order;
+    return await runRitual(ctx, target);
   } catch (cause) {
     return skipped(slug, "error", errorMessage(cause));
   }

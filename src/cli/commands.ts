@@ -28,6 +28,7 @@ import { linkCommand } from "./link.ts";
 import { loginCommand } from "./login.ts";
 import { markerCommand } from "./marker.ts";
 import { milestoneCommand } from "./milestone.ts";
+import { orderCommand } from "./order.ts";
 import { onboardCommand } from "./onboard.ts";
 import { policyCheckCommand } from "./policy-check.ts";
 import { profileCommand } from "./profile.ts";
@@ -71,6 +72,7 @@ const COMMANDS: readonly Command[] = [
   markerCommand,
   milestoneCommand,
   onboardCommand,
+  orderCommand,
   policyCheckCommand,
   profileCommand,
   pushCommand,

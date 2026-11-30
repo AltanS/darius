@@ -26,7 +26,7 @@ import { join } from "node:path";
 import { flushAlerts, sendAlerts } from "../core/alerts.ts";
 import { sendDailyDigest } from "../core/digest-daily.ts";
 import { defaultWho, hostId, readLedger } from "../core/ledger.ts";
-import type { Document, LedgerLine, Ritual } from "../core/model.ts";
+import type { Document, JsonValue, LedgerLine, Ritual } from "../core/model.ts";
 import { resolveProject, stateDir } from "../core/paths.ts";
 import { isInsideMask } from "../core/sandbox.ts";
 import { sshDarius, sshDariusLine, sshProgram } from "../core/ssh.ts";
@@ -35,6 +35,7 @@ import { MARKER_FILE, readMarker } from "../core/marker.ts";
 import { markerDirty } from "../core/reconcile.ts";
 import { checkoutDir, ritualHost } from "../core/workdir.ts";
 import { parentResult, planFollowUp, type FollowUp, type FollowUpRequest } from "../runner/follow-up.ts";
+import { workOrder } from "../runner/orders.ts";
 import { runDue, viewRun, DEFAULT_RUN_TIMEOUT_MS, type RunDueOptions } from "../runner/run-due.ts";
 import { deliverReport, skipAlerts, type BatchReport, type ReportScope } from "../runner/report.ts";
 import { errorMessage } from "../runtime.ts";
@@ -385,7 +386,34 @@ export async function runResume(args: ParsedArgs): Promise<number> {
   await deliverReport(report, { webhook: cfg?.notify.webhook ?? "", isJson: args.json, scope: "all" });
   await alertBatch(report, "run resume");
   for (const failure of report.errors) console.error(`darius run resume: ${failure.project}: ${failure.error}`);
+  await drainOrders(store, { run, who: options.who });
   return byHandExitCode(report);
+}
+
+function isOrderId(value: JsonValue | undefined): value is string {
+  return typeof value === "string" && value !== "";
+}
+
+/**
+ * After the resume of a held order run (0.155.0): the hold kept the other
+ * orders of the project queued, so their work starts now, in this process,
+ * as `darius order work` does after a run. Its reports go to stderr, so a
+ * `--json` stdout keeps its one object.
+ */
+async function drainOrders(store: Project, at: { run: string; who: string }): Promise<void> {
+  const started = readLedger(store).find((line) => line.type === "run.started" && line.run === at.run);
+  const order = started?.order;
+  if (!isOrderId(order)) return;
+  const result = await workOrder(
+    { project: store.name, order, who: at.who },
+    {
+      onReport: async (report, cfg) => {
+        await deliverReport(report, { webhook: cfg?.notify.webhook ?? "", isJson: false, scope: "all", print: (line) => console.error(line) });
+        await alertBatch(report, "order work");
+      },
+    },
+  );
+  if (result.refused !== undefined) console.error(`darius run resume: the queued orders did not start: ${result.refused}`);
 }
 
 /** What a caller of runFollowUp may add. */

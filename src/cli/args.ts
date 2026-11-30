@@ -82,6 +82,8 @@ const BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "all-hosts",
   "no-own-push",
   "email",
+  "wait",
+  "remove",
 ]);
 
 /** Flags every command accepts: `src/cli.ts` reads them before the command runs. */
