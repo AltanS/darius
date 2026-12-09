@@ -33,7 +33,7 @@ This skill runs in a fork: it does not see the conversation and cannot ask the u
 
 2. **Structural review gate** (skip for `--dry-run`): check worklog for a recent passing milestone review (<24h):
    `!darius worklog list --milestone <slug> --json`
-   If none found, collect artifact file paths from all specs and invoke `dev-tools:code-review` at effort `xhigh` (a milestone review). If critical findings surface and there is no `--override-review`, return `STATUS: needs_decision` with the findings and the choices fix-and-retry / override / cancel. Do not proceed without an explicit override.
+   If none found, collect artifact file paths from all specs and invoke the built-in `/code-review` at effort `xhigh` (a milestone review). If critical findings surface and there is no `--override-review`, return `STATUS: needs_decision` with the findings and the choices fix-and-retry / override / cancel. Do not proceed without an explicit override.
 
 3. **Lessons gate** (skip for `--dry-run`): the gate passes when `00-README.md` frontmatter has `lessons: skip`, or its `## Lessons` section has content (see **Rules**). Otherwise return `STATUS: needs_lessons`. Lessons come from `/darius-enrich --milestone {M}`, which needs the conversation, so the main thread runs it and then invokes this skill again. Never run enrich from this fork.
 

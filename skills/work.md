@@ -99,8 +99,8 @@ Every review writes a worklog note:
 No silent passes. The note starts with `Review:` and has at least 3 more words. Then close the stage: `darius worklog set-stage <thread-id> reviewed`. It succeeds only when such a note was written after the commit stamp. A `committed` thread is still open loop work until it is `reviewed`.
 
 - **Per task:** skim the implementation, real, matches spec *intent* (not just the literal verification grep)? Log `Review: pass, <reason>` or fail.
-- **Per spec** (all items `[x]`): run `dev-tools:code-review` at effort `high` on the artifact files. **Reopen, don't defer to Lessons**, any unfinished spec intent: an untested spec-required branch, a missing implied assertion, behavior wrong despite a matching grep, anything you'd flag on someone else's PR. "Warning" severity is not automatically non-blocking. Reopened tasks → back to the implementing agent via Task → re-verify → re-review.
-- **Per milestone** (100%): `dev-tools:code-review` at effort `xhigh` across all spec artifacts; critical findings block the Complete promotion.
+- **Per spec** (all items `[x]`): run the built-in `/code-review` at effort `high` on the artifact files. **Reopen, don't defer to Lessons**, any unfinished spec intent: an untested spec-required branch, a missing implied assertion, behavior wrong despite a matching grep, anything you'd flag on someone else's PR. "Warning" severity is not automatically non-blocking. Reopened tasks → back to the implementing agent via Task → re-verify → re-review.
+- **Per milestone** (100%): `/code-review` at effort `xhigh` across all spec artifacts; critical findings block the Complete promotion.
 
 Rule of thumb: "this task is incomplete" → reopen. "Next time we'd plan differently" → Lessons (Stage 6).
 
