@@ -17,7 +17,14 @@ import {
   type DashboardSnapshot,
 } from "../contracts/api.ts";
 import type { CandleSeverity } from "../contracts/events.ts";
-import { isFiniteNumber, isJsonRecord, isNonEmptyString, isString, parseJsonRecord } from "../contracts/json.ts";
+import {
+  isBoolean,
+  isFiniteNumber,
+  isJsonRecord,
+  isNonEmptyString,
+  isString,
+  parseJsonRecord,
+} from "../contracts/json.ts";
 import { validateMcpSubscribeRequest } from "../contracts/mcp-events.ts";
 import { validateBranchHandoff } from "../contracts/sandbox.ts";
 import {
@@ -29,6 +36,12 @@ import {
 import { applyCandleAction, lightCandle } from "./candles.ts";
 import { enqueueDjinnMessage, ensureWorkspaceMasterDjinn, spawnTaskDjinn } from "./djinn-engine.ts";
 import type { McpEventsHub } from "./mcp-events-hub.ts";
+import {
+  collectAvailableProviders,
+  resolveModelOrLightCandle,
+  resolveModelSelection,
+  saveTrustedModelOverride,
+} from "./model-routing.ts";
 import type {
   ControlPlaneStore,
   DjinnMessageRecord,
@@ -690,6 +703,171 @@ export async function handleControlPlaneRequest(
       worklogs,
     });
     return htmlResponse(html);
+  }
+
+  // Model routing: POST /v2/workspaces/:ws/model-resolve
+  const modelResolveMatch = /^\/v2\/workspaces\/([^/]+)\/model-resolve$/u.exec(path);
+  if (req.method === "POST" && modelResolveMatch !== null) {
+    const wsParam = decodeURIComponent(modelResolveMatch[1] ?? "");
+    const wsId = resolveWorkspaceId(deps.store, wsParam);
+    const parsed = parseJsonRecord(req.body);
+    if (!parsed.ok) return jsonError(400, parsed.error);
+    const rec = parsed.value;
+
+    const requested: string | string[] | null = isNonEmptyString(rec.requested)
+      ? rec.requested
+      : Array.isArray(rec.requested)
+        ? rec.requested.filter((item): item is string => isNonEmptyString(item))
+        : null;
+    if (requested === null || (Array.isArray(requested) && requested.length === 0)) {
+      return jsonError(400, "requested must be a non-empty model/tier string or string array");
+    }
+
+    const wantLightCandle = isBoolean(rec.lightCandle)
+      ? rec.lightCandle
+      : principal.scope !== "read";
+    const requiredOp: ApiOperation = wantLightCandle ? "candle.light" : "fleet.read";
+    const denied = requireAuth(principal, requiredOp, wsId);
+    if (denied !== null) return denied;
+
+    const allowOpenRouterProxy = isBoolean(rec.allowOpenRouterProxy) ? rec.allowOpenRouterProxy : true;
+    const allowProviderFallback = isBoolean(rec.allowProviderFallback) ? rec.allowProviderFallback : false;
+
+    if (wantLightCandle) {
+      const ritualSlug = isNonEmptyString(rec.ritualSlug) ? rec.ritualSlug : "ritual";
+      const outcome = resolveModelOrLightCandle({
+        store: deps.store,
+        eventsHub: deps.eventsHub,
+        workspaceId: wsId,
+        ritualSlug,
+        requested,
+        allowOpenRouterProxy,
+        allowProviderFallback,
+      });
+      if (outcome.resolved) {
+        return { status: 200, body: { ok: true, resolved: true, selection: { ...outcome.selection } } };
+      }
+      return {
+        status: 422,
+        body: {
+          ok: false,
+          resolved: false,
+          failure: {
+            reason: outcome.failure.reason,
+            requested: outcome.failure.requested,
+            missingProvider: outcome.failure.missingProvider,
+            availableProviders: [...outcome.failure.availableProviders],
+            suggestedRemaps: outcome.failure.suggestedRemaps.map((s) => ({
+              provider: s.provider,
+              targetModel: s.targetModel,
+              tier: s.tier,
+            })),
+          },
+          candle: {
+            id: outcome.candle.id,
+            key: outcome.candle.key,
+            title: outcome.candle.title,
+            state: outcome.candle.state,
+          },
+        },
+      };
+    }
+
+    const availableProviders = collectAvailableProviders(deps.store, wsId);
+    const overrides = [
+      ...deps.store.listModelOverrides(wsId),
+      ...deps.store.listModelOverrides(null),
+    ];
+    const resolved = resolveModelSelection({
+      workspaceId: wsId,
+      requested,
+      availableProviders,
+      overrides,
+      allowOpenRouterProxy,
+      allowProviderFallback,
+    });
+    if (resolved.ok) {
+      return { status: 200, body: { ok: true, resolved: true, selection: { ...resolved } } };
+    }
+    return {
+      status: 422,
+      body: {
+        ok: false,
+        resolved: false,
+        failure: {
+          reason: resolved.reason,
+          requested: resolved.requested,
+          missingProvider: resolved.missingProvider,
+          availableProviders: [...resolved.availableProviders],
+          suggestedRemaps: resolved.suggestedRemaps.map((s) => ({
+            provider: s.provider,
+            targetModel: s.targetModel,
+            tier: s.tier,
+          })),
+        },
+      },
+    };
+  }
+
+  // Model overrides: GET/POST /v2/workspaces/:ws/model-overrides
+  const modelOverridesMatch = /^\/v2\/workspaces\/([^/]+)\/model-overrides$/u.exec(path);
+  if (modelOverridesMatch !== null) {
+    const wsParam = decodeURIComponent(modelOverridesMatch[1] ?? "");
+    const wsId = resolveWorkspaceId(deps.store, wsParam);
+    if (req.method === "GET") {
+      const denied = requireAuth(principal, "fleet.read", wsId);
+      if (denied !== null) return denied;
+      const list = [
+        ...deps.store.listModelOverrides(wsId),
+        ...deps.store.listModelOverrides(null),
+      ].map((o) => ({
+        id: o.id,
+        workspaceId: o.workspaceId,
+        fromModel: o.fromModel,
+        toModel: o.toModel,
+        approvedBy: o.approvedBy,
+        trustedEventId: o.trustedEventId,
+        updatedAt: o.updatedAt,
+      }));
+      return { status: 200, body: { ok: true, workspaceId: wsId, overrides: list } };
+    }
+    if (req.method === "POST") {
+      const denied = requireAuth(principal, "policy.write", wsId);
+      if (denied !== null) return denied;
+      const parsed = parseJsonRecord(req.body);
+      if (!parsed.ok) return jsonError(400, parsed.error);
+      const rec = parsed.value;
+      if (!isNonEmptyString(rec.fromModel) || !isNonEmptyString(rec.toModel)) {
+        return jsonError(400, "fromModel and toModel are required");
+      }
+      const targetWs = rec.scope === "global" ? null : wsId;
+      const saved = saveTrustedModelOverride({
+        store: deps.store,
+        eventsHub: deps.eventsHub,
+        workspaceId: targetWs,
+        fromModel: rec.fromModel,
+        toModel: rec.toModel,
+        actorId: principal.actorId,
+        isHumanOperator: principal.isHumanSession,
+      });
+      return {
+        status: 201,
+        body: {
+          ok: true,
+          override: {
+            id: saved.override.id,
+            workspaceId: saved.override.workspaceId,
+            fromModel: saved.override.fromModel,
+            toModel: saved.override.toModel,
+            approvedBy: saved.override.approvedBy,
+            trustedEventId: saved.override.trustedEventId,
+            updatedAt: saved.override.updatedAt,
+          },
+          trustedEventId: saved.trustedEventId,
+          closedCandleKey: saved.closedCandleKey,
+        },
+      };
+    }
   }
 
   // Tracker HTTP API: POST /v2/workspaces/:ws/tracker/import (atomic lossless batch import)

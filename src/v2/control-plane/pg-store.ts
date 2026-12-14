@@ -52,6 +52,7 @@ import {
   type JobRecord,
   type MilestoneRecord,
   type MilestoneStatus,
+  type ModelOverrideRecord,
   type RunRecord,
   type SpecCheckRecord,
   type SpecCheckStatus,
@@ -85,6 +86,7 @@ export interface PostgresHydrateCounts {
   readonly approvals: number;
   readonly apiTokens: number;
   readonly workspaceKeys: number;
+  readonly modelOverrides: number;
   readonly mcpEdges: number;
   readonly events: number;
   readonly milestones: number;
@@ -165,6 +167,11 @@ SELECT json_build_object(
            monthly_budget_usd::double precision AS monthly_budget_usd,
            updated_at
     FROM workspace_keys ORDER BY updated_at ASC
+  ) t), '[]'::json),
+  'model_overrides', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, workspace_id, from_model, to_model, approved_by, trusted_event_id,
+           created_at, updated_at
+    FROM workspace_model_overrides ORDER BY updated_at ASC
   ) t), '[]'::json),
   'mcp_event_edges', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
     SELECT id, from_workspace_id, to_workspace_id, event_name, enabled
@@ -603,6 +610,20 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
       });
     }
 
+    const modelOverrides = asRecords(snap.model_overrides);
+    for (const row of modelOverrides) {
+      this.cache.upsertModelOverride({
+        id: strOr(row.id),
+        workspaceId: nullableStr(row.workspace_id),
+        fromModel: strOr(row.from_model),
+        toModel: strOr(row.to_model),
+        approvedBy: strOr(row.approved_by),
+        trustedEventId: nullableStr(row.trusted_event_id),
+        createdAt: strOr(row.created_at),
+        updatedAt: strOr(row.updated_at),
+      });
+    }
+
     const mcpEdges = asRecords(snap.mcp_event_edges);
     for (const row of mcpEdges) {
       this.cache.upsertMcpEdge({
@@ -725,6 +746,7 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
       approvals: approvals.length,
       apiTokens: apiTokens.length,
       workspaceKeys: workspaceKeys.length,
+      modelOverrides: modelOverrides.length,
       mcpEdges: mcpEdges.length,
       events: events.length,
       milestones: milestones.length,
@@ -1062,6 +1084,26 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
 
   listWorkspaceKeys(workspaceId?: string | null): readonly EncryptedWorkspaceKeyRecord[] {
     return this.cache.listWorkspaceKeys(workspaceId);
+  }
+
+  upsertModelOverride(record: ModelOverrideRecord): ModelOverrideRecord {
+    const fromNorm = record.fromModel.trim().toLowerCase();
+    this.driver.exec(`
+      INSERT INTO workspace_model_overrides (id, workspace_id, from_model, to_model, approved_by, trusted_event_id, created_at, updated_at)
+      VALUES (${sqlLiteral(record.id)}, ${sqlLiteral(record.workspaceId)}, ${sqlLiteral(fromNorm)},
+              ${sqlLiteral(record.toModel)}, ${sqlLiteral(record.approvedBy)}, ${sqlLiteral(record.trustedEventId)},
+              ${sqlLiteral(record.createdAt)}::TIMESTAMPTZ, ${sqlLiteral(record.updatedAt)}::TIMESTAMPTZ)
+      ON CONFLICT (COALESCE(workspace_id, '__global__'), from_model) DO UPDATE SET
+        to_model = EXCLUDED.to_model,
+        approved_by = EXCLUDED.approved_by,
+        trusted_event_id = EXCLUDED.trusted_event_id,
+        updated_at = EXCLUDED.updated_at;
+    `);
+    return this.cache.upsertModelOverride({ ...record, fromModel: fromNorm });
+  }
+
+  listModelOverrides(workspaceId?: string | null): readonly ModelOverrideRecord[] {
+    return this.cache.listModelOverrides(workspaceId);
   }
 
   upsertMcpEdge(edge: WorkspaceEventEdge): WorkspaceEventEdge {

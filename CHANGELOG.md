@@ -2,6 +2,16 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.165.0] - 2026-12-14
+
+Rollout: additive migration (`sql/v2/003_model_routing.sql`) applied automatically on boot and via `bun src/v2/migrate.ts`.
+
+### Added
+
+- **Model routing, neutral tiers, and missing-key Candle flow (`src/v2/control-plane/model-routing.ts`, `sql/v2/003_model_routing.sql`).** Enforces fail-closed resolution for pinned vendor models (such as `sonnet` when only a `gemini` key exists), lighting one deduplicated `missing-key:<provider>` Candle instead of silently swapping vendors. Supports neutral capability tiers (`fast`, `balanced`, `deep`, `default`), OpenRouter exact-model proxying, explicit opt-in fallback lists, and human-approved `trusted` workspace/global model overrides persisted in PostgreSQL 17.
+- **Model routing HTTP API (`src/v2/control-plane/http.ts`).** Added `POST /v2/workspaces/:ws/model-resolve` and `GET`/`POST /v2/workspaces/:ws/model-overrides` (human `approve` scope only, writing a `trusted` `operator.ruling` event and automatically resolving any matching `missing-key:<provider>` Candle).
+- **Zero-dependency multi-provider Pi HTTP adapters (`src/v2/worker/providers.ts`).** Added `createPiModelProvider` supporting Google Gemini, Anthropic, OpenAI, and OpenRouter over built-in `fetch`.
+
 ## [0.164.2] - 2026-12-14
 
 Rollout: bugfix for large multi-workspace PostgreSQL hydration.

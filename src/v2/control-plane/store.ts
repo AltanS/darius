@@ -159,6 +159,17 @@ export interface EncryptedWorkspaceKeyRecord {
   readonly updatedAt: string;
 }
 
+export interface ModelOverrideRecord {
+  readonly id: string;
+  readonly workspaceId: string | null;
+  readonly fromModel: string;
+  readonly toModel: string;
+  readonly approvedBy: string;
+  readonly trustedEventId: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
 export interface StoredEventRecord extends ImmutableEvent {
   readonly seq: number;
   readonly flushedParquetKey: string | null;
@@ -328,6 +339,9 @@ export interface ControlPlaneStore {
   upsertWorkspaceKey(record: EncryptedWorkspaceKeyRecord): EncryptedWorkspaceKeyRecord;
   listWorkspaceKeys(workspaceId?: string | null): readonly EncryptedWorkspaceKeyRecord[];
 
+  upsertModelOverride(record: ModelOverrideRecord): ModelOverrideRecord;
+  listModelOverrides(workspaceId?: string | null): readonly ModelOverrideRecord[];
+
   upsertMcpEdge(edge: WorkspaceEventEdge): WorkspaceEventEdge;
   listMcpEdges(): readonly WorkspaceEventEdge[];
 
@@ -371,6 +385,7 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
   private readonly approvals = new Map<string, ApprovalRecord>();
   private readonly tokensByHash = new Map<string, ApiTokenRecord>();
   private readonly keys = new Map<string, EncryptedWorkspaceKeyRecord>();
+  private readonly modelOverrides = new Map<string, ModelOverrideRecord>();
   private readonly mcpEdges = new Map<string, WorkspaceEventEdge>();
   private readonly events: StoredEventRecord[] = [];
   private readonly milestones = new Map<string, MilestoneRecord>();
@@ -586,6 +601,18 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
     const all = [...this.keys.values()];
     if (workspaceId === undefined) return all;
     return all.filter((k) => k.workspaceId === workspaceId);
+  }
+
+  upsertModelOverride(record: ModelOverrideRecord): ModelOverrideRecord {
+    const slot = `${record.workspaceId ?? "__global__"}\0${record.fromModel.trim().toLowerCase()}`;
+    this.modelOverrides.set(slot, record);
+    return record;
+  }
+
+  listModelOverrides(workspaceId?: string | null): readonly ModelOverrideRecord[] {
+    const all = [...this.modelOverrides.values()];
+    if (workspaceId === undefined) return all;
+    return all.filter((o) => o.workspaceId === workspaceId);
   }
 
   upsertMcpEdge(edge: WorkspaceEventEdge): WorkspaceEventEdge {
