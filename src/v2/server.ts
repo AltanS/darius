@@ -148,6 +148,7 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
   });
 
   const server = createServer(handler);
+  const upgradedSockets = new Set<Duplex>();
 
   server.on("upgrade", (req: IncomingMessage, socket: Duplex) => {
     const path = (req.url ?? "/").split("?")[0];
@@ -161,6 +162,8 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
     socket.write(
       `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
     );
+    upgradedSockets.add(socket);
+    socket.on("close", () => upgradedSockets.delete(socket));
     attachRfc6455Socket(socket, workerHub);
   });
 
@@ -186,9 +189,13 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
     workerHub,
     async close(): Promise<void> {
       clearInterval(tickTimer);
-      await new Promise<void>((resolve, reject) => {
+      const closing = new Promise<void>((resolve, reject) => {
         server.close((error) => (error === undefined ? resolve() : reject(error)));
       });
+      for (const sock of upgradedSockets) sock.destroy();
+      upgradedSockets.clear();
+      server.closeAllConnections();
+      await closing;
     },
   };
 }

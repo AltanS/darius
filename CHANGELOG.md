@@ -2,6 +2,18 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.158.0] - 2026-12-14
+
+Rollout: additive only. Existing 0.155.0 to 0.157.0 setups stay untouched.
+
+### Added
+
+- **v2 Worker sandbox, Capability Proxy, Pi runtime, and daemon (`src/v2/worker/`).** Added multi-repo git worktree management with plain git branch handoff and outside-the-sandbox commits (`worktree.ts`), sealed rootless OCI `SandboxDriver` (`oci-driver.ts`), outside-the-sandbox HTTP Capability Proxy with untrusted-input write blocking, SSRF guards, and auth-header injection (`capability-proxy.ts`), deterministic-first multi-provider Pi runtime with typed capability policies, spend/turn caps, and mid-flight steering (`pi-runtime.ts`), and zero-dependency RFC 6455 WebSocket worker daemon (`ws-client.ts`, `daemon.ts`) verified end-to-end against the Control Plane.
+
+### Fixed
+
+- **Clean Control Plane WebSocket shutdown (`src/v2/server.ts`).** Tracked upgraded worker sockets and closed them alongside `server.closeAllConnections()` during shutdown so `close()` returns immediately.
+
 ## [0.157.0] - 2026-12-14
 
 Rollout: additive only. Existing 0.155.0 and 0.156.0 setups stay untouched.
