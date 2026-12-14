@@ -138,6 +138,7 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
   const store = opts.store ?? new MemoryControlPlaneStore();
   const eventsHub = new McpEventsHub();
   const workerHub = new WorkerHub(store, eventsHub);
+  workerHub.pruneStaleWorkers(Date.now(), 0);
 
   const handler = createControlPlaneNodeHandler({
     store,

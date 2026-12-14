@@ -303,6 +303,15 @@ export class WorkerHub {
         this.store.upsertWorker({ ...record, status: "offline" });
       }
     }
+    // Also mark orphaned 'online' worker rows (e.g. hydrated from Postgres across restart) offline.
+    for (const record of this.store.listWorkers()) {
+      if (record.status !== "online" || this.byWorkerId.has(record.id)) continue;
+      const hbMs = Date.parse(record.lastHeartbeatAt);
+      if (Number.isNaN(hbMs) || nowMs - hbMs > maxSilentMs) {
+        this.store.upsertWorker({ ...record, status: "offline" });
+        pruned.push(record.id);
+      }
+    }
     return pruned;
   }
 

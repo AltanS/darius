@@ -147,6 +147,19 @@ test("WorkerHub routes by isolation driver, enforces untrusted worker events, st
   assert.deepEqual(pruned, ["cloud-1"]);
   assert.equal(store.getWorker("cloud-1")?.status, "offline");
   assert.equal(store.getWorker("metal-1")?.status, "online");
+
+  // Orphaned 'online' worker hydrated from Postgres without a live socket is pruned offline.
+  store.upsertWorker({
+    id: "orphan-1",
+    name: "orphan-1",
+    drivers: ["container"],
+    status: "online",
+    protocolVersion: 1,
+    lastHeartbeatAt: t0.toISOString(),
+  });
+  const orphanPruned = hub.pruneStaleWorkers(tLater.getTime());
+  assert.deepEqual(orphanPruned, ["orphan-1"]);
+  assert.equal(store.getWorker("orphan-1")?.status, "offline");
 });
 
 test("startControlPlaneServer binds loopback and serves /healthcheck cleanly", async () => {

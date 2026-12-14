@@ -73,7 +73,11 @@ export function connectWorkerWebSocket(urlString: string, handlers: WorkerWsHand
         if (!socket.destroyed) socket.write(encodeClientMaskedTextFrame(text));
       },
       close(): void {
-        if (!socket.destroyed) socket.destroy();
+        if (!socket.destroyed) {
+          // Send masked RFC 6455 Close frame so proxies propagate disconnect immediately.
+          socket.write(Buffer.from([0x88, 0x80, 0x00, 0x00, 0x00, 0x00]));
+          socket.end();
+        }
       },
     };
 

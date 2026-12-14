@@ -2,6 +2,14 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.164.1] - 2026-12-14
+
+Rollout: additive fix. Backwards-compatible with `0.164.0`.
+
+### Fixed
+
+- **Graceful WebSocket close and stale worker reconciliation (`src/v2/worker/ws-client.ts`, `src/v2/control-plane/worker-hub.ts`, `src/v2/server.ts`).** Worker clients now send a masked RFC 6455 Close frame before ending the socket so reverse proxies propagate disconnects immediately, and `WorkerHub.pruneStaleWorkers` reconciles orphaned `online` worker rows hydrated from PostgreSQL on startup or heartbeat expiry.
+
 ## [0.164.0] - 2026-12-14
 
 Rollout: additive only. Backwards-compatible with `0.163.0`.
