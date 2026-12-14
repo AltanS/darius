@@ -2,6 +2,15 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.161.0] - 2026-12-14
+
+Rollout: additive only. Existing setups stay untouched.
+
+### Added
+
+- **Collie v2 Wire v2 binary framing and client (`src/v2/collie/wire-client.ts`).** Added 4-byte big-endian framed JSON (`0x01`) and TermFrame (`0x02`) encoding/decoding resilient to arbitrary chunk boundaries, Unix socket and injectable stream client with `Hello`/`Auth` handshake, validated Djinn registration with workspace avatars, `FormAsk` emission/dismissal, and inbound operator steering and Hill answer callbacks.
+- **Collie v2 bridge for Hill Candles, approvals, and live steering (`src/v2/collie/bridge.ts`).** Added `CollieV2Bridge` linking `ControlPlaneStore`, `McpEventsHub`, and `WorkerHub` with fail-closed operator device verification, first-answer-wins parity against the Web App, trusted event rulings, Djinn mailbox wakeups, and live worker steering delivery.
+
 ## [0.160.0] - 2026-12-14
 
 Rollout: additive only. Existing setups stay untouched.
