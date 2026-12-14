@@ -747,4 +747,21 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
     if (Date.parse(existing.expiresAt) <= nowMs) return null;
     return existing;
   }
+
+  /** Hydrate a persisted Djinn message row directly into the in-memory cache with its original seq. */
+  hydrateMessage(record: DjinnMessageRecord): void {
+    this.messages.push(record);
+    if (record.seq > this.msgSeq) this.msgSeq = record.seq;
+  }
+
+  /** Hydrate a persisted immutable event row directly into the in-memory cache with its original seq. */
+  hydrateEvent(record: StoredEventRecord): void {
+    this.events.push(record);
+    if (record.seq > this.eventSeq) this.eventSeq = record.seq;
+  }
+
+  /** Hydrate a persisted spec claim directly into the in-memory cache. */
+  hydrateSpecClaim(record: SpecClaimRecord): void {
+    this.specClaims.set(record.specId, record);
+  }
 }

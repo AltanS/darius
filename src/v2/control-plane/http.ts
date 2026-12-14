@@ -34,6 +34,7 @@ import type {
   DjinnMessageRecord,
   MilestoneRecord,
   MilestoneStatus,
+  WorkspaceRecord,
 } from "./store.ts";
 import {
   createStoreMemoryBackend,
@@ -534,6 +535,70 @@ export async function handleControlPlaneRequest(
       contentType: "text/plain; charset=utf-8",
       headers: [{ name: "location", value: "/v2/ui" }],
     };
+  }
+
+  // GET/POST /v2/workspaces
+  if (path === "/v2/workspaces") {
+    if (req.method === "GET") {
+      const denied = requireAuth(principal, "fleet.read", null);
+      if (denied !== null) return denied;
+      const workspaces = deps.store.listWorkspaces().map((ws) => ({
+        id: ws.id,
+        slug: ws.slug,
+        displayName: ws.displayName,
+        defaultIsolation: ws.defaultIsolation,
+        iconKind: ws.iconKind,
+        iconValue: ws.iconValue,
+        dailySpendCap: ws.dailySpendCap,
+        createdAt: ws.createdAt,
+      }));
+      return { status: 200, body: { ok: true, workspaces } };
+    }
+    if (req.method === "POST") {
+      const denied = requireAuth(principal, "policy.write", null);
+      if (denied !== null) return denied;
+      const parsed = parseJsonRecord(req.body);
+      if (!parsed.ok) return jsonError(400, parsed.error);
+      const rec = parsed.value;
+      if (!isNonEmptyString(rec.slug) || !isNonEmptyString(rec.displayName)) {
+        return jsonError(400, "slug and displayName are required");
+      }
+      const existing = deps.store.getWorkspace(rec.slug);
+      const isolation = rec.defaultIsolation === "microvm" ? "microvm" : "container";
+      const iconKind =
+        rec.iconKind === "emoji" || rec.iconKind === "icon" || rec.iconKind === "image"
+          ? rec.iconKind
+          : null;
+      const iconValue = isNonEmptyString(rec.iconValue) ? rec.iconValue : null;
+      const dailySpendCap = isFiniteNumber(rec.dailySpendCap) ? rec.dailySpendCap : null;
+      const ws: WorkspaceRecord = {
+        id: existing?.id ?? (isNonEmptyString(rec.id) ? rec.id : `ws_${rec.slug}`),
+        slug: rec.slug,
+        displayName: rec.displayName,
+        defaultIsolation: isolation,
+        iconKind,
+        iconValue,
+        dailySpendCap,
+        createdAt: existing?.createdAt ?? new Date().toISOString(),
+      };
+      const saved = deps.store.upsertWorkspace(ws);
+      return {
+        status: existing === null ? 201 : 200,
+        body: {
+          ok: true,
+          workspace: {
+            id: saved.id,
+            slug: saved.slug,
+            displayName: saved.displayName,
+            defaultIsolation: saved.defaultIsolation,
+            iconKind: saved.iconKind,
+            iconValue: saved.iconValue,
+            dailySpendCap: saved.dailySpendCap,
+            createdAt: saved.createdAt,
+          },
+        },
+      };
+    }
   }
 
   // Standalone Automation Dashboard HTML UI (GET /v2/ui, /v2/ui/w/:ws, /v2/ui/w/:ws/milestones/:slug)

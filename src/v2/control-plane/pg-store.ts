@@ -1,0 +1,1269 @@
+/**
+ * Full PostgreSQL 17 read/write persistence implementation of `ControlPlaneStore`.
+ *
+ * Strategy:
+ * - Hydrates all operational and tracker tables in a single PostgreSQL round-trip on boot.
+ * - Keeps a synchronized in-memory mirror (`MemoryControlPlaneStore`) for instant reads.
+ * - Writes every mutation durably to PostgreSQL via `psql` over stdin (`PG*` env auth,
+ *   zero secrets in argv, zero external runtime dependencies).
+ */
+
+import { randomUUID } from "node:crypto";
+
+import type { JsonValue } from "../../core/model.ts";
+import {
+  canWriteTrustZone,
+  type CandleSeverity,
+  type CandleState,
+  type DjinnRole,
+  type DjinnStatus,
+  type EventKind,
+  type IsolationDriver,
+  type TokenScope,
+  type TrustZone,
+} from "../contracts/events.ts";
+import {
+  isBoolean,
+  isFiniteNumber,
+  isJsonRecord,
+  isString,
+  type JsonRecord,
+} from "../contracts/json.ts";
+import type { WorkspaceEventEdge } from "../contracts/mcp-events.ts";
+import {
+  runPsqlSync,
+  sqlByteaHex,
+  sqlJsonb,
+  sqlLiteral,
+  sqlTextArray,
+} from "./db.ts";
+import {
+  MemoryControlPlaneStore,
+  type AcquireSpecClaimInput,
+  type AcquireSpecClaimResult,
+  type ApiTokenRecord,
+  type AppendEventInput,
+  type ApprovalRecord,
+  type CandleRecord,
+  type ControlPlaneStore,
+  type DjinnMessageRecord,
+  type DjinnRecord,
+  type EncryptedWorkspaceKeyRecord,
+  type JobRecord,
+  type MilestoneRecord,
+  type MilestoneStatus,
+  type RunRecord,
+  type SpecCheckRecord,
+  type SpecCheckStatus,
+  type SpecClaimRecord,
+  type SpecRecord,
+  type SpecStatus,
+  type StoredEventRecord,
+  type WorkerRecord,
+  type WorklogEntryKind,
+  type WorklogEntryRecord,
+  type WorklogStage,
+  type WorklogThreadRecord,
+  type WorkspaceRecord,
+} from "./store.ts";
+
+export interface SyncSqlDriver {
+  exec(sql: string): void;
+  queryJsonValue(sql: string): JsonValue;
+}
+
+export interface PostgresHydrateCounts {
+  readonly workspaces: number;
+  readonly workers: number;
+  readonly djinns: number;
+  readonly messages: number;
+  readonly jobs: number;
+  readonly runs: number;
+  readonly candles: number;
+  readonly approvals: number;
+  readonly apiTokens: number;
+  readonly workspaceKeys: number;
+  readonly mcpEdges: number;
+  readonly events: number;
+  readonly milestones: number;
+  readonly specs: number;
+  readonly specChecks: number;
+  readonly worklogThreads: number;
+  readonly worklogEntries: number;
+  readonly specClaims: number;
+}
+
+/** Build a zero-dependency synchronous PostgreSQL driver backed by `psql` over stdin. */
+export function createPsqlSyncDriver(databaseUrl: string): SyncSqlDriver {
+  return {
+    exec(sql: string): void {
+      runPsqlSync(databaseUrl, sql);
+    },
+    queryJsonValue(sql: string): JsonValue {
+      const out = runPsqlSync(databaseUrl, sql).trim();
+      if (out.length === 0) return null;
+      const parsed: JsonValue = JSON.parse(out);
+      return parsed;
+    },
+  };
+}
+
+export const HYDRATE_ALL_SQL = `
+SELECT json_build_object(
+  'workspaces', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, slug, display_name, default_isolation, icon_kind, icon_value,
+           daily_spend_cap::double precision AS daily_spend_cap, created_at
+    FROM workspaces ORDER BY created_at ASC
+  ) t), '[]'::json),
+  'workers', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, name, drivers, status, protocol_version,
+           COALESCE(last_heartbeat_at, updated_at) AS last_heartbeat_at
+    FROM workers ORDER BY id ASC
+  ) t), '[]'::json),
+  'djinns', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, workspace_id, role, parent_djinn_id, title, status, harness,
+           model, isolation, branch_ref, base_commit_sha, created_at, updated_at
+    FROM djinns ORDER BY created_at ASC
+  ) t), '[]'::json),
+  'djinn_messages', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, djinn_id, seq, sender_kind, sender_id, zone, body, branch_ref,
+           consumed_at, created_at
+    FROM djinn_messages ORDER BY seq ASC
+  ) t), '[]'::json),
+  'jobs', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, workspace_id, djinn_id, slug, title, trigger_kind, schedule_cron,
+           check_command, isolation_override, reads_untrusted_ext, paused,
+           blocked_reason, consecutive_same_failures, last_failure_reason, next_due_at
+    FROM jobs ORDER BY created_at ASC
+  ) t), '[]'::json),
+  'runs', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, workspace_id, djinn_id, job_id, worker_id, idempotency_key, status,
+           isolation, branch_ref, commit_sha, failure_reason,
+           cost_usd::double precision AS cost_usd, created_at, finished_at
+    FROM runs ORDER BY created_at ASC
+  ) t), '[]'::json),
+  'candles', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, workspace_id, key, title, body, severity, state, owning_djinn_id,
+           source_run_id, answer_text, trusted_event_id, lit_at, updated_at
+    FROM candles ORDER BY lit_at ASC
+  ) t), '[]'::json),
+  'approvals', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, workspace_id, djinn_id, run_id, capability, summary, status,
+           resolved_by, resolved_via, resolution_note, trusted_event_id, created_at, resolved_at
+    FROM approvals ORDER BY created_at ASC
+  ) t), '[]'::json),
+  'api_tokens', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, label, token_hash, scope, is_human, workspace_id, revoked_at
+    FROM api_tokens ORDER BY created_at ASC
+  ) t), '[]'::json),
+  'workspace_keys', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, workspace_id, provider, label,
+           encode(encrypted_key, 'hex') AS encrypted_hex,
+           encode(key_nonce, 'hex') AS nonce_hex,
+           monthly_budget_usd::double precision AS monthly_budget_usd,
+           updated_at
+    FROM workspace_keys ORDER BY updated_at ASC
+  ) t), '[]'::json),
+  'mcp_event_edges', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, from_workspace_id, to_workspace_id, event_name, enabled
+    FROM mcp_event_edges ORDER BY created_at ASC
+  ) t), '[]'::json),
+  'events', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT event_id, seq, workspace_id, djinn_id, run_id, kind, zone,
+           source_event_ids, payload_json, created_at, flushed_parquet_key
+    FROM events ORDER BY seq ASC
+  ) t), '[]'::json),
+  'milestones', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, workspace_id, number, slug, title, summary, status, owner,
+           target_date::text AS target_date, readme_md, last_work_at, created_at, updated_at
+    FROM milestones ORDER BY number ASC
+  ) t), '[]'::json),
+  'specs', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, milestone_id, slug, title, status, depends_on_refs, body_md, updated_at
+    FROM specs ORDER BY slug ASC
+  ) t), '[]'::json),
+  'spec_checks', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, spec_id, item_index, description, command, expected, status, verified_at
+    FROM spec_checks ORDER BY spec_id ASC, item_index ASC
+  ) t), '[]'::json),
+  'worklog_threads', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, workspace_id, milestone_id, spec_id, title, stage, created_at, updated_at
+    FROM worklog_threads ORDER BY created_at ASC
+  ) t), '[]'::json),
+  'worklog_entries', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, thread_id, kind, body, created_at
+    FROM worklog_entries ORDER BY created_at ASC
+  ) t), '[]'::json),
+  'spec_claims', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT spec_id, holder_id, expires_at, created_at
+    FROM spec_claims ORDER BY created_at ASC
+  ) t), '[]'::json)
+)::text;
+`;
+
+function asRecords(val: JsonValue | undefined): readonly JsonRecord[] {
+  if (!Array.isArray(val)) return [];
+  const out: JsonRecord[] = [];
+  for (const item of val) {
+    if (isJsonRecord(item)) out.push(item);
+  }
+  return out;
+}
+
+function asStringArray(val: JsonValue | undefined): readonly string[] {
+  if (!Array.isArray(val)) return [];
+  const out: string[] = [];
+  for (const item of val) {
+    if (isString(item)) out.push(item);
+  }
+  return out;
+}
+
+function strOr(val: JsonValue | undefined, fallback: string = ""): string {
+  return isString(val) ? val : fallback;
+}
+
+function nullableStr(val: JsonValue | undefined): string | null {
+  return isString(val) ? val : null;
+}
+
+function numOr(val: JsonValue | undefined, fallback: number = 0): number {
+  return isFiniteNumber(val) ? val : fallback;
+}
+
+function nullableNum(val: JsonValue | undefined): number | null {
+  return isFiniteNumber(val) ? val : null;
+}
+
+function boolOr(val: JsonValue | undefined, fallback: boolean = false): boolean {
+  return isBoolean(val) ? val : fallback;
+}
+
+function asIsolation(val: JsonValue | undefined): IsolationDriver {
+  return val === "microvm" ? "microvm" : "container";
+}
+
+function asNullableIsolation(val: JsonValue | undefined): IsolationDriver | null {
+  return val === "container" || val === "microvm" ? val : null;
+}
+
+function asIconKind(val: JsonValue | undefined): "emoji" | "icon" | "image" | null {
+  return val === "emoji" || val === "icon" || val === "image" ? val : null;
+}
+
+function asWorkerStatus(val: JsonValue | undefined): WorkerRecord["status"] {
+  return val === "online" || val === "draining" ? val : "offline";
+}
+
+function asDjinnRole(val: JsonValue | undefined): DjinnRole {
+  return val === "master" ? "master" : "task";
+}
+
+function asDjinnStatus(val: JsonValue | undefined): DjinnStatus {
+  if (
+    val === "idle" ||
+    val === "running" ||
+    val === "waiting_human" ||
+    val === "blocked" ||
+    val === "completed" ||
+    val === "failed" ||
+    val === "cancelled"
+  ) {
+    return val;
+  }
+  return "idle";
+}
+
+function asHarness(val: JsonValue | undefined): DjinnRecord["harness"] {
+  if (val === "pi" || val === "claude" || val === "agy" || val === "codex") return val;
+  return "pi";
+}
+
+function asSenderKind(val: JsonValue | undefined): DjinnMessageRecord["senderKind"] {
+  if (val === "operator" || val === "master_djinn" || val === "task_djinn" || val === "system" || val === "mcp") {
+    return val;
+  }
+  return "system";
+}
+
+function asTrustZone(val: JsonValue | undefined): TrustZone {
+  return val === "trusted" ? "trusted" : "untrusted";
+}
+
+function asTriggerKind(val: JsonValue | undefined): JobRecord["triggerKind"] {
+  if (val === "schedule" || val === "order" || val === "vigil" || val === "event") return val;
+  return "schedule";
+}
+
+function asRunStatus(val: JsonValue | undefined): RunRecord["status"] {
+  if (
+    val === "queued" ||
+    val === "running" ||
+    val === "waiting_approval" ||
+    val === "waiting_human" ||
+    val === "succeeded" ||
+    val === "failed" ||
+    val === "cancelled"
+  ) {
+    return val;
+  }
+  return "queued";
+}
+
+function asCandleSeverity(val: JsonValue | undefined): CandleSeverity {
+  if (val === "critical" || val === "high" || val === "medium" || val === "low" || val === "info") return val;
+  return "medium";
+}
+
+function asCandleState(val: JsonValue | undefined): CandleState {
+  if (val === "lit" || val === "answered" || val === "accepted" || val === "out") return val;
+  return "lit";
+}
+
+function asApprovalStatus(val: JsonValue | undefined): ApprovalRecord["status"] {
+  if (val === "pending" || val === "approved" || val === "denied" || val === "expired") return val;
+  return "pending";
+}
+
+function asResolvedVia(val: JsonValue | undefined): ApprovalRecord["resolvedVia"] {
+  if (val === "web" || val === "collie_hill" || val === "cli") return val;
+  return null;
+}
+
+function asTokenScope(val: JsonValue | undefined): TokenScope {
+  if (val === "read" || val === "order" || val === "approve") return val;
+  return "read";
+}
+
+function asEventKind(val: JsonValue | undefined): EventKind {
+  if (
+    val === "djinn.turn" ||
+    val === "djinn.tool_call" ||
+    val === "djinn.message" ||
+    val === "djinn.completed" ||
+    val === "vigil.checked" ||
+    val === "finding.recorded" ||
+    val === "candle.lit" ||
+    val === "candle.answered" ||
+    val === "candle.accepted" ||
+    val === "candle.out" ||
+    val === "approval.requested" ||
+    val === "approval.resolved" ||
+    val === "operator.ruling" ||
+    val === "workspace.contract_event"
+  ) {
+    return val;
+  }
+  return "djinn.turn";
+}
+
+function asMilestoneStatus(val: JsonValue | undefined): MilestoneStatus {
+  if (
+    val === "not_started" ||
+    val === "in_progress" ||
+    val === "blocked" ||
+    val === "complete" ||
+    val === "archived" ||
+    val === "deferred" ||
+    val === "closed"
+  ) {
+    return val;
+  }
+  return "not_started";
+}
+
+function asSpecStatus(val: JsonValue | undefined): SpecStatus {
+  if (val === "pending" || val === "in_progress" || val === "blocked" || val === "complete" || val === "skipped") {
+    return val;
+  }
+  return "pending";
+}
+
+function asSpecCheckStatus(val: JsonValue | undefined): SpecCheckStatus {
+  if (val === "pending" || val === "verified" || val === "failed" || val === "skipped") return val;
+  return "pending";
+}
+
+function asWorklogStage(val: JsonValue | undefined): WorklogStage {
+  if (
+    val === "open" ||
+    val === "planned" ||
+    val === "dispatched" ||
+    val === "verified" ||
+    val === "committed" ||
+    val === "reviewed" ||
+    val === "done"
+  ) {
+    return val;
+  }
+  return "open";
+}
+
+function asWorklogEntryKind(val: JsonValue | undefined): WorklogEntryKind {
+  if (val === "note" || val === "artifact" || val === "decision" || val === "review") return val;
+  return "note";
+}
+
+/** PostgreSQL-persisted ControlPlaneStore with instant in-memory read cache. */
+export class PostgresControlPlaneStore implements ControlPlaneStore {
+  private readonly driver: SyncSqlDriver;
+  private readonly cache = new MemoryControlPlaneStore();
+  private readonly hydrated: PostgresHydrateCounts;
+
+  constructor(driver: SyncSqlDriver) {
+    this.driver = driver;
+    this.hydrated = this.hydrate();
+  }
+
+  /** Connect to PostgreSQL using `databaseUrl` and hydrate all tables immediately. */
+  static connect(databaseUrl: string): PostgresControlPlaneStore {
+    return new PostgresControlPlaneStore(createPsqlSyncDriver(databaseUrl));
+  }
+
+  /** Report row counts loaded during startup hydration. */
+  hydrateCounts(): PostgresHydrateCounts {
+    return this.hydrated;
+  }
+
+  private hydrate(): PostgresHydrateCounts {
+    const raw = this.driver.queryJsonValue(HYDRATE_ALL_SQL);
+    const snap: JsonRecord = isJsonRecord(raw) ? raw : {};
+
+    const workspaces = asRecords(snap.workspaces);
+    for (const row of workspaces) {
+      this.cache.upsertWorkspace({
+        id: strOr(row.id),
+        slug: strOr(row.slug),
+        displayName: strOr(row.display_name),
+        defaultIsolation: asIsolation(row.default_isolation),
+        iconKind: asIconKind(row.icon_kind),
+        iconValue: nullableStr(row.icon_value),
+        dailySpendCap: nullableNum(row.daily_spend_cap),
+        createdAt: strOr(row.created_at),
+      });
+    }
+
+    const workers = asRecords(snap.workers);
+    for (const row of workers) {
+      const drivers = asStringArray(row.drivers).map((d) => asIsolation(d));
+      this.cache.upsertWorker({
+        id: strOr(row.id),
+        name: strOr(row.name),
+        drivers: drivers.length > 0 ? drivers : ["container"],
+        status: asWorkerStatus(row.status),
+        protocolVersion: numOr(row.protocol_version, 1),
+        lastHeartbeatAt: strOr(row.last_heartbeat_at),
+      });
+    }
+
+    const djinns = asRecords(snap.djinns);
+    for (const row of djinns) {
+      this.cache.createDjinn({
+        id: strOr(row.id),
+        workspaceId: strOr(row.workspace_id),
+        role: asDjinnRole(row.role),
+        parentDjinnId: nullableStr(row.parent_djinn_id),
+        title: strOr(row.title),
+        status: asDjinnStatus(row.status),
+        harness: asHarness(row.harness),
+        model: nullableStr(row.model),
+        isolation: asNullableIsolation(row.isolation),
+        branchRef: nullableStr(row.branch_ref),
+        baseCommitSha: nullableStr(row.base_commit_sha),
+        createdAt: strOr(row.created_at),
+        updatedAt: strOr(row.updated_at),
+      });
+    }
+
+    const messages = asRecords(snap.djinn_messages);
+    for (const row of messages) {
+      this.cache.hydrateMessage({
+        id: strOr(row.id),
+        djinnId: strOr(row.djinn_id),
+        seq: numOr(row.seq, 0),
+        senderKind: asSenderKind(row.sender_kind),
+        senderId: strOr(row.sender_id),
+        zone: asTrustZone(row.zone),
+        body: strOr(row.body),
+        branchRef: nullableStr(row.branch_ref),
+        consumedAt: nullableStr(row.consumed_at),
+        createdAt: strOr(row.created_at),
+      });
+    }
+
+    const jobs = asRecords(snap.jobs);
+    for (const row of jobs) {
+      this.cache.upsertJob({
+        id: strOr(row.id),
+        workspaceId: strOr(row.workspace_id),
+        djinnId: nullableStr(row.djinn_id),
+        slug: strOr(row.slug),
+        title: strOr(row.title),
+        triggerKind: asTriggerKind(row.trigger_kind),
+        scheduleCron: nullableStr(row.schedule_cron),
+        checkCommand: nullableStr(row.check_command),
+        isolationOverride: asNullableIsolation(row.isolation_override),
+        readsUntrustedExt: boolOr(row.reads_untrusted_ext),
+        paused: boolOr(row.paused),
+        blockedReason: nullableStr(row.blocked_reason),
+        consecutiveSameFailures: numOr(row.consecutive_same_failures, 0),
+        lastFailureReason: nullableStr(row.last_failure_reason),
+        nextDueAt: nullableStr(row.next_due_at),
+      });
+    }
+
+    const runs = asRecords(snap.runs);
+    for (const row of runs) {
+      this.cache.createRun({
+        id: strOr(row.id),
+        workspaceId: strOr(row.workspace_id),
+        djinnId: strOr(row.djinn_id),
+        jobId: nullableStr(row.job_id),
+        workerId: nullableStr(row.worker_id),
+        idempotencyKey: strOr(row.idempotency_key),
+        status: asRunStatus(row.status),
+        isolation: asIsolation(row.isolation),
+        branchRef: nullableStr(row.branch_ref),
+        commitSha: nullableStr(row.commit_sha),
+        failureReason: nullableStr(row.failure_reason),
+        costUsd: numOr(row.cost_usd, 0),
+        createdAt: strOr(row.created_at),
+        finishedAt: nullableStr(row.finished_at),
+      });
+    }
+
+    const candles = asRecords(snap.candles);
+    for (const row of candles) {
+      this.cache.upsertCandle({
+        id: strOr(row.id),
+        workspaceId: strOr(row.workspace_id),
+        key: strOr(row.key),
+        title: strOr(row.title),
+        body: strOr(row.body),
+        severity: asCandleSeverity(row.severity),
+        state: asCandleState(row.state),
+        owningDjinnId: nullableStr(row.owning_djinn_id),
+        sourceRunId: nullableStr(row.source_run_id),
+        answerText: nullableStr(row.answer_text),
+        trustedEventId: nullableStr(row.trusted_event_id),
+        litAt: strOr(row.lit_at),
+        updatedAt: strOr(row.updated_at),
+      });
+    }
+
+    const approvals = asRecords(snap.approvals);
+    for (const row of approvals) {
+      this.cache.createApproval({
+        id: strOr(row.id),
+        workspaceId: strOr(row.workspace_id),
+        djinnId: strOr(row.djinn_id),
+        runId: strOr(row.run_id),
+        capability: strOr(row.capability),
+        summary: strOr(row.summary),
+        status: asApprovalStatus(row.status),
+        resolvedBy: nullableStr(row.resolved_by),
+        resolvedVia: asResolvedVia(row.resolved_via),
+        resolutionNote: nullableStr(row.resolution_note),
+        trustedEventId: nullableStr(row.trusted_event_id),
+        createdAt: strOr(row.created_at),
+        resolvedAt: nullableStr(row.resolved_at),
+      });
+    }
+
+    const apiTokens = asRecords(snap.api_tokens);
+    for (const row of apiTokens) {
+      this.cache.addApiToken({
+        id: strOr(row.id),
+        label: strOr(row.label),
+        tokenHash: strOr(row.token_hash),
+        scope: asTokenScope(row.scope),
+        isHuman: boolOr(row.is_human),
+        workspaceId: nullableStr(row.workspace_id),
+        revokedAt: nullableStr(row.revoked_at),
+      });
+    }
+
+    const workspaceKeys = asRecords(snap.workspace_keys);
+    for (const row of workspaceKeys) {
+      const combinedHex = strOr(row.encrypted_hex);
+      const tagHex = combinedHex.length >= 32 ? combinedHex.slice(-32) : "";
+      const ciphertextHex = combinedHex.length >= 32 ? combinedHex.slice(0, -32) : combinedHex;
+      this.cache.upsertWorkspaceKey({
+        id: strOr(row.id),
+        workspaceId: nullableStr(row.workspace_id),
+        provider: strOr(row.provider),
+        label: strOr(row.label),
+        ciphertextHex,
+        nonceHex: strOr(row.nonce_hex),
+        tagHex,
+        monthlyBudgetUsd: nullableNum(row.monthly_budget_usd),
+        updatedAt: strOr(row.updated_at),
+      });
+    }
+
+    const mcpEdges = asRecords(snap.mcp_event_edges);
+    for (const row of mcpEdges) {
+      this.cache.upsertMcpEdge({
+        id: strOr(row.id),
+        fromWorkspaceId: strOr(row.from_workspace_id),
+        toWorkspaceId: strOr(row.to_workspace_id),
+        eventName: strOr(row.event_name),
+        enabled: boolOr(row.enabled, true),
+      });
+    }
+
+    const events = asRecords(snap.events);
+    for (const row of events) {
+      const payload = isJsonRecord(row.payload_json) ? row.payload_json : {};
+      this.cache.hydrateEvent({
+        seq: numOr(row.seq, 0),
+        event_id: strOr(row.event_id),
+        workspace_id: strOr(row.workspace_id),
+        djinn_id: nullableStr(row.djinn_id),
+        run_id: nullableStr(row.run_id),
+        kind: asEventKind(row.kind),
+        zone: asTrustZone(row.zone),
+        source_event_ids: asStringArray(row.source_event_ids),
+        payload,
+        created_at: strOr(row.created_at),
+        flushedParquetKey: nullableStr(row.flushed_parquet_key),
+      });
+    }
+
+    const milestones = asRecords(snap.milestones);
+    for (const row of milestones) {
+      this.cache.upsertMilestone({
+        id: strOr(row.id),
+        workspaceId: strOr(row.workspace_id),
+        number: numOr(row.number, 0),
+        slug: strOr(row.slug),
+        title: strOr(row.title),
+        summary: strOr(row.summary),
+        status: asMilestoneStatus(row.status),
+        owner: nullableStr(row.owner),
+        targetDate: nullableStr(row.target_date),
+        readmeMd: strOr(row.readme_md),
+        lastWorkAt: nullableStr(row.last_work_at),
+        createdAt: strOr(row.created_at),
+        updatedAt: strOr(row.updated_at),
+      });
+    }
+
+    const specs = asRecords(snap.specs);
+    for (const row of specs) {
+      this.cache.upsertSpec({
+        id: strOr(row.id),
+        milestoneId: strOr(row.milestone_id),
+        slug: strOr(row.slug),
+        title: strOr(row.title),
+        status: asSpecStatus(row.status),
+        dependsOn: asStringArray(row.depends_on_refs),
+        bodyMd: strOr(row.body_md),
+        updatedAt: strOr(row.updated_at),
+      });
+    }
+
+    const specChecks = asRecords(snap.spec_checks);
+    for (const row of specChecks) {
+      this.cache.upsertSpecCheck({
+        id: strOr(row.id),
+        specId: strOr(row.spec_id),
+        itemIndex: numOr(row.item_index, 0),
+        description: strOr(row.description),
+        command: strOr(row.command),
+        expected: strOr(row.expected),
+        status: asSpecCheckStatus(row.status),
+        verifiedAt: nullableStr(row.verified_at),
+      });
+    }
+
+    const worklogThreads = asRecords(snap.worklog_threads);
+    for (const row of worklogThreads) {
+      this.cache.upsertWorklogThread({
+        id: strOr(row.id),
+        workspaceId: strOr(row.workspace_id),
+        milestoneId: nullableStr(row.milestone_id),
+        specId: nullableStr(row.spec_id),
+        title: strOr(row.title),
+        stage: asWorklogStage(row.stage),
+        createdAt: strOr(row.created_at),
+        updatedAt: strOr(row.updated_at),
+      });
+    }
+
+    const worklogEntries = asRecords(snap.worklog_entries);
+    for (const row of worklogEntries) {
+      this.cache.appendWorklogEntry({
+        id: strOr(row.id),
+        threadId: strOr(row.thread_id),
+        kind: asWorklogEntryKind(row.kind),
+        body: strOr(row.body),
+        createdAt: strOr(row.created_at),
+      });
+    }
+
+    const specClaims = asRecords(snap.spec_claims);
+    for (const row of specClaims) {
+      this.cache.hydrateSpecClaim({
+        specId: strOr(row.spec_id),
+        holderId: strOr(row.holder_id),
+        expiresAt: strOr(row.expires_at),
+        createdAt: strOr(row.created_at),
+      });
+    }
+
+    return {
+      workspaces: workspaces.length,
+      workers: workers.length,
+      djinns: djinns.length,
+      messages: messages.length,
+      jobs: jobs.length,
+      runs: runs.length,
+      candles: candles.length,
+      approvals: approvals.length,
+      apiTokens: apiTokens.length,
+      workspaceKeys: workspaceKeys.length,
+      mcpEdges: mcpEdges.length,
+      events: events.length,
+      milestones: milestones.length,
+      specs: specs.length,
+      specChecks: specChecks.length,
+      worklogThreads: worklogThreads.length,
+      worklogEntries: worklogEntries.length,
+      specClaims: specClaims.length,
+    };
+  }
+
+  upsertWorkspace(ws: WorkspaceRecord): WorkspaceRecord {
+    this.driver.exec(`
+      INSERT INTO workspaces (id, slug, display_name, default_isolation, icon_kind, icon_value, daily_spend_cap, created_at, updated_at)
+      VALUES (${sqlLiteral(ws.id)}, ${sqlLiteral(ws.slug)}, ${sqlLiteral(ws.displayName)}, ${sqlLiteral(ws.defaultIsolation)},
+              ${sqlLiteral(ws.iconKind)}, ${sqlLiteral(ws.iconValue)}, ${sqlLiteral(ws.dailySpendCap)},
+              ${sqlLiteral(ws.createdAt)}::TIMESTAMPTZ, now())
+      ON CONFLICT (id) DO UPDATE SET
+        slug = EXCLUDED.slug,
+        display_name = EXCLUDED.display_name,
+        default_isolation = EXCLUDED.default_isolation,
+        icon_kind = EXCLUDED.icon_kind,
+        icon_value = EXCLUDED.icon_value,
+        daily_spend_cap = EXCLUDED.daily_spend_cap,
+        updated_at = now();
+    `);
+    return this.cache.upsertWorkspace(ws);
+  }
+
+  getWorkspace(idOrSlug: string): WorkspaceRecord | null {
+    return this.cache.getWorkspace(idOrSlug);
+  }
+
+  listWorkspaces(): readonly WorkspaceRecord[] {
+    return this.cache.listWorkspaces();
+  }
+
+  upsertWorker(worker: WorkerRecord): WorkerRecord {
+    this.driver.exec(`
+      INSERT INTO workers (id, name, drivers, status, protocol_version, last_heartbeat_at, updated_at)
+      VALUES (${sqlLiteral(worker.id)}, ${sqlLiteral(worker.name)}, ${sqlTextArray(worker.drivers)},
+              ${sqlLiteral(worker.status)}, ${sqlLiteral(worker.protocolVersion)},
+              ${sqlLiteral(worker.lastHeartbeatAt)}::TIMESTAMPTZ, now())
+      ON CONFLICT (id) DO UPDATE SET
+        name = EXCLUDED.name,
+        drivers = EXCLUDED.drivers,
+        status = EXCLUDED.status,
+        protocol_version = EXCLUDED.protocol_version,
+        last_heartbeat_at = EXCLUDED.last_heartbeat_at,
+        updated_at = now();
+    `);
+    return this.cache.upsertWorker(worker);
+  }
+
+  getWorker(id: string): WorkerRecord | null {
+    return this.cache.getWorker(id);
+  }
+
+  listWorkers(): readonly WorkerRecord[] {
+    return this.cache.listWorkers();
+  }
+
+  createDjinn(djinn: DjinnRecord): DjinnRecord {
+    if (djinn.role === "master" && this.cache.findMasterDjinn(djinn.workspaceId) !== null) {
+      throw new Error(`workspace ${djinn.workspaceId} already has a master Djinn`);
+    }
+    this.driver.exec(`
+      INSERT INTO djinns (id, workspace_id, role, parent_djinn_id, title, status, harness, model, isolation, branch_ref, base_commit_sha, created_at, updated_at)
+      VALUES (${sqlLiteral(djinn.id)}, ${sqlLiteral(djinn.workspaceId)}, ${sqlLiteral(djinn.role)},
+              ${sqlLiteral(djinn.parentDjinnId)}, ${sqlLiteral(djinn.title)}, ${sqlLiteral(djinn.status)},
+              ${sqlLiteral(djinn.harness)}, ${sqlLiteral(djinn.model)}, ${sqlLiteral(djinn.isolation)},
+              ${sqlLiteral(djinn.branchRef)}, ${sqlLiteral(djinn.baseCommitSha)},
+              ${sqlLiteral(djinn.createdAt)}::TIMESTAMPTZ, ${sqlLiteral(djinn.updatedAt)}::TIMESTAMPTZ);
+    `);
+    return this.cache.createDjinn(djinn);
+  }
+
+  updateDjinn(
+    id: string,
+    patch: Partial<Pick<DjinnRecord, "status" | "model" | "branchRef" | "baseCommitSha" | "updatedAt">>,
+  ): DjinnRecord | null {
+    const current = this.cache.getDjinn(id);
+    if (current === null) return null;
+    const next: DjinnRecord = { ...current, ...patch };
+    this.driver.exec(`
+      UPDATE djinns SET
+        status = ${sqlLiteral(next.status)},
+        model = ${sqlLiteral(next.model)},
+        branch_ref = ${sqlLiteral(next.branchRef)},
+        base_commit_sha = ${sqlLiteral(next.baseCommitSha)},
+        updated_at = ${sqlLiteral(next.updatedAt)}::TIMESTAMPTZ
+      WHERE id = ${sqlLiteral(id)};
+    `);
+    return this.cache.updateDjinn(id, patch);
+  }
+
+  getDjinn(id: string): DjinnRecord | null {
+    return this.cache.getDjinn(id);
+  }
+
+  findMasterDjinn(workspaceId: string): DjinnRecord | null {
+    return this.cache.findMasterDjinn(workspaceId);
+  }
+
+  listDjinns(workspaceId?: string): readonly DjinnRecord[] {
+    return this.cache.listDjinns(workspaceId);
+  }
+
+  enqueueMessage(input: Omit<DjinnMessageRecord, "id" | "seq" | "consumedAt">): DjinnMessageRecord {
+    const id = `msg_${randomUUID().slice(0, 12)}`;
+    const returned = this.driver.queryJsonValue(`
+      INSERT INTO djinn_messages (id, djinn_id, sender_kind, sender_id, zone, body, branch_ref, created_at)
+      VALUES (${sqlLiteral(id)}, ${sqlLiteral(input.djinnId)}, ${sqlLiteral(input.senderKind)},
+              ${sqlLiteral(input.senderId)}, ${sqlLiteral(input.zone)}, ${sqlLiteral(input.body)},
+              ${sqlLiteral(input.branchRef)}, ${sqlLiteral(input.createdAt)}::TIMESTAMPTZ)
+      RETURNING json_build_object('seq', seq)::text;
+    `);
+    const seq = isJsonRecord(returned) && isFiniteNumber(returned.seq) ? returned.seq : 1;
+    const record: DjinnMessageRecord = { ...input, id, seq, consumedAt: null };
+    this.cache.hydrateMessage(record);
+    return record;
+  }
+
+  listPendingMessages(djinnId: string): readonly DjinnMessageRecord[] {
+    return this.cache.listPendingMessages(djinnId);
+  }
+
+  markMessagesConsumed(messageIds: readonly string[], consumedAt: string): void {
+    if (messageIds.length === 0) return;
+    this.driver.exec(`
+      UPDATE djinn_messages
+      SET consumed_at = ${sqlLiteral(consumedAt)}::TIMESTAMPTZ
+      WHERE id = ANY(${sqlTextArray(messageIds)}) AND consumed_at IS NULL;
+    `);
+    this.cache.markMessagesConsumed(messageIds, consumedAt);
+  }
+
+  upsertJob(job: JobRecord): JobRecord {
+    this.driver.exec(`
+      INSERT INTO jobs (id, workspace_id, djinn_id, slug, title, trigger_kind, schedule_cron, check_command,
+                        isolation_override, reads_untrusted_ext, paused, blocked_reason,
+                        consecutive_same_failures, last_failure_reason, next_due_at, updated_at)
+      VALUES (${sqlLiteral(job.id)}, ${sqlLiteral(job.workspaceId)}, ${sqlLiteral(job.djinnId)},
+              ${sqlLiteral(job.slug)}, ${sqlLiteral(job.title)}, ${sqlLiteral(job.triggerKind)},
+              ${sqlLiteral(job.scheduleCron)}, ${sqlLiteral(job.checkCommand)}, ${sqlLiteral(job.isolationOverride)},
+              ${sqlLiteral(job.readsUntrustedExt)}, ${sqlLiteral(job.paused)}, ${sqlLiteral(job.blockedReason)},
+              ${sqlLiteral(job.consecutiveSameFailures)}, ${sqlLiteral(job.lastFailureReason)},
+              ${sqlLiteral(job.nextDueAt)}::TIMESTAMPTZ, now())
+      ON CONFLICT (id) DO UPDATE SET
+        djinn_id = EXCLUDED.djinn_id,
+        slug = EXCLUDED.slug,
+        title = EXCLUDED.title,
+        trigger_kind = EXCLUDED.trigger_kind,
+        schedule_cron = EXCLUDED.schedule_cron,
+        check_command = EXCLUDED.check_command,
+        isolation_override = EXCLUDED.isolation_override,
+        reads_untrusted_ext = EXCLUDED.reads_untrusted_ext,
+        paused = EXCLUDED.paused,
+        blocked_reason = EXCLUDED.blocked_reason,
+        consecutive_same_failures = EXCLUDED.consecutive_same_failures,
+        last_failure_reason = EXCLUDED.last_failure_reason,
+        next_due_at = EXCLUDED.next_due_at,
+        updated_at = now();
+    `);
+    return this.cache.upsertJob(job);
+  }
+
+  getJob(id: string): JobRecord | null {
+    return this.cache.getJob(id);
+  }
+
+  listJobs(workspaceId?: string): readonly JobRecord[] {
+    return this.cache.listJobs(workspaceId);
+  }
+
+  createRun(run: RunRecord): RunRecord {
+    const existing = this.cache.findRunByIdempotencyKey(run.idempotencyKey);
+    if (existing !== null) return existing;
+    this.driver.exec(`
+      INSERT INTO runs (id, workspace_id, djinn_id, job_id, worker_id, idempotency_key, status,
+                        isolation, branch_ref, commit_sha, failure_reason, cost_usd, created_at, finished_at)
+      VALUES (${sqlLiteral(run.id)}, ${sqlLiteral(run.workspaceId)}, ${sqlLiteral(run.djinnId)},
+              ${sqlLiteral(run.jobId)}, ${sqlLiteral(run.workerId)}, ${sqlLiteral(run.idempotencyKey)},
+              ${sqlLiteral(run.status)}, ${sqlLiteral(run.isolation)}, ${sqlLiteral(run.branchRef)},
+              ${sqlLiteral(run.commitSha)}, ${sqlLiteral(run.failureReason)}, ${sqlLiteral(run.costUsd)},
+              ${sqlLiteral(run.createdAt)}::TIMESTAMPTZ, ${sqlLiteral(run.finishedAt)}::TIMESTAMPTZ)
+      ON CONFLICT (idempotency_key) DO NOTHING;
+    `);
+    return this.cache.createRun(run);
+  }
+
+  updateRun(
+    id: string,
+    patch: Partial<Pick<RunRecord, "workerId" | "status" | "branchRef" | "commitSha" | "failureReason" | "costUsd" | "finishedAt">>,
+  ): RunRecord | null {
+    const current = this.cache.getRun(id);
+    if (current === null) return null;
+    const next: RunRecord = { ...current, ...patch };
+    this.driver.exec(`
+      UPDATE runs SET
+        worker_id = ${sqlLiteral(next.workerId)},
+        status = ${sqlLiteral(next.status)},
+        branch_ref = ${sqlLiteral(next.branchRef)},
+        commit_sha = ${sqlLiteral(next.commitSha)},
+        failure_reason = ${sqlLiteral(next.failureReason)},
+        cost_usd = ${sqlLiteral(next.costUsd)},
+        finished_at = ${sqlLiteral(next.finishedAt)}::TIMESTAMPTZ
+      WHERE id = ${sqlLiteral(id)};
+    `);
+    return this.cache.updateRun(id, patch);
+  }
+
+  getRun(id: string): RunRecord | null {
+    return this.cache.getRun(id);
+  }
+
+  findRunByIdempotencyKey(key: string): RunRecord | null {
+    return this.cache.findRunByIdempotencyKey(key);
+  }
+
+  listRuns(workspaceId?: string): readonly RunRecord[] {
+    return this.cache.listRuns(workspaceId);
+  }
+
+  upsertCandle(candle: CandleRecord): CandleRecord {
+    this.driver.exec(`
+      INSERT INTO candles (id, workspace_id, key, title, body, severity, state, owning_djinn_id,
+                           source_run_id, answer_text, trusted_event_id, lit_at, updated_at)
+      VALUES (${sqlLiteral(candle.id)}, ${sqlLiteral(candle.workspaceId)}, ${sqlLiteral(candle.key)},
+              ${sqlLiteral(candle.title)}, ${sqlLiteral(candle.body)}, ${sqlLiteral(candle.severity)},
+              ${sqlLiteral(candle.state)}, ${sqlLiteral(candle.owningDjinnId)}, ${sqlLiteral(candle.sourceRunId)},
+              ${sqlLiteral(candle.answerText)}, ${sqlLiteral(candle.trustedEventId)},
+              ${sqlLiteral(candle.litAt)}::TIMESTAMPTZ, ${sqlLiteral(candle.updatedAt)}::TIMESTAMPTZ)
+      ON CONFLICT (workspace_id, key) DO UPDATE SET
+        title = EXCLUDED.title,
+        body = EXCLUDED.body,
+        severity = EXCLUDED.severity,
+        state = EXCLUDED.state,
+        owning_djinn_id = EXCLUDED.owning_djinn_id,
+        source_run_id = EXCLUDED.source_run_id,
+        answer_text = EXCLUDED.answer_text,
+        trusted_event_id = EXCLUDED.trusted_event_id,
+        lit_at = EXCLUDED.lit_at,
+        updated_at = EXCLUDED.updated_at;
+    `);
+    return this.cache.upsertCandle(candle);
+  }
+
+  getCandleByKey(workspaceId: string, key: string): CandleRecord | null {
+    return this.cache.getCandleByKey(workspaceId, key);
+  }
+
+  listCandles(workspaceId?: string): readonly CandleRecord[] {
+    return this.cache.listCandles(workspaceId);
+  }
+
+  createApproval(approval: ApprovalRecord): ApprovalRecord {
+    this.driver.exec(`
+      INSERT INTO approvals (id, workspace_id, djinn_id, run_id, capability, summary, status,
+                             resolved_by, resolved_via, resolution_note, trusted_event_id, created_at, resolved_at)
+      VALUES (${sqlLiteral(approval.id)}, ${sqlLiteral(approval.workspaceId)}, ${sqlLiteral(approval.djinnId)},
+              ${sqlLiteral(approval.runId)}, ${sqlLiteral(approval.capability)}, ${sqlLiteral(approval.summary)},
+              ${sqlLiteral(approval.status)}, ${sqlLiteral(approval.resolvedBy)}, ${sqlLiteral(approval.resolvedVia)},
+              ${sqlLiteral(approval.resolutionNote)}, ${sqlLiteral(approval.trustedEventId)},
+              ${sqlLiteral(approval.createdAt)}::TIMESTAMPTZ, ${sqlLiteral(approval.resolvedAt)}::TIMESTAMPTZ)
+      ON CONFLICT (id) DO NOTHING;
+    `);
+    return this.cache.createApproval(approval);
+  }
+
+  updateApproval(
+    id: string,
+    patch: Partial<Pick<ApprovalRecord, "status" | "resolvedBy" | "resolvedVia" | "resolutionNote" | "trustedEventId" | "resolvedAt">>,
+  ): ApprovalRecord | null {
+    const current = this.cache.getApproval(id);
+    if (current === null) return null;
+    const next: ApprovalRecord = { ...current, ...patch };
+    this.driver.exec(`
+      UPDATE approvals SET
+        status = ${sqlLiteral(next.status)},
+        resolved_by = ${sqlLiteral(next.resolvedBy)},
+        resolved_via = ${sqlLiteral(next.resolvedVia)},
+        resolution_note = ${sqlLiteral(next.resolutionNote)},
+        trusted_event_id = ${sqlLiteral(next.trustedEventId)},
+        resolved_at = ${sqlLiteral(next.resolvedAt)}::TIMESTAMPTZ
+      WHERE id = ${sqlLiteral(id)};
+    `);
+    return this.cache.updateApproval(id, patch);
+  }
+
+  getApproval(id: string): ApprovalRecord | null {
+    return this.cache.getApproval(id);
+  }
+
+  listApprovals(workspaceId?: string): readonly ApprovalRecord[] {
+    return this.cache.listApprovals(workspaceId);
+  }
+
+  addApiToken(token: ApiTokenRecord): ApiTokenRecord {
+    if (token.scope === "approve" && !token.isHuman) {
+      throw new Error("approve scope tokens must belong to a verified human operator");
+    }
+    this.driver.exec(`
+      INSERT INTO api_tokens (id, label, token_hash, scope, is_human, workspace_id, revoked_at)
+      VALUES (${sqlLiteral(token.id)}, ${sqlLiteral(token.label)}, ${sqlLiteral(token.tokenHash)},
+              ${sqlLiteral(token.scope)}, ${sqlLiteral(token.isHuman)}, ${sqlLiteral(token.workspaceId)},
+              ${sqlLiteral(token.revokedAt)}::TIMESTAMPTZ)
+      ON CONFLICT (token_hash) DO UPDATE SET
+        label = EXCLUDED.label,
+        scope = EXCLUDED.scope,
+        revoked_at = EXCLUDED.revoked_at;
+    `);
+    return this.cache.addApiToken(token);
+  }
+
+  findApiTokenByHash(hash: string): ApiTokenRecord | null {
+    return this.cache.findApiTokenByHash(hash);
+  }
+
+  upsertWorkspaceKey(record: EncryptedWorkspaceKeyRecord): EncryptedWorkspaceKeyRecord {
+    const combinedHex = `${record.ciphertextHex}${record.tagHex}`;
+    this.driver.exec(`
+      INSERT INTO workspace_keys (id, workspace_id, provider, label, encrypted_key, key_nonce, monthly_budget_usd, updated_at)
+      VALUES (${sqlLiteral(record.id)}, ${sqlLiteral(record.workspaceId)}, ${sqlLiteral(record.provider)},
+              ${sqlLiteral(record.label)}, ${sqlByteaHex(combinedHex)}, ${sqlByteaHex(record.nonceHex)},
+              ${sqlLiteral(record.monthlyBudgetUsd)}, ${sqlLiteral(record.updatedAt)}::TIMESTAMPTZ)
+      ON CONFLICT (COALESCE(workspace_id, '__global__'), provider, label) DO UPDATE SET
+        encrypted_key = EXCLUDED.encrypted_key,
+        key_nonce = EXCLUDED.key_nonce,
+        monthly_budget_usd = EXCLUDED.monthly_budget_usd,
+        updated_at = EXCLUDED.updated_at;
+    `);
+    return this.cache.upsertWorkspaceKey(record);
+  }
+
+  listWorkspaceKeys(workspaceId?: string | null): readonly EncryptedWorkspaceKeyRecord[] {
+    return this.cache.listWorkspaceKeys(workspaceId);
+  }
+
+  upsertMcpEdge(edge: WorkspaceEventEdge): WorkspaceEventEdge {
+    if (edge.fromWorkspaceId === edge.toWorkspaceId) {
+      throw new Error("cross-workspace MCP event edge cannot point to the same workspace");
+    }
+    this.driver.exec(`
+      INSERT INTO mcp_event_edges (id, from_workspace_id, to_workspace_id, event_name, approved_by, enabled)
+      VALUES (${sqlLiteral(edge.id)}, ${sqlLiteral(edge.fromWorkspaceId)}, ${sqlLiteral(edge.toWorkspaceId)},
+              ${sqlLiteral(edge.eventName)}, 'operator', ${sqlLiteral(edge.enabled)})
+      ON CONFLICT (from_workspace_id, to_workspace_id, event_name) DO UPDATE SET
+        enabled = EXCLUDED.enabled;
+    `);
+    return this.cache.upsertMcpEdge(edge);
+  }
+
+  listMcpEdges(): readonly WorkspaceEventEdge[] {
+    return this.cache.listMcpEdges();
+  }
+
+  appendEvent(input: AppendEventInput): StoredEventRecord {
+    if (!canWriteTrustZone(input.zone, input.isHumanOperator)) {
+      throw new Error("only verified human operator sessions may write trusted events");
+    }
+    const createdAt = input.createdAt ?? new Date().toISOString();
+    const eventId = `ev_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+    const returned = this.driver.queryJsonValue(`
+      INSERT INTO events (event_id, workspace_id, djinn_id, run_id, kind, zone, source_event_ids, payload_json, created_at)
+      VALUES (${sqlLiteral(eventId)}, ${sqlLiteral(input.workspaceId)}, ${sqlLiteral(input.djinnId)},
+              ${sqlLiteral(input.runId)}, ${sqlLiteral(input.kind)}, ${sqlLiteral(input.zone)},
+              ${sqlTextArray(input.sourceEventIds)}, ${sqlJsonb(input.payload)},
+              ${sqlLiteral(createdAt)}::TIMESTAMPTZ)
+      RETURNING json_build_object('seq', seq)::text;
+    `);
+    const seq = isJsonRecord(returned) && isFiniteNumber(returned.seq) ? returned.seq : 1;
+    const record: StoredEventRecord = {
+      seq,
+      event_id: eventId,
+      workspace_id: input.workspaceId,
+      djinn_id: input.djinnId,
+      run_id: input.runId,
+      kind: input.kind,
+      zone: input.zone,
+      source_event_ids: [...input.sourceEventIds],
+      payload: input.payload,
+      created_at: createdAt,
+      flushedParquetKey: null,
+    };
+    this.cache.hydrateEvent(record);
+    return record;
+  }
+
+  listEventsSince(afterSeq: number, workspaceId?: string): readonly StoredEventRecord[] {
+    return this.cache.listEventsSince(afterSeq, workspaceId);
+  }
+
+  listUnflushedEvents(limit?: number): readonly StoredEventRecord[] {
+    return this.cache.listUnflushedEvents(limit);
+  }
+
+  markEventsFlushed(eventIds: readonly string[], objectKey: string): number {
+    if (eventIds.length === 0) return 0;
+    this.driver.exec(`
+      UPDATE events
+      SET flushed_parquet_key = ${sqlLiteral(objectKey)}
+      WHERE event_id = ANY(${sqlTextArray(eventIds)}) AND flushed_parquet_key IS NULL;
+    `);
+    return this.cache.markEventsFlushed(eventIds, objectKey);
+  }
+
+  upsertMilestone(milestone: MilestoneRecord): MilestoneRecord {
+    this.driver.exec(`
+      INSERT INTO milestones (id, workspace_id, number, slug, title, summary, status, owner, target_date, readme_md, last_work_at, created_at, updated_at)
+      VALUES (${sqlLiteral(milestone.id)}, ${sqlLiteral(milestone.workspaceId)}, ${sqlLiteral(milestone.number)},
+              ${sqlLiteral(milestone.slug)}, ${sqlLiteral(milestone.title)}, ${sqlLiteral(milestone.summary)},
+              ${sqlLiteral(milestone.status)}, ${sqlLiteral(milestone.owner)}, ${sqlLiteral(milestone.targetDate)}::DATE,
+              ${sqlLiteral(milestone.readmeMd)}, ${sqlLiteral(milestone.lastWorkAt)}::TIMESTAMPTZ,
+              ${sqlLiteral(milestone.createdAt)}::TIMESTAMPTZ, ${sqlLiteral(milestone.updatedAt)}::TIMESTAMPTZ)
+      ON CONFLICT (workspace_id, slug) DO UPDATE SET
+        number = EXCLUDED.number,
+        title = EXCLUDED.title,
+        summary = EXCLUDED.summary,
+        status = EXCLUDED.status,
+        owner = EXCLUDED.owner,
+        target_date = EXCLUDED.target_date,
+        readme_md = EXCLUDED.readme_md,
+        last_work_at = EXCLUDED.last_work_at,
+        updated_at = EXCLUDED.updated_at;
+    `);
+    return this.cache.upsertMilestone(milestone);
+  }
+
+  getMilestone(workspaceId: string, slugOrId: string): MilestoneRecord | null {
+    return this.cache.getMilestone(workspaceId, slugOrId);
+  }
+
+  listMilestones(workspaceId?: string): readonly MilestoneRecord[] {
+    return this.cache.listMilestones(workspaceId);
+  }
+
+  upsertSpec(spec: SpecRecord): SpecRecord {
+    this.driver.exec(`
+      INSERT INTO specs (id, milestone_id, slug, title, status, depends_on_refs, body_md, updated_at)
+      VALUES (${sqlLiteral(spec.id)}, ${sqlLiteral(spec.milestoneId)}, ${sqlLiteral(spec.slug)},
+              ${sqlLiteral(spec.title)}, ${sqlLiteral(spec.status)}, ${sqlTextArray(spec.dependsOn)},
+              ${sqlLiteral(spec.bodyMd)}, ${sqlLiteral(spec.updatedAt)}::TIMESTAMPTZ)
+      ON CONFLICT (milestone_id, slug) DO UPDATE SET
+        title = EXCLUDED.title,
+        status = EXCLUDED.status,
+        depends_on_refs = EXCLUDED.depends_on_refs,
+        body_md = EXCLUDED.body_md,
+        updated_at = EXCLUDED.updated_at;
+    `);
+    return this.cache.upsertSpec(spec);
+  }
+
+  getSpec(id: string): SpecRecord | null {
+    return this.cache.getSpec(id);
+  }
+
+  listSpecs(milestoneId?: string): readonly SpecRecord[] {
+    return this.cache.listSpecs(milestoneId);
+  }
+
+  upsertSpecCheck(check: SpecCheckRecord): SpecCheckRecord {
+    this.driver.exec(`
+      INSERT INTO spec_checks (id, spec_id, item_index, description, command, expected, status, verified_at)
+      VALUES (${sqlLiteral(check.id)}, ${sqlLiteral(check.specId)}, ${sqlLiteral(check.itemIndex)},
+              ${sqlLiteral(check.description)}, ${sqlLiteral(check.command)}, ${sqlLiteral(check.expected)},
+              ${sqlLiteral(check.status)}, ${sqlLiteral(check.verifiedAt)}::TIMESTAMPTZ)
+      ON CONFLICT (spec_id, item_index) DO UPDATE SET
+        description = EXCLUDED.description,
+        command = EXCLUDED.command,
+        expected = EXCLUDED.expected,
+        status = EXCLUDED.status,
+        verified_at = EXCLUDED.verified_at;
+    `);
+    return this.cache.upsertSpecCheck(check);
+  }
+
+  listSpecChecks(specId: string): readonly SpecCheckRecord[] {
+    return this.cache.listSpecChecks(specId);
+  }
+
+  upsertWorklogThread(thread: WorklogThreadRecord): WorklogThreadRecord {
+    this.driver.exec(`
+      INSERT INTO worklog_threads (id, workspace_id, milestone_id, spec_id, title, stage, created_at, updated_at)
+      VALUES (${sqlLiteral(thread.id)}, ${sqlLiteral(thread.workspaceId)}, ${sqlLiteral(thread.milestoneId)},
+              ${sqlLiteral(thread.specId)}, ${sqlLiteral(thread.title)}, ${sqlLiteral(thread.stage)},
+              ${sqlLiteral(thread.createdAt)}::TIMESTAMPTZ, ${sqlLiteral(thread.updatedAt)}::TIMESTAMPTZ)
+      ON CONFLICT (id) DO UPDATE SET
+        milestone_id = EXCLUDED.milestone_id,
+        spec_id = EXCLUDED.spec_id,
+        title = EXCLUDED.title,
+        stage = EXCLUDED.stage,
+        updated_at = EXCLUDED.updated_at;
+    `);
+    return this.cache.upsertWorklogThread(thread);
+  }
+
+  listWorklogThreads(workspaceId?: string, milestoneId?: string): readonly WorklogThreadRecord[] {
+    return this.cache.listWorklogThreads(workspaceId, milestoneId);
+  }
+
+  appendWorklogEntry(entry: WorklogEntryRecord): WorklogEntryRecord {
+    this.driver.exec(`
+      INSERT INTO worklog_entries (id, thread_id, kind, body, created_at)
+      VALUES (${sqlLiteral(entry.id)}, ${sqlLiteral(entry.threadId)}, ${sqlLiteral(entry.kind)},
+              ${sqlLiteral(entry.body)}, ${sqlLiteral(entry.createdAt)}::TIMESTAMPTZ)
+      ON CONFLICT (id) DO UPDATE SET
+        kind = EXCLUDED.kind,
+        body = EXCLUDED.body;
+    `);
+    return this.cache.appendWorklogEntry(entry);
+  }
+
+  listWorklogEntries(threadId: string): readonly WorklogEntryRecord[] {
+    return this.cache.listWorklogEntries(threadId);
+  }
+
+  acquireSpecClaim(input: AcquireSpecClaimInput): AcquireSpecClaimResult {
+    const result = this.cache.acquireSpecClaim(input);
+    if (!result.acquired) return result;
+    const { claim } = result;
+    this.driver.exec(`
+      INSERT INTO spec_claims (spec_id, holder_id, expires_at, created_at)
+      VALUES (${sqlLiteral(claim.specId)}, ${sqlLiteral(claim.holderId)},
+              ${sqlLiteral(claim.expiresAt)}::TIMESTAMPTZ, ${sqlLiteral(claim.createdAt)}::TIMESTAMPTZ)
+      ON CONFLICT (spec_id) DO UPDATE SET
+        holder_id = EXCLUDED.holder_id,
+        expires_at = EXCLUDED.expires_at,
+        created_at = EXCLUDED.created_at;
+    `);
+    return result;
+  }
+
+  releaseSpecClaim(specId: string, holderId?: string): boolean {
+    const removed = this.cache.releaseSpecClaim(specId, holderId);
+    if (!removed) return false;
+    this.driver.exec(`DELETE FROM spec_claims WHERE spec_id = ${sqlLiteral(specId)};`);
+    return true;
+  }
+
+  getSpecClaim(specId: string, nowIso?: string): SpecClaimRecord | null {
+    return this.cache.getSpecClaim(specId, nowIso);
+  }
+}

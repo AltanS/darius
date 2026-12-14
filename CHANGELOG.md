@@ -2,6 +2,16 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.163.0] - 2026-12-14
+
+Rollout: additive migration (`sql/v2/002_store_persistence_columns.sql`) applied automatically on boot and via `bun src/v2/migrate.ts`.
+
+### Added
+
+- **Full PostgreSQL 17 persistence for `ControlPlaneStore` (`src/v2/control-plane/pg-store.ts`, `sql/v2/002_store_persistence_columns.sql`).** Added `PostgresControlPlaneStore` with single-query startup hydration across all 18 operational and tracker tables, write-through persistence for every mutation, identity sequence sync (`djinn_messages.seq`, `events.seq`), AES-256-GCM workspace key bytea round-tripping, and `PG*` env-based `psql` execution (zero secrets in process argv).
+- **Workspace management endpoints (`src/v2/control-plane/http.ts`).** Added `GET /v2/workspaces` (`fleet.read`) and `POST /v2/workspaces` (`policy.write`, human-only) so workspaces can be created and persisted over HTTP.
+- **Automatic startup migrations and PostgreSQL store wiring (`src/v2/main.ts`).** Runs idempotent `applyMigrations` and connects `PostgresControlPlaneStore` automatically whenever `DATABASE_URL` is configured.
+
 ## [0.162.0] - 2026-12-14
 
 Rollout: additive only. Existing setups stay untouched until explicit operator cutover.

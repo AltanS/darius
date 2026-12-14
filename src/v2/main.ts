@@ -4,10 +4,13 @@
  * reachability when `DATABASE_URL` is configured, and handles SIGTERM/SIGINT cleanly.
  */
 
+import { join } from "node:path";
+
 import { errorMessage } from "../runtime.ts";
 import type { AuthConfig } from "./control-plane/auth.ts";
-import { createPsqlExecutor } from "./control-plane/db.ts";
-import { MemoryControlPlaneStore } from "./control-plane/store.ts";
+import { applyMigrations, createPsqlExecutor, loadMigrationFiles } from "./control-plane/db.ts";
+import { PostgresControlPlaneStore } from "./control-plane/pg-store.ts";
+import { MemoryControlPlaneStore, type ControlPlaneStore } from "./control-plane/store.ts";
 import { startControlPlaneServer } from "./server.ts";
 
 export interface ControlPlaneEnvConfig {
@@ -69,12 +72,35 @@ export function parseControlPlaneEnv(env: Readonly<Record<string, string | undef
 async function runMain(): Promise<void> {
   const cfg = parseControlPlaneEnv(process.env);
 
+  let store: ControlPlaneStore;
+  let storageKind: "postgres" | "memory" = "memory";
+  let hydratedSummary: { readonly workspaces: number; readonly djinns: number; readonly candles: number; readonly milestones: number; readonly events: number } | null = null;
+
   if (cfg.databaseUrl !== null) {
-    const db = createPsqlExecutor(cfg.databaseUrl);
-    await db.queryRows("SELECT 1 AS ok");
+    const sqlDir = join(import.meta.dirname, "..", "..", "sql", "v2");
+    const migReport = await applyMigrations(createPsqlExecutor(cfg.databaseUrl), loadMigrationFiles(sqlDir));
+    console.log(
+      JSON.stringify({
+        event: "darius.v2.migrations",
+        applied: migReport.applied,
+        skipped: migReport.skipped,
+      }),
+    );
+    const pgStore = PostgresControlPlaneStore.connect(cfg.databaseUrl);
+    const counts = pgStore.hydrateCounts();
+    store = pgStore;
+    storageKind = "postgres";
+    hydratedSummary = {
+      workspaces: counts.workspaces,
+      djinns: counts.djinns,
+      candles: counts.candles,
+      milestones: counts.milestones,
+      events: counts.events,
+    };
+  } else {
+    store = new MemoryControlPlaneStore();
   }
 
-  const store = new MemoryControlPlaneStore();
   const running = await startControlPlaneServer({
     host: cfg.host,
     port: cfg.port,
@@ -87,7 +113,8 @@ async function runMain(): Promise<void> {
       event: "darius.v2.listening",
       host: cfg.host,
       port: running.port,
-      postgresConfigured: cfg.databaseUrl !== null,
+      storage: storageKind,
+      hydrated: hydratedSummary,
       allowedHostCount: cfg.authConfig.allowedHosts.length,
       allowedDeviceCount: cfg.authConfig.allowedDevices.length,
       vaultConfigured: cfg.authConfig.vaultMasterKeyHex !== null,

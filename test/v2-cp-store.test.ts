@@ -9,17 +9,18 @@ const ROOT = join(import.meta.dirname, "..");
 
 test("loadMigrationFiles loads numbered Postgres SQL files and applyMigrations is idempotent and tamper-detecting", async () => {
   const files = loadMigrationFiles(join(ROOT, "sql/v2"));
-  assert.equal(files.length, 1);
+  assert.equal(files.length, 2);
   assert.equal(files[0]?.name, "001_initial.sql");
+  assert.equal(files[1]?.name, "002_store_persistence_columns.sql");
 
   const { db } = createFakeMigrationDb();
   const first = await applyMigrations(db, files);
-  assert.deepEqual(first.applied, ["001_initial.sql"]);
+  assert.deepEqual(first.applied, ["001_initial.sql", "002_store_persistence_columns.sql"]);
   assert.deepEqual(first.skipped, []);
 
   const second = await applyMigrations(db, files);
   assert.deepEqual(second.applied, []);
-  assert.deepEqual(second.skipped, ["001_initial.sql"]);
+  assert.deepEqual(second.skipped, ["001_initial.sql", "002_store_persistence_columns.sql"]);
 
   await assert.rejects(
     applyMigrations(db, [{ name: "001_initial.sql", sql: "-- mutated", sha256: "0".repeat(64) }]),

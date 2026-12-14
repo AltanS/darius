@@ -108,11 +108,56 @@ export async function applyMigrations(
   return { applied, skipped };
 }
 
-function sqlLiteral(param: SqlParam): string {
+export function sqlLiteral(param: SqlParam): string {
   if (param === null) return "NULL";
   if (isBoolean(param)) return param ? "TRUE" : "FALSE";
   if (isFiniteNumber(param)) return String(param);
   return `'${param.replaceAll("'", "''")}'`;
+}
+
+/** Serialize a string array as a safe PostgreSQL `TEXT[]` literal. */
+export function sqlTextArray(values: readonly string[]): string {
+  if (values.length === 0) return "ARRAY[]::TEXT[]";
+  return `ARRAY[${values.map((v) => sqlLiteral(v)).join(", ")}]::TEXT[]`;
+}
+
+/** Serialize a JSON value as a safe PostgreSQL `JSONB` literal. */
+export function sqlJsonb(value: JsonValue): string {
+  return `${sqlLiteral(JSON.stringify(value))}::JSONB`;
+}
+
+/** Serialize a hex string as a PostgreSQL `BYTEA` literal using `decode(..., 'hex')`. */
+export function sqlByteaHex(hex: string): string {
+  if (!/^[0-9a-f]*$/iu.test(hex) || hex.length % 2 !== 0) {
+    throw new Error("invalid hex string for BYTEA");
+  }
+  return `decode(${sqlLiteral(hex)}, 'hex')`;
+}
+
+/**
+ * Parse a `postgres://` or `postgresql://` URL into `PG*` environment entries so
+ * credentials stay out of child process argv (`/proc/<pid>/cmdline`).
+ */
+export function buildPsqlEnv(
+  databaseUrl: string,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  env.PGCONNECT_TIMEOUT = env.PGCONNECT_TIMEOUT ?? "10";
+
+  const parsed = new URL(databaseUrl);
+  if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
+    throw new Error(`unsupported database URL protocol: ${parsed.protocol}`);
+  }
+  if (parsed.hostname.length > 0) env.PGHOST = parsed.hostname;
+  if (parsed.port.length > 0) env.PGPORT = parsed.port;
+  const dbName = decodeURIComponent(parsed.pathname.replace(/^\//u, ""));
+  if (dbName.length > 0) env.PGDATABASE = dbName;
+  if (parsed.username.length > 0) env.PGUSER = decodeURIComponent(parsed.username);
+  if (parsed.password.length > 0) env.PGPASSWORD = decodeURIComponent(parsed.password);
+  const sslMode = parsed.searchParams.get("sslmode");
+  if (sslMode !== null && sslMode.length > 0) env.PGSSLMODE = sslMode;
+  return env;
 }
 
 function interpolateParams(sql: string, params: readonly SqlParam[]): string {
@@ -124,10 +169,12 @@ function interpolateParams(sql: string, params: readonly SqlParam[]): string {
   });
 }
 
-function runPsql(databaseUrl: string, sql: string): string {
-  const res = spawnSync("psql", ["-X", "-v", "ON_ERROR_STOP=1", "-q", "-t", "-A", databaseUrl], {
+/** Execute SQL via `psql` over stdin with credentials passed via `PG*` env (never argv). */
+export function runPsqlSync(databaseUrl: string, sql: string): string {
+  const res = spawnSync("psql", ["-X", "-v", "ON_ERROR_STOP=1", "-q", "-t", "-A"], {
     input: sql,
     encoding: "utf8",
+    env: buildPsqlEnv(databaseUrl),
   });
   if (res.error !== undefined) throw res.error;
   if (res.status !== 0) {
@@ -140,12 +187,12 @@ function runPsql(databaseUrl: string, sql: string): string {
 export function createPsqlExecutor(databaseUrl: string): SqlExecutor {
   const executor: SqlExecutor = {
     async exec(sql: string): Promise<void> {
-      runPsql(databaseUrl, sql);
+      runPsqlSync(databaseUrl, sql);
     },
     async queryRows(sql: string, params: readonly SqlParam[] = []): Promise<readonly JsonRecord[]> {
       const resolved = params.length === 0 ? sql : interpolateParams(sql, params);
       const wrapped = `SELECT COALESCE(json_agg(t), '[]'::json)::text FROM (${resolved.replace(/;\s*$/u, "")}) t;`;
-      const stdout = runPsql(databaseUrl, wrapped).trim();
+      const stdout = runPsqlSync(databaseUrl, wrapped).trim();
       if (stdout.length === 0) return [];
       const parsed: JsonValue = JSON.parse(stdout);
       if (!Array.isArray(parsed)) return [];
@@ -171,7 +218,7 @@ export function createPsqlExecutor(databaseUrl: string): SqlExecutor {
       };
       const result = await fn(tx);
       if (statements.length > 0) {
-        runPsql(databaseUrl, `BEGIN;\n${statements.join(";\n")};\nCOMMIT;`);
+        runPsqlSync(databaseUrl, `BEGIN;\n${statements.join(";\n")};\nCOMMIT;`);
       }
       return result;
     },
