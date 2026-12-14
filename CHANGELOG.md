@@ -2,6 +2,16 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.160.0] - 2026-12-14
+
+Rollout: additive only. Existing setups stay untouched.
+
+### Added
+
+- **Tracker Postgres store and lossless markdown migration (`src/v2/control-plane/store.ts`, `src/v2/tracker/migrate-from-tree.ts`).** Extended `ControlPlaneStore` with milestones, specs, spec checks, worklog threads/entries, and atomic TTL spec claim leases (`acquireSpecClaim`/`releaseSpecClaim`), plus an idempotent markdown tracker importer, parity verifier, and markdown snapshot exporter.
+- **Tracker HTTP API and Milestone Finder (`src/v2/tracker/finder.ts`, `src/v2/control-plane/http.ts`).** Added workspace-scoped tracker endpoints (`GET/POST /v2/workspaces/:ws/milestones`, `GET /v2/workspaces/:ws/milestones/:slug`, `POST /v2/workspaces/:ws/specs/:id/claim` with HTTP 409 conflict handling) and instant Milestone Finder rankings ("Last worked on", "Newest", and query scoring).
+- **Standalone Automation Dashboard Web App (`src/v2/web/dashboard-ui.ts`, `src/v2/control-plane/http.ts`).** Added server-rendered HTML views at `/v2/ui`, `/v2/ui/w/:ws`, and `/v2/ui/w/:ws/milestones/:slug` with strict HTML escaping, Content-Security-Policy headers, workspace icon badges, DuckDB memory explorer, `/` and `Cmd+K` Milestone Finder dialog, and a plain top summary card on every milestone detail page.
+
 ## [0.159.0] - 2026-12-14
 
 Rollout: additive only. Existing setups stay untouched.

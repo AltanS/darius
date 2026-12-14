@@ -164,6 +164,98 @@ export interface StoredEventRecord extends ImmutableEvent {
   readonly flushedParquetKey: string | null;
 }
 
+export type MilestoneStatus =
+  | "not_started"
+  | "in_progress"
+  | "blocked"
+  | "complete"
+  | "archived"
+  | "deferred"
+  | "closed";
+
+export interface MilestoneRecord {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly number: number;
+  readonly slug: string;
+  readonly title: string;
+  readonly summary: string;
+  readonly status: MilestoneStatus;
+  readonly owner: string | null;
+  readonly targetDate: string | null;
+  readonly readmeMd: string;
+  readonly lastWorkAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export type SpecStatus = "pending" | "in_progress" | "blocked" | "complete" | "skipped";
+
+export interface SpecRecord {
+  readonly id: string;
+  readonly milestoneId: string;
+  readonly slug: string;
+  readonly title: string;
+  readonly status: SpecStatus;
+  readonly dependsOn: readonly string[];
+  readonly bodyMd: string;
+  readonly updatedAt: string;
+}
+
+export type SpecCheckStatus = "pending" | "verified" | "failed" | "skipped";
+
+export interface SpecCheckRecord {
+  readonly id: string;
+  readonly specId: string;
+  readonly itemIndex: number;
+  readonly description: string;
+  readonly command: string;
+  readonly expected: string;
+  readonly status: SpecCheckStatus;
+  readonly verifiedAt: string | null;
+}
+
+export type WorklogStage = "open" | "planned" | "dispatched" | "verified" | "committed" | "reviewed" | "done";
+
+export interface WorklogThreadRecord {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly milestoneId: string | null;
+  readonly specId: string | null;
+  readonly title: string;
+  readonly stage: WorklogStage;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export type WorklogEntryKind = "note" | "artifact" | "decision" | "review";
+
+export interface WorklogEntryRecord {
+  readonly id: string;
+  readonly threadId: string;
+  readonly kind: WorklogEntryKind;
+  readonly body: string;
+  readonly createdAt: string;
+}
+
+export interface SpecClaimRecord {
+  readonly specId: string;
+  readonly holderId: string;
+  readonly expiresAt: string;
+  readonly createdAt: string;
+}
+
+export interface AcquireSpecClaimInput {
+  readonly specId: string;
+  readonly holderId: string;
+  readonly ttlSeconds: number;
+  readonly nowIso?: string;
+}
+
+export type AcquireSpecClaimResult =
+  | { readonly acquired: true; readonly claim: SpecClaimRecord }
+  | { readonly acquired: false; readonly existing: SpecClaimRecord };
+
 export interface AppendEventInput {
   readonly workspaceId: string;
   readonly djinnId: string | null;
@@ -227,6 +319,26 @@ export interface ControlPlaneStore {
   listEventsSince(afterSeq: number, workspaceId?: string): readonly StoredEventRecord[];
   listUnflushedEvents(limit?: number): readonly StoredEventRecord[];
   markEventsFlushed(eventIds: readonly string[], objectKey: string): number;
+
+  upsertMilestone(milestone: MilestoneRecord): MilestoneRecord;
+  getMilestone(workspaceId: string, slugOrId: string): MilestoneRecord | null;
+  listMilestones(workspaceId?: string): readonly MilestoneRecord[];
+
+  upsertSpec(spec: SpecRecord): SpecRecord;
+  getSpec(id: string): SpecRecord | null;
+  listSpecs(milestoneId?: string): readonly SpecRecord[];
+
+  upsertSpecCheck(check: SpecCheckRecord): SpecCheckRecord;
+  listSpecChecks(specId: string): readonly SpecCheckRecord[];
+
+  upsertWorklogThread(thread: WorklogThreadRecord): WorklogThreadRecord;
+  listWorklogThreads(workspaceId?: string, milestoneId?: string): readonly WorklogThreadRecord[];
+  appendWorklogEntry(entry: WorklogEntryRecord): WorklogEntryRecord;
+  listWorklogEntries(threadId: string): readonly WorklogEntryRecord[];
+
+  acquireSpecClaim(input: AcquireSpecClaimInput): AcquireSpecClaimResult;
+  releaseSpecClaim(specId: string, holderId?: string): boolean;
+  getSpecClaim(specId: string, nowIso?: string): SpecClaimRecord | null;
 }
 
 /** Strict in-memory ControlPlaneStore enforcing all schema invariants for fast tests and local dev. */
@@ -244,6 +356,12 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
   private readonly keys = new Map<string, EncryptedWorkspaceKeyRecord>();
   private readonly mcpEdges = new Map<string, WorkspaceEventEdge>();
   private readonly events: StoredEventRecord[] = [];
+  private readonly milestones = new Map<string, MilestoneRecord>();
+  private readonly specs = new Map<string, SpecRecord>();
+  private readonly specChecks = new Map<string, SpecCheckRecord>();
+  private readonly worklogThreads = new Map<string, WorklogThreadRecord>();
+  private readonly worklogEntries = new Map<string, WorklogEntryRecord>();
+  private readonly specClaims = new Map<string, SpecClaimRecord>();
   private msgSeq = 0;
   private eventSeq = 0;
 
@@ -509,5 +627,124 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
       }
     }
     return updated;
+  }
+
+  upsertMilestone(milestone: MilestoneRecord): MilestoneRecord {
+    for (const existing of this.milestones.values()) {
+      if (existing.workspaceId === milestone.workspaceId && existing.slug === milestone.slug && existing.id !== milestone.id) {
+        this.milestones.delete(existing.id);
+      }
+    }
+    this.milestones.set(milestone.id, milestone);
+    return milestone;
+  }
+
+  getMilestone(workspaceId: string, slugOrId: string): MilestoneRecord | null {
+    const direct = this.milestones.get(slugOrId);
+    if (direct !== undefined && direct.workspaceId === workspaceId) return direct;
+    for (const ms of this.milestones.values()) {
+      if (ms.workspaceId === workspaceId && (ms.slug === slugOrId || ms.id === slugOrId)) {
+        return ms;
+      }
+    }
+    return null;
+  }
+
+  listMilestones(workspaceId?: string): readonly MilestoneRecord[] {
+    const all = [...this.milestones.values()];
+    return workspaceId === undefined ? all : all.filter((m) => m.workspaceId === workspaceId);
+  }
+
+  upsertSpec(spec: SpecRecord): SpecRecord {
+    for (const existing of this.specs.values()) {
+      if (existing.milestoneId === spec.milestoneId && existing.slug === spec.slug && existing.id !== spec.id) {
+        this.specs.delete(existing.id);
+      }
+    }
+    this.specs.set(spec.id, { ...spec, dependsOn: [...spec.dependsOn] });
+    return this.specs.get(spec.id) ?? spec;
+  }
+
+  getSpec(id: string): SpecRecord | null {
+    return this.specs.get(id) ?? null;
+  }
+
+  listSpecs(milestoneId?: string): readonly SpecRecord[] {
+    const all = [...this.specs.values()];
+    const filtered = milestoneId === undefined ? all : all.filter((s) => s.milestoneId === milestoneId);
+    return filtered.toSorted((a, b) => a.slug.localeCompare(b.slug));
+  }
+
+  upsertSpecCheck(check: SpecCheckRecord): SpecCheckRecord {
+    const key = `${check.specId}\0${String(check.itemIndex)}`;
+    this.specChecks.set(key, check);
+    return check;
+  }
+
+  listSpecChecks(specId: string): readonly SpecCheckRecord[] {
+    return [...this.specChecks.values()]
+      .filter((c) => c.specId === specId)
+      .toSorted((a, b) => a.itemIndex - b.itemIndex);
+  }
+
+  upsertWorklogThread(thread: WorklogThreadRecord): WorklogThreadRecord {
+    this.worklogThreads.set(thread.id, thread);
+    return thread;
+  }
+
+  listWorklogThreads(workspaceId?: string, milestoneId?: string): readonly WorklogThreadRecord[] {
+    return [...this.worklogThreads.values()].filter(
+      (t) =>
+        (workspaceId === undefined || t.workspaceId === workspaceId) &&
+        (milestoneId === undefined || t.milestoneId === milestoneId),
+    );
+  }
+
+  appendWorklogEntry(entry: WorklogEntryRecord): WorklogEntryRecord {
+    this.worklogEntries.set(entry.id, entry);
+    return entry;
+  }
+
+  listWorklogEntries(threadId: string): readonly WorklogEntryRecord[] {
+    return [...this.worklogEntries.values()]
+      .filter((e) => e.threadId === threadId)
+      .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+  }
+
+  acquireSpecClaim(input: AcquireSpecClaimInput): AcquireSpecClaimResult {
+    const nowIso = input.nowIso ?? new Date().toISOString();
+    const nowMs = Date.parse(nowIso);
+    const existing = this.specClaims.get(input.specId);
+    if (existing !== undefined) {
+      const expiresMs = Date.parse(existing.expiresAt);
+      if (expiresMs > nowMs && existing.holderId !== input.holderId) {
+        return { acquired: false, existing };
+      }
+    }
+    const ttlMs = Math.max(1, input.ttlSeconds) * 1_000;
+    const claim: SpecClaimRecord = {
+      specId: input.specId,
+      holderId: input.holderId,
+      expiresAt: new Date(nowMs + ttlMs).toISOString(),
+      createdAt: nowIso,
+    };
+    this.specClaims.set(input.specId, claim);
+    return { acquired: true, claim };
+  }
+
+  releaseSpecClaim(specId: string, holderId?: string): boolean {
+    const existing = this.specClaims.get(specId);
+    if (existing === undefined) return false;
+    if (holderId !== undefined && existing.holderId !== holderId) return false;
+    this.specClaims.delete(specId);
+    return true;
+  }
+
+  getSpecClaim(specId: string, nowIso?: string): SpecClaimRecord | null {
+    const existing = this.specClaims.get(specId);
+    if (existing === undefined) return null;
+    const nowMs = Date.parse(nowIso ?? new Date().toISOString());
+    if (Date.parse(existing.expiresAt) <= nowMs) return null;
+    return existing;
   }
 }

@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type { JsonValue } from "../../core/model.ts";
+import { capText, milestoneSummary } from "../../web/milestone-summary.ts";
 import {
   canAuthorizeOperation,
   parseCandleActionJson,
@@ -28,12 +29,23 @@ import {
 import { applyCandleAction, lightCandle } from "./candles.ts";
 import { enqueueDjinnMessage, ensureWorkspaceMasterDjinn, spawnTaskDjinn } from "./djinn-engine.ts";
 import type { McpEventsHub } from "./mcp-events-hub.ts";
-import type { ControlPlaneStore, DjinnMessageRecord } from "./store.ts";
+import type {
+  ControlPlaneStore,
+  DjinnMessageRecord,
+  MilestoneRecord,
+  MilestoneStatus,
+} from "./store.ts";
 import {
   createStoreMemoryBackend,
   executeScopedMemoryQuery,
   type DuckDbSqlBackend,
 } from "../memory/duckdb-memory.ts";
+import { buildMilestoneFinder } from "../tracker/finder.ts";
+import {
+  renderFleetDashboardHtml,
+  renderMilestoneDetailHtml,
+  renderWorkspaceHtml,
+} from "../web/dashboard-ui.ts";
 
 export interface HttpRequestInput {
   readonly method: string;
@@ -45,9 +57,17 @@ export interface HttpRequestInput {
   readonly body: string;
 }
 
+export interface HttpHeaderEntry {
+  readonly name: string;
+  readonly value: string;
+}
+
 export interface HttpResponseOutput {
   readonly status: number;
   readonly body: JsonValue;
+  readonly contentType?: string;
+  readonly rawBody?: string;
+  readonly headers?: readonly HttpHeaderEntry[];
 }
 
 export interface ControlPlaneDeps {
@@ -60,6 +80,65 @@ export interface ControlPlaneDeps {
 
 function jsonError(status: number, error: string): HttpResponseOutput {
   return { status, body: { ok: false, error } };
+}
+
+const UI_CSP_HEADER =
+  "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+function htmlResponse(html: string): HttpResponseOutput {
+  return {
+    status: 200,
+    body: { ok: true },
+    contentType: "text/html; charset=utf-8",
+    rawBody: html,
+    headers: [{ name: "content-security-policy", value: UI_CSP_HEADER }],
+  };
+}
+
+function getQueryParam(rawPath: string, key: string): string {
+  const idx = rawPath.indexOf("?");
+  if (idx === -1) return "";
+  const params = new URLSearchParams(rawPath.slice(idx + 1));
+  return params.get(key) ?? "";
+}
+
+function isMilestoneStatus(value: string): value is MilestoneStatus {
+  return (
+    value === "not_started" ||
+    value === "in_progress" ||
+    value === "blocked" ||
+    value === "complete" ||
+    value === "archived" ||
+    value === "deferred" ||
+    value === "closed"
+  );
+}
+
+function resolveWorkspaceId(store: ControlPlaneStore, idOrSlug: string): string {
+  const ws = store.getWorkspace(idOrSlug);
+  return ws === null ? idOrSlug : ws.id;
+}
+
+function serializeFinderItem(item: {
+  readonly id: string;
+  readonly number: number;
+  readonly slug: string;
+  readonly title: string;
+  readonly summary: string;
+  readonly status: string;
+  readonly lastWorkAt: string | null;
+  readonly createdAt: string;
+}): JsonValue {
+  return {
+    id: item.id,
+    number: item.number,
+    slug: item.slug,
+    title: item.title,
+    summary: item.summary,
+    status: item.status,
+    lastWorkAt: item.lastWorkAt,
+    createdAt: item.createdAt,
+  };
 }
 
 function requireAuth(
@@ -444,6 +523,225 @@ export async function handleControlPlaneRequest(
     return { status: 200, body: { ok: true, eventId: routed.eventId, cursor: routed.cursor } };
   }
 
+  // Standalone Automation Dashboard HTML UI (GET /v2/ui, /v2/ui/w/:ws, /v2/ui/w/:ws/milestones/:slug)
+  if (req.method === "GET" && path === "/v2/ui") {
+    const denied = requireAuth(principal, "dashboard.read", null);
+    if (denied !== null) return denied;
+    const html = renderFleetDashboardHtml({
+      snapshot: buildDashboard(deps.store),
+      workspaces: deps.store.listWorkspaces(),
+      jobs: deps.store.listJobs(),
+      workers: deps.store.listWorkers(),
+      approvals: deps.store.listApprovals(),
+    });
+    return htmlResponse(html);
+  }
+
+  const uiWorkspaceMatch = /^\/v2\/ui\/w\/([^/]+)$/u.exec(path);
+  if (req.method === "GET" && uiWorkspaceMatch !== null) {
+    const wsParam = decodeURIComponent(uiWorkspaceMatch[1] ?? "");
+    const ws = deps.store.getWorkspace(wsParam);
+    if (ws === null) return jsonError(404, `workspace not found: ${wsParam}`);
+    const denied = requireAuth(principal, "tracker.read", ws.id);
+    if (denied !== null) return denied;
+    const html = renderWorkspaceHtml({
+      workspace: ws,
+      workspaces: deps.store.listWorkspaces(),
+      snapshot: buildDashboard(deps.store),
+      finder: buildMilestoneFinder(deps.store.listMilestones(ws.id)),
+    });
+    return htmlResponse(html);
+  }
+
+  const uiMilestoneMatch = /^\/v2\/ui\/w\/([^/]+)\/milestones\/([^/]+)$/u.exec(path);
+  if (req.method === "GET" && uiMilestoneMatch !== null) {
+    const wsParam = decodeURIComponent(uiMilestoneMatch[1] ?? "");
+    const slugParam = decodeURIComponent(uiMilestoneMatch[2] ?? "");
+    const ws = deps.store.getWorkspace(wsParam);
+    if (ws === null) return jsonError(404, `workspace not found: ${wsParam}`);
+    const denied = requireAuth(principal, "tracker.read", ws.id);
+    if (denied !== null) return denied;
+    const milestone = deps.store.getMilestone(ws.id, slugParam);
+    if (milestone === null) return jsonError(404, `milestone not found: ${slugParam}`);
+    const specs = deps.store.listSpecs(milestone.id).map((spec) => ({
+      spec,
+      checks: deps.store.listSpecChecks(spec.id),
+    }));
+    const worklogs = deps.store.listWorklogThreads(ws.id, milestone.id).map((thread) => ({
+      thread,
+      entries: deps.store.listWorklogEntries(thread.id),
+    }));
+    const html = renderMilestoneDetailHtml({
+      workspace: ws,
+      workspaces: deps.store.listWorkspaces(),
+      milestone,
+      finder: buildMilestoneFinder(deps.store.listMilestones(ws.id)),
+      specs,
+      worklogs,
+    });
+    return htmlResponse(html);
+  }
+
+  // Tracker HTTP API: GET/POST /v2/workspaces/:ws/milestones
+  const wsMilestonesMatch = /^\/v2\/workspaces\/([^/]+)\/milestones$/u.exec(path);
+  if (wsMilestonesMatch !== null) {
+    const wsId = resolveWorkspaceId(deps.store, decodeURIComponent(wsMilestonesMatch[1] ?? ""));
+    if (req.method === "GET") {
+      const denied = requireAuth(principal, "tracker.read", wsId);
+      if (denied !== null) return denied;
+      const query = getQueryParam(req.path, "q");
+      const finder = buildMilestoneFinder(deps.store.listMilestones(wsId), query);
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          workspaceId: wsId,
+          query: finder.query,
+          total: finder.total,
+          lastWorkedOn: finder.lastWorkedOn.map(serializeFinderItem),
+          newest: finder.newest.map(serializeFinderItem),
+          matches: finder.matches.map(serializeFinderItem),
+        },
+      };
+    }
+    if (req.method === "POST") {
+      const denied = requireAuth(principal, "tracker.write", wsId);
+      if (denied !== null) return denied;
+      const parsed = parseJsonRecord(req.body);
+      if (!parsed.ok) return jsonError(400, parsed.error);
+      const rec = parsed.value;
+      if (!isFiniteNumber(rec.number) || !Number.isInteger(rec.number) || rec.number < 0) {
+        return jsonError(400, "number must be a non-negative integer");
+      }
+      if (!isNonEmptyString(rec.slug) || !isNonEmptyString(rec.title)) {
+        return jsonError(400, "slug and title are required");
+      }
+      const statusRaw = isString(rec.status) ? rec.status : "not_started";
+      if (!isMilestoneStatus(statusRaw)) return jsonError(400, "invalid milestone status");
+      const readmeMd = isString(rec.readmeMd) ? rec.readmeMd : "";
+      const explicitSummary = isNonEmptyString(rec.summary) ? rec.summary : null;
+      const derivedSummary = capText(
+        (explicitSummary ?? milestoneSummary(readmeMd) ?? rec.title).replace(/<[^>]*>/gu, " ").replace(/\s+/gu, " ").trim(),
+      );
+      const nowIso = new Date().toISOString();
+      const milestone: MilestoneRecord = {
+        id: isNonEmptyString(rec.id) ? rec.id : `ms:${wsId}:${rec.slug}`,
+        workspaceId: wsId,
+        number: rec.number,
+        slug: rec.slug,
+        title: rec.title,
+        summary: derivedSummary,
+        status: statusRaw,
+        owner: isNonEmptyString(rec.owner) ? rec.owner : null,
+        targetDate: isNonEmptyString(rec.targetDate) ? rec.targetDate : null,
+        readmeMd,
+        lastWorkAt: isNonEmptyString(rec.lastWorkAt) ? rec.lastWorkAt : nowIso,
+        createdAt: isNonEmptyString(rec.createdAt) ? rec.createdAt : nowIso,
+        updatedAt: nowIso,
+      };
+      const saved = deps.store.upsertMilestone(milestone);
+      return { status: 201, body: { ok: true, milestone: { ...saved } } };
+    }
+  }
+
+  // Tracker HTTP API: GET /v2/workspaces/:ws/milestones/:slug
+  const wsMilestoneDetailMatch = /^\/v2\/workspaces\/([^/]+)\/milestones\/([^/]+)$/u.exec(path);
+  if (req.method === "GET" && wsMilestoneDetailMatch !== null) {
+    const wsId = resolveWorkspaceId(deps.store, decodeURIComponent(wsMilestoneDetailMatch[1] ?? ""));
+    const slug = decodeURIComponent(wsMilestoneDetailMatch[2] ?? "");
+    const denied = requireAuth(principal, "tracker.read", wsId);
+    if (denied !== null) return denied;
+    const milestone = deps.store.getMilestone(wsId, slug);
+    if (milestone === null) return jsonError(404, `milestone not found: ${slug}`);
+
+    const specs = deps.store.listSpecs(milestone.id);
+    let verifiedChecks = 0;
+    let totalChecks = 0;
+    const specPayloads = specs.map((spec) => {
+      const checks = deps.store.listSpecChecks(spec.id);
+      const verified = checks.filter((c) => c.status === "verified").length;
+      verifiedChecks += verified;
+      totalChecks += checks.length;
+      return {
+        id: spec.id,
+        slug: spec.slug,
+        title: spec.title,
+        status: spec.status,
+        dependsOn: [...spec.dependsOn],
+        updatedAt: spec.updatedAt,
+        progress: { verified, total: checks.length },
+        checks: checks.map((c) => ({
+          id: c.id,
+          specId: c.specId,
+          itemIndex: c.itemIndex,
+          description: c.description,
+          command: c.command,
+          expected: c.expected,
+          status: c.status,
+          verifiedAt: c.verifiedAt,
+        })),
+      };
+    });
+
+    const worklogThreads = deps.store.listWorklogThreads(wsId, milestone.id).map((thread) => ({
+      id: thread.id,
+      workspaceId: thread.workspaceId,
+      milestoneId: thread.milestoneId,
+      specId: thread.specId,
+      title: thread.title,
+      stage: thread.stage,
+      createdAt: thread.createdAt,
+      updatedAt: thread.updatedAt,
+      entries: deps.store.listWorklogEntries(thread.id).map((e) => ({
+        id: e.id,
+        threadId: e.threadId,
+        kind: e.kind,
+        body: e.body,
+        createdAt: e.createdAt,
+      })),
+    }));
+
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        summary: milestone.summary,
+        progress: { verified: verifiedChecks, total: totalChecks },
+        milestone: { ...milestone },
+        specs: specPayloads,
+        worklogThreads,
+      },
+    };
+  }
+
+  // Tracker HTTP API: POST /v2/workspaces/:ws/specs/:id/claim
+  const specClaimMatch = /^\/v2\/workspaces\/([^/]+)\/specs\/([^/]+)\/claim$/u.exec(path);
+  if (req.method === "POST" && specClaimMatch !== null) {
+    const wsId = resolveWorkspaceId(deps.store, decodeURIComponent(specClaimMatch[1] ?? ""));
+    const specId = decodeURIComponent(specClaimMatch[2] ?? "");
+    const denied = requireAuth(principal, "tracker.write", wsId);
+    if (denied !== null) return denied;
+    const parsed = req.body.trim().length === 0 ? { ok: true as const, value: {} } : parseJsonRecord(req.body);
+    if (!parsed.ok) return jsonError(400, parsed.error);
+    const rec = parsed.value;
+    const holderId = isNonEmptyString(rec.holderId) ? rec.holderId : principal.actorId;
+    const ttlSeconds = isFiniteNumber(rec.ttlSeconds) && rec.ttlSeconds > 0 ? rec.ttlSeconds : 600;
+    const nowIso = isNonEmptyString(rec.nowIso) ? rec.nowIso : undefined;
+
+    const result = deps.store.acquireSpecClaim({ specId, holderId, ttlSeconds, nowIso });
+    if (!result.acquired) {
+      return {
+        status: 409,
+        body: {
+          ok: false,
+          error: `spec ${specId} is already claimed by ${result.existing.holderId}`,
+          existing: { ...result.existing },
+        },
+      };
+    }
+    return { status: 200, body: { ok: true, claim: { ...result.claim } } };
+  }
+
   return jsonError(404, `not found: ${req.method} ${path}`);
 }
 
@@ -484,10 +782,22 @@ export function createControlPlaneNodeHandler(
       const body = Buffer.concat(chunks).toString("utf8");
       void (async () => {
         const out = await handleControlPlaneRequest(
-          { method: req.method ?? "GET", path, host, remoteIp, authorization, tailnetDevice, body },
+          { method: req.method ?? "GET", path: url, host, remoteIp, authorization, tailnetDevice, body },
           deps,
         );
-        res.writeHead(out.status, { "content-type": "application/json" }).end(JSON.stringify(out.body));
+        res.statusCode = out.status;
+        if (out.headers !== undefined) {
+          for (const hdr of out.headers) {
+            res.setHeader(hdr.name, hdr.value);
+          }
+        }
+        if (out.rawBody !== undefined) {
+          res.setHeader("content-type", out.contentType ?? "text/html; charset=utf-8");
+          res.end(out.rawBody);
+          return;
+        }
+        res.setHeader("content-type", out.contentType ?? "application/json");
+        res.end(JSON.stringify(out.body));
       })();
     });
   };
