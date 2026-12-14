@@ -177,11 +177,11 @@ SELECT json_build_object(
   ) t), '[]'::json),
   'milestones', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
     SELECT id, workspace_id, number, slug, title, summary, status, owner,
-           target_date::text AS target_date, readme_md, last_work_at, created_at, updated_at
+           target_date::text AS target_date, '' AS readme_md, last_work_at, created_at, updated_at
     FROM milestones ORDER BY number ASC
   ) t), '[]'::json),
   'specs', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
-    SELECT id, milestone_id, slug, title, status, depends_on_refs, body_md, updated_at
+    SELECT id, milestone_id, slug, title, status, depends_on_refs, '' AS body_md, updated_at
     FROM specs ORDER BY slug ASC
   ) t), '[]'::json),
   'spec_checks', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
@@ -193,7 +193,7 @@ SELECT json_build_object(
     FROM worklog_threads ORDER BY created_at ASC
   ) t), '[]'::json),
   'worklog_entries', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
-    SELECT id, thread_id, kind, body, created_at
+    SELECT id, thread_id, kind, left(body, 4000) AS body, created_at
     FROM worklog_entries ORDER BY created_at ASC
   ) t), '[]'::json),
   'spec_claims', COALESCE((SELECT json_agg(row_to_json(t)) FROM (

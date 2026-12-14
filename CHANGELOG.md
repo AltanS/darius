@@ -2,6 +2,14 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.164.2] - 2026-12-14
+
+Rollout: bugfix for large multi-workspace PostgreSQL hydration.
+
+### Fixed
+
+- **Large fleet PostgreSQL hydration (`src/v2/control-plane/db.ts`, `src/v2/control-plane/pg-store.ts`).** Raised `runPsqlSync` `maxBuffer` to 128 MiB (avoiding the 1 MiB `spawnSync` default `ENOBUFS` on large fleets) and kept raw `milestones.readme_md` and `specs.body_md` on disk in PostgreSQL instead of duplicating tens of megabytes of markdown bodies into startup RAM hydration.
+
 ## [0.164.1] - 2026-12-14
 
 Rollout: additive fix. Backwards-compatible with `0.164.0`.

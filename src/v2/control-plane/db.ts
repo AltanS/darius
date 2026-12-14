@@ -169,11 +169,15 @@ function interpolateParams(sql: string, params: readonly SqlParam[]): string {
   });
 }
 
+/** Maximum stdout/stderr bytes captured from a single `psql` invocation (128 MiB). */
+export const PSQL_MAX_BUFFER_BYTES = 128 * 1024 * 1024;
+
 /** Execute SQL via `psql` over stdin with credentials passed via `PG*` env (never argv). */
 export function runPsqlSync(databaseUrl: string, sql: string): string {
   const res = spawnSync("psql", ["-X", "-v", "ON_ERROR_STOP=1", "-q", "-t", "-A"], {
     input: sql,
     encoding: "utf8",
+    maxBuffer: PSQL_MAX_BUFFER_BYTES,
     env: buildPsqlEnv(databaseUrl),
   });
   if (res.error !== undefined) throw res.error;
