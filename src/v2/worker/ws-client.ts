@@ -13,6 +13,7 @@ export interface WorkerWsClient {
 }
 
 export interface WorkerWsHandlers {
+  readonly authToken?: string | null;
   readonly onOpen?: () => void;
   readonly onMessage: (text: string) => void;
   readonly onClose?: () => void;
@@ -111,6 +112,11 @@ export function connectWorkerWebSocket(urlString: string, handlers: WorkerWsHand
           socket.end();
           return;
         }
+        if (opcode === 0x9) {
+          // Ping -> masked Pong (RFC 6455 client frame)
+          socket.write(Buffer.from([0x8a, 0x80, 0x00, 0x00, 0x00, 0x00]));
+          continue;
+        }
         if (opcode === 0x1) {
           handlers.onMessage(payload.toString("utf8"));
         }
@@ -118,17 +124,21 @@ export function connectWorkerWebSocket(urlString: string, handlers: WorkerWsHand
     };
 
     const onConnect = (): void => {
-      const req = [
+      const defaultPort = isSecure ? 443 : 80;
+      const hostHeader = port === defaultPort ? host : `${host}:${String(port)}`;
+      const lines = [
         `GET ${path} HTTP/1.1`,
-        `Host: ${host}:${String(port)}`,
+        `Host: ${hostHeader}`,
         "Upgrade: websocket",
         "Connection: Upgrade",
         `Sec-WebSocket-Key: ${key}`,
         "Sec-WebSocket-Version: 13",
-        "",
-        "",
-      ].join("\r\n");
-      socket.write(req);
+      ];
+      if (handlers.authToken !== undefined && handlers.authToken !== null && handlers.authToken.length > 0) {
+        lines.push(`Authorization: Bearer ${handlers.authToken}`);
+      }
+      lines.push("", "");
+      socket.write(lines.join("\r\n"));
     };
 
     socket.on(isSecure ? "secureConnect" : "connect", onConnect);

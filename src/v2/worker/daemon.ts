@@ -42,6 +42,7 @@ export interface WorkerJobPlan {
 export interface WorkerDaemonConfig {
   readonly workerId: string;
   readonly controlPlaneWsUrl: string;
+  readonly authToken?: string | null;
   readonly drivers: readonly IsolationDriver[];
   readonly sandboxDriver: SandboxDriver;
   readonly provider: PiModelProvider;
@@ -52,6 +53,8 @@ export interface WorkerDaemonConfig {
     readonly branchRef: string | null;
   }) => WorkerJobPlan;
   readonly heartbeatIntervalMs?: number;
+  readonly onWelcome?: () => void;
+  readonly onDisconnect?: () => void;
 }
 
 /** Bounded jittered exponential backoff for worker WebSocket reconnects (1s to 30s). */
@@ -88,12 +91,14 @@ export class WorkerDaemon {
   async start(): Promise<void> {
     this.stopped = false;
     this.client = await connectWorkerWebSocket(this.cfg.controlPlaneWsUrl, {
+      authToken: this.cfg.authToken,
       onMessage: (text) => {
         this.handleControlMessage(text);
       },
       onClose: () => {
         if (!this.stopped) {
           this.stopHeartbeat();
+          this.cfg.onDisconnect?.();
         }
       },
     });
@@ -138,6 +143,8 @@ export class WorkerDaemon {
 
     switch (frame.type) {
       case "control.welcome":
+        this.cfg.onWelcome?.();
+        return;
       case "control.pong":
         return;
       case "djinn.mailbox_deliver": {

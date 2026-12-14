@@ -256,6 +256,22 @@ export type AcquireSpecClaimResult =
   | { readonly acquired: true; readonly claim: SpecClaimRecord }
   | { readonly acquired: false; readonly existing: SpecClaimRecord };
 
+export interface TrackerBatchInput {
+  readonly milestones: readonly MilestoneRecord[];
+  readonly specs: readonly SpecRecord[];
+  readonly specChecks: readonly SpecCheckRecord[];
+  readonly worklogThreads: readonly WorklogThreadRecord[];
+  readonly worklogEntries: readonly WorklogEntryRecord[];
+}
+
+export interface TrackerBatchResult {
+  readonly milestones: number;
+  readonly specs: number;
+  readonly specChecks: number;
+  readonly worklogThreads: number;
+  readonly worklogEntries: number;
+}
+
 export interface AppendEventInput {
   readonly workspaceId: string;
   readonly djinnId: string | null;
@@ -339,6 +355,7 @@ export interface ControlPlaneStore {
   acquireSpecClaim(input: AcquireSpecClaimInput): AcquireSpecClaimResult;
   releaseSpecClaim(specId: string, holderId?: string): boolean;
   getSpecClaim(specId: string, nowIso?: string): SpecClaimRecord | null;
+  importTrackerBatch(batch: TrackerBatchInput): TrackerBatchResult;
 }
 
 /** Strict in-memory ControlPlaneStore enforcing all schema invariants for fast tests and local dev. */
@@ -746,6 +763,21 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
     const nowMs = Date.parse(nowIso ?? new Date().toISOString());
     if (Date.parse(existing.expiresAt) <= nowMs) return null;
     return existing;
+  }
+
+  importTrackerBatch(batch: TrackerBatchInput): TrackerBatchResult {
+    for (const ms of batch.milestones) this.upsertMilestone(ms);
+    for (const sp of batch.specs) this.upsertSpec(sp);
+    for (const chk of batch.specChecks) this.upsertSpecCheck(chk);
+    for (const th of batch.worklogThreads) this.upsertWorklogThread(th);
+    for (const en of batch.worklogEntries) this.appendWorklogEntry(en);
+    return {
+      milestones: batch.milestones.length,
+      specs: batch.specs.length,
+      specChecks: batch.specChecks.length,
+      worklogThreads: batch.worklogThreads.length,
+      worklogEntries: batch.worklogEntries.length,
+    };
   }
 
   /** Hydrate a persisted Djinn message row directly into the in-memory cache with its original seq. */

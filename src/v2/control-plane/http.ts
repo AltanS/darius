@@ -34,6 +34,14 @@ import type {
   DjinnMessageRecord,
   MilestoneRecord,
   MilestoneStatus,
+  SpecCheckRecord,
+  SpecCheckStatus,
+  SpecRecord,
+  SpecStatus,
+  WorklogEntryKind,
+  WorklogEntryRecord,
+  WorklogStage,
+  WorklogThreadRecord,
   WorkspaceRecord,
 } from "./store.ts";
 import {
@@ -113,6 +121,30 @@ function isMilestoneStatus(value: string): value is MilestoneStatus {
     value === "deferred" ||
     value === "closed"
   );
+}
+
+function isSpecStatus(value: string): value is SpecStatus {
+  return value === "pending" || value === "in_progress" || value === "blocked" || value === "complete" || value === "skipped";
+}
+
+function isSpecCheckStatus(value: string): value is SpecCheckStatus {
+  return value === "pending" || value === "verified" || value === "failed" || value === "skipped";
+}
+
+function isWorklogStage(value: string): value is WorklogStage {
+  return (
+    value === "open" ||
+    value === "planned" ||
+    value === "dispatched" ||
+    value === "verified" ||
+    value === "committed" ||
+    value === "reviewed" ||
+    value === "done"
+  );
+}
+
+function isWorklogEntryKind(value: string): value is WorklogEntryKind {
+  return value === "note" || value === "artifact" || value === "decision" || value === "review";
 }
 
 function resolveWorkspaceId(store: ControlPlaneStore, idOrSlug: string): string {
@@ -658,6 +690,149 @@ export async function handleControlPlaneRequest(
       worklogs,
     });
     return htmlResponse(html);
+  }
+
+  // Tracker HTTP API: POST /v2/workspaces/:ws/tracker/import (atomic lossless batch import)
+  const trackerImportMatch = /^\/v2\/workspaces\/([^/]+)\/tracker\/import$/u.exec(path);
+  if (req.method === "POST" && trackerImportMatch !== null) {
+    const wsParam = decodeURIComponent(trackerImportMatch[1] ?? "");
+    const wsId = resolveWorkspaceId(deps.store, wsParam);
+    const denied = requireAuth(principal, "tracker.write", wsId);
+    if (denied !== null) return denied;
+    if (deps.store.getWorkspace(wsId) === null) {
+      return jsonError(404, `workspace not found: ${wsParam}`);
+    }
+    const parsed = parseJsonRecord(req.body);
+    if (!parsed.ok) return jsonError(400, parsed.error);
+    const rec = parsed.value;
+    const nowIso = new Date().toISOString();
+
+    const milestones: MilestoneRecord[] = [];
+    if (Array.isArray(rec.milestones)) {
+      for (const item of rec.milestones) {
+        if (!isJsonRecord(item)) return jsonError(400, "invalid milestone entry");
+        if (!isNonEmptyString(item.id) || !isNonEmptyString(item.slug) || !isNonEmptyString(item.title) || !isFiniteNumber(item.number)) {
+          return jsonError(400, "milestone requires id, number, slug, and title");
+        }
+        const statusRaw = isString(item.status) ? item.status : "not_started";
+        if (!isMilestoneStatus(statusRaw)) return jsonError(400, `invalid milestone status: ${statusRaw}`);
+        milestones.push({
+          id: item.id,
+          workspaceId: wsId,
+          number: item.number,
+          slug: item.slug,
+          title: item.title,
+          summary: isString(item.summary) ? item.summary : "",
+          status: statusRaw,
+          owner: isString(item.owner) ? item.owner : null,
+          targetDate: isString(item.targetDate) ? item.targetDate : null,
+          readmeMd: isString(item.readmeMd) ? item.readmeMd : "",
+          lastWorkAt: isString(item.lastWorkAt) ? item.lastWorkAt : null,
+          createdAt: isString(item.createdAt) ? item.createdAt : nowIso,
+          updatedAt: isString(item.updatedAt) ? item.updatedAt : nowIso,
+        });
+      }
+    }
+
+    const specs: SpecRecord[] = [];
+    if (Array.isArray(rec.specs)) {
+      for (const item of rec.specs) {
+        if (!isJsonRecord(item)) return jsonError(400, "invalid spec entry");
+        if (!isNonEmptyString(item.id) || !isNonEmptyString(item.milestoneId) || !isNonEmptyString(item.slug) || !isNonEmptyString(item.title)) {
+          return jsonError(400, "spec requires id, milestoneId, slug, and title");
+        }
+        const statusRaw = isString(item.status) ? item.status : "pending";
+        if (!isSpecStatus(statusRaw)) return jsonError(400, `invalid spec status: ${statusRaw}`);
+        const dependsOn: string[] = [];
+        if (Array.isArray(item.dependsOn)) {
+          for (const dep of item.dependsOn) {
+            if (isString(dep)) dependsOn.push(dep);
+          }
+        }
+        specs.push({
+          id: item.id,
+          milestoneId: item.milestoneId,
+          slug: item.slug,
+          title: item.title,
+          status: statusRaw,
+          dependsOn,
+          bodyMd: isString(item.bodyMd) ? item.bodyMd : "",
+          updatedAt: isString(item.updatedAt) ? item.updatedAt : nowIso,
+        });
+      }
+    }
+
+    const specChecks: SpecCheckRecord[] = [];
+    if (Array.isArray(rec.specChecks)) {
+      for (const item of rec.specChecks) {
+        if (!isJsonRecord(item)) return jsonError(400, "invalid specCheck entry");
+        if (!isNonEmptyString(item.id) || !isNonEmptyString(item.specId) || !isFiniteNumber(item.itemIndex) || !isString(item.description)) {
+          return jsonError(400, "specCheck requires id, specId, itemIndex, and description");
+        }
+        const statusRaw = isString(item.status) ? item.status : "pending";
+        if (!isSpecCheckStatus(statusRaw)) return jsonError(400, `invalid specCheck status: ${statusRaw}`);
+        specChecks.push({
+          id: item.id,
+          specId: item.specId,
+          itemIndex: item.itemIndex,
+          description: item.description,
+          command: isString(item.command) ? item.command : "",
+          expected: isString(item.expected) ? item.expected : "",
+          status: statusRaw,
+          verifiedAt: isString(item.verifiedAt) ? item.verifiedAt : null,
+        });
+      }
+    }
+
+    const worklogThreads: WorklogThreadRecord[] = [];
+    if (Array.isArray(rec.worklogThreads)) {
+      for (const item of rec.worklogThreads) {
+        if (!isJsonRecord(item)) return jsonError(400, "invalid worklogThread entry");
+        if (!isNonEmptyString(item.id) || !isNonEmptyString(item.title)) {
+          return jsonError(400, "worklogThread requires id and title");
+        }
+        const stageRaw = isString(item.stage) ? item.stage : "open";
+        if (!isWorklogStage(stageRaw)) return jsonError(400, `invalid worklog stage: ${stageRaw}`);
+        worklogThreads.push({
+          id: item.id,
+          workspaceId: wsId,
+          milestoneId: isString(item.milestoneId) ? item.milestoneId : null,
+          specId: isString(item.specId) ? item.specId : null,
+          title: item.title,
+          stage: stageRaw,
+          createdAt: isString(item.createdAt) ? item.createdAt : nowIso,
+          updatedAt: isString(item.updatedAt) ? item.updatedAt : nowIso,
+        });
+      }
+    }
+
+    const worklogEntries: WorklogEntryRecord[] = [];
+    if (Array.isArray(rec.worklogEntries)) {
+      for (const item of rec.worklogEntries) {
+        if (!isJsonRecord(item)) return jsonError(400, "invalid worklogEntry entry");
+        if (!isNonEmptyString(item.id) || !isNonEmptyString(item.threadId) || !isString(item.body)) {
+          return jsonError(400, "worklogEntry requires id, threadId, and body");
+        }
+        const kindRaw = isString(item.kind) ? item.kind : "note";
+        if (!isWorklogEntryKind(kindRaw)) return jsonError(400, `invalid worklog entry kind: ${kindRaw}`);
+        worklogEntries.push({
+          id: item.id,
+          threadId: item.threadId,
+          kind: kindRaw,
+          body: item.body,
+          createdAt: isString(item.createdAt) ? item.createdAt : nowIso,
+        });
+      }
+    }
+
+    const imported = deps.store.importTrackerBatch({
+      milestones,
+      specs,
+      specChecks,
+      worklogThreads,
+      worklogEntries,
+    });
+    return { status: 200, body: { ok: true, workspaceId: wsId, imported: { ...imported } } };
   }
 
   // Tracker HTTP API: GET/POST /v2/workspaces/:ws/milestones

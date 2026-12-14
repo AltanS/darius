@@ -2,6 +2,16 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.164.0] - 2026-12-14
+
+Rollout: additive only. Backwards-compatible with `0.163.0`.
+
+### Added
+
+- **Fail-closed Worker WebSocket upgrade auth (`src/v2/server.ts`, `src/v2/main.ts`, `src/v2/worker/ws-client.ts`).** Enforced `authenticateRequest` (`order` or human `approve` scope) on `/v2/ws/worker` upgrades in production, omitted default `:443`/`:80` ports from WebSocket `Host` headers, added Bearer `Authorization` header support, and added RFC 6455 client Pong replies.
+- **Atomic bulk tracker import API and remote pusher (`src/v2/control-plane/http.ts`, `src/v2/control-plane/pg-store.ts`, `src/v2/tracker/push-to-remote.ts`).** Added `POST /v2/workspaces/:ws/tracker/import` executing a single PostgreSQL transaction per workspace plus a local-to-remote parity-verified importer.
+- **Standalone Machine Worker daemon entrypoint (`src/v2/worker/main.ts`).** Added a runnable worker CLI probing `podman`/`/dev/kvm` drivers with jittered exponential backoff reconnects and `--once` welcome smoke mode.
+
 ## [0.163.0] - 2026-12-14
 
 Rollout: additive migration (`sql/v2/002_store_persistence_columns.sql`) applied automatically on boot and via `bun src/v2/migrate.ts`.

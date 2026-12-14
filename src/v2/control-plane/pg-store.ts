@@ -59,6 +59,8 @@ import {
   type SpecRecord,
   type SpecStatus,
   type StoredEventRecord,
+  type TrackerBatchInput,
+  type TrackerBatchResult,
   type WorkerRecord,
   type WorklogEntryKind,
   type WorklogEntryRecord,
@@ -1265,5 +1267,92 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
 
   getSpecClaim(specId: string, nowIso?: string): SpecClaimRecord | null {
     return this.cache.getSpecClaim(specId, nowIso);
+  }
+
+  /** Atomically persist an entire workspace tracker batch in one PostgreSQL transaction. */
+  importTrackerBatch(batch: TrackerBatchInput): TrackerBatchResult {
+    const statements: string[] = [];
+
+    for (const milestone of batch.milestones) {
+      statements.push(`
+        INSERT INTO milestones (id, workspace_id, number, slug, title, summary, status, owner, target_date, readme_md, last_work_at, created_at, updated_at)
+        VALUES (${sqlLiteral(milestone.id)}, ${sqlLiteral(milestone.workspaceId)}, ${sqlLiteral(milestone.number)},
+                ${sqlLiteral(milestone.slug)}, ${sqlLiteral(milestone.title)}, ${sqlLiteral(milestone.summary)},
+                ${sqlLiteral(milestone.status)}, ${sqlLiteral(milestone.owner)}, ${sqlLiteral(milestone.targetDate)}::DATE,
+                ${sqlLiteral(milestone.readmeMd)}, ${sqlLiteral(milestone.lastWorkAt)}::TIMESTAMPTZ,
+                ${sqlLiteral(milestone.createdAt)}::TIMESTAMPTZ, ${sqlLiteral(milestone.updatedAt)}::TIMESTAMPTZ)
+        ON CONFLICT (workspace_id, slug) DO UPDATE SET
+          number = EXCLUDED.number,
+          title = EXCLUDED.title,
+          summary = EXCLUDED.summary,
+          status = EXCLUDED.status,
+          owner = EXCLUDED.owner,
+          target_date = EXCLUDED.target_date,
+          readme_md = EXCLUDED.readme_md,
+          last_work_at = EXCLUDED.last_work_at,
+          updated_at = EXCLUDED.updated_at;
+      `);
+    }
+
+    for (const spec of batch.specs) {
+      statements.push(`
+        INSERT INTO specs (id, milestone_id, slug, title, status, depends_on_refs, body_md, updated_at)
+        VALUES (${sqlLiteral(spec.id)}, ${sqlLiteral(spec.milestoneId)}, ${sqlLiteral(spec.slug)},
+                ${sqlLiteral(spec.title)}, ${sqlLiteral(spec.status)}, ${sqlTextArray(spec.dependsOn)},
+                ${sqlLiteral(spec.bodyMd)}, ${sqlLiteral(spec.updatedAt)}::TIMESTAMPTZ)
+        ON CONFLICT (milestone_id, slug) DO UPDATE SET
+          title = EXCLUDED.title,
+          status = EXCLUDED.status,
+          depends_on_refs = EXCLUDED.depends_on_refs,
+          body_md = EXCLUDED.body_md,
+          updated_at = EXCLUDED.updated_at;
+      `);
+    }
+
+    for (const check of batch.specChecks) {
+      statements.push(`
+        INSERT INTO spec_checks (id, spec_id, item_index, description, command, expected, status, verified_at)
+        VALUES (${sqlLiteral(check.id)}, ${sqlLiteral(check.specId)}, ${sqlLiteral(check.itemIndex)},
+                ${sqlLiteral(check.description)}, ${sqlLiteral(check.command)}, ${sqlLiteral(check.expected)},
+                ${sqlLiteral(check.status)}, ${sqlLiteral(check.verifiedAt)}::TIMESTAMPTZ)
+        ON CONFLICT (spec_id, item_index) DO UPDATE SET
+          description = EXCLUDED.description,
+          command = EXCLUDED.command,
+          expected = EXCLUDED.expected,
+          status = EXCLUDED.status,
+          verified_at = EXCLUDED.verified_at;
+      `);
+    }
+
+    for (const thread of batch.worklogThreads) {
+      statements.push(`
+        INSERT INTO worklog_threads (id, workspace_id, milestone_id, spec_id, title, stage, created_at, updated_at)
+        VALUES (${sqlLiteral(thread.id)}, ${sqlLiteral(thread.workspaceId)}, ${sqlLiteral(thread.milestoneId)},
+                ${sqlLiteral(thread.specId)}, ${sqlLiteral(thread.title)}, ${sqlLiteral(thread.stage)},
+                ${sqlLiteral(thread.createdAt)}::TIMESTAMPTZ, ${sqlLiteral(thread.updatedAt)}::TIMESTAMPTZ)
+        ON CONFLICT (id) DO UPDATE SET
+          milestone_id = EXCLUDED.milestone_id,
+          spec_id = EXCLUDED.spec_id,
+          title = EXCLUDED.title,
+          stage = EXCLUDED.stage,
+          updated_at = EXCLUDED.updated_at;
+      `);
+    }
+
+    for (const entry of batch.worklogEntries) {
+      statements.push(`
+        INSERT INTO worklog_entries (id, thread_id, kind, body, created_at)
+        VALUES (${sqlLiteral(entry.id)}, ${sqlLiteral(entry.threadId)}, ${sqlLiteral(entry.kind)},
+                ${sqlLiteral(entry.body)}, ${sqlLiteral(entry.createdAt)}::TIMESTAMPTZ)
+        ON CONFLICT (id) DO UPDATE SET
+          kind = EXCLUDED.kind,
+          body = EXCLUDED.body;
+      `);
+    }
+
+    if (statements.length > 0) {
+      this.driver.exec(`BEGIN;\n${statements.join("\n")}\nCOMMIT;`);
+    }
+    return this.cache.importTrackerBatch(batch);
   }
 }

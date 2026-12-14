@@ -106,6 +106,7 @@ async function runMain(): Promise<void> {
     port: cfg.port,
     store,
     authConfig: cfg.authConfig,
+    requireWorkerAuth: cfg.authConfig.allowedHosts.length > 0,
   });
 
   console.log(

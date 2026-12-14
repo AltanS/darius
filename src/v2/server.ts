@@ -13,7 +13,7 @@ import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 
 import { isString } from "./contracts/json.ts";
-import type { AuthConfig } from "./control-plane/auth.ts";
+import { authenticateRequest, type AuthConfig } from "./control-plane/auth.ts";
 import { createControlPlaneNodeHandler } from "./control-plane/http.ts";
 import { McpEventsHub } from "./control-plane/mcp-events-hub.ts";
 import { tickDueJobs } from "./control-plane/scheduler.ts";
@@ -116,6 +116,7 @@ export interface StartControlPlaneOptions {
   readonly port: number;
   readonly store?: ControlPlaneStore;
   readonly authConfig: AuthConfig;
+  readonly requireWorkerAuth?: boolean;
   readonly tickIntervalMs?: number;
 }
 
@@ -157,6 +158,20 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
       socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
       socket.destroy();
       return;
+    }
+    if (opts.requireWorkerAuth === true) {
+      const remoteIp = req.socket.remoteAddress ?? "";
+      const host = isString(req.headers.host) ? req.headers.host : null;
+      const authorization = isString(req.headers.authorization) ? req.headers.authorization : null;
+      const rawDev = req.headers["x-tailnet-device"];
+      const tailnetDevice = isString(rawDev) ? rawDev : null;
+      const auth = authenticateRequest({ host, remoteIp, authorization, tailnetDevice }, opts.authConfig, store);
+      if (!auth.ok || (auth.principal.scope !== "order" && auth.principal.scope !== "approve")) {
+        const statusLine = !auth.ok && auth.status === 401 ? "401 Unauthorized" : "403 Forbidden";
+        socket.write(`HTTP/1.1 ${statusLine}\r\nConnection: close\r\n\r\n`);
+        socket.destroy();
+        return;
+      }
     }
     const accept = createHash("sha1").update(`${wsKey}${WS_MAGIC_GUID}`).digest("base64");
     socket.write(
