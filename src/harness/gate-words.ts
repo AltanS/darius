@@ -38,6 +38,7 @@ export const DARIUS_COMMANDS: ReadonlySet<string> = new Set([
   "box",
   "candle",
   "collie",
+  "console",
   "digest",
   "due",
   "email",

@@ -36,3 +36,6 @@ CLAUDE.local.md
 # Work Loop eval results
 /evals/results/
 /.tracker
+
+# Static docs site output
+/site/

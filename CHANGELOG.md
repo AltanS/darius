@@ -2,6 +2,19 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.162.0] - 2026-12-14
+
+Rollout: additive only. Existing setups stay untouched until explicit operator cutover.
+
+### Added
+
+- **NixOS `microvm.nix` `SandboxDriver` (`src/v2/worker/microvm-driver.ts`).** Added opt-in Firecracker and Cloud Hypervisor microVM spec generation with zero guest network interfaces, read-only `/nix/store` over `virtiofs`, `vsock` Capability Proxy transport, `.git` write denial, and `detectAvailableDrivers` probing `podman` and `/dev/kvm`.
+- **Public docs site, leak scanner, and v2 cutover guide (`docs/v2/architecture.md`, `docs/v2/cutover.md`, `scripts/build_docs_site.py`, `.github/workflows/docs.yml`).** Added generic v2 architecture and ordered cutover documentation, a zero-dependency Python 3 static HTML docs builder with mandatory `--check-leaks` scanning, gitignored `/site/`, and a GitHub Pages workflow.
+
+### Fixed
+
+- **Gate command registry (`src/harness/gate-words.ts`).** Registered `console` in `DARIUS_COMMANDS` to keep the legacy gate word table in sync with `src/cli/commands.ts`.
+
 ## [0.161.0] - 2026-12-14
 
 Rollout: additive only. Existing setups stay untouched.
