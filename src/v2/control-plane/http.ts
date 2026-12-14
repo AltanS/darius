@@ -29,6 +29,11 @@ import { applyCandleAction, lightCandle } from "./candles.ts";
 import { enqueueDjinnMessage, ensureWorkspaceMasterDjinn, spawnTaskDjinn } from "./djinn-engine.ts";
 import type { McpEventsHub } from "./mcp-events-hub.ts";
 import type { ControlPlaneStore, DjinnMessageRecord } from "./store.ts";
+import {
+  createStoreMemoryBackend,
+  executeScopedMemoryQuery,
+  type DuckDbSqlBackend,
+} from "../memory/duckdb-memory.ts";
 
 export interface HttpRequestInput {
   readonly method: string;
@@ -49,6 +54,7 @@ export interface ControlPlaneDeps {
   readonly store: ControlPlaneStore;
   readonly authConfig: AuthConfig;
   readonly eventsHub: McpEventsHub;
+  readonly memoryBackend?: DuckDbSqlBackend;
   readonly onDjinnMessage?: (msg: DjinnMessageRecord) => void;
 }
 
@@ -318,6 +324,44 @@ export async function handleControlPlaneRequest(
       updatedAt: k.updatedAt,
     }));
     return { status: 200, body: { ok: true, keys } };
+  }
+
+  // POST /v2/memory/query (read-only workspace-scoped DuckDB SQL query)
+  if (req.method === "POST" && path === "/v2/memory/query") {
+    const parsed = parseJsonRecord(req.body);
+    if (!parsed.ok) return jsonError(400, parsed.error);
+    const rec = parsed.value;
+    if (!isNonEmptyString(rec.workspaceId) || !isNonEmptyString(rec.sql)) {
+      return jsonError(400, "workspaceId and sql are required");
+    }
+    const denied = requireAuth(principal, "memory.query", rec.workspaceId);
+    if (denied !== null) return denied;
+    const maxRows = isFiniteNumber(rec.maxRows) ? rec.maxRows : undefined;
+    const backend = deps.memoryBackend ?? createStoreMemoryBackend(deps.store);
+    try {
+      const res = await executeScopedMemoryQuery(backend, {
+        workspaceId: rec.workspaceId,
+        sql: rec.sql,
+        maxRows,
+      });
+      if (!res.ok) return jsonError(400, res.error);
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          workspaceId: res.value.workspaceId,
+          rows: [...res.value.rows],
+          truncated: res.value.truncated,
+          trustSummary: {
+            trustedCount: res.value.trustSummary.trustedCount,
+            untrustedCount: res.value.trustSummary.untrustedCount,
+          },
+          quoteNotice: res.value.quoteNotice,
+        },
+      };
+    } catch (cause) {
+      return jsonError(400, cause instanceof Error ? cause.message : String(cause));
+    }
   }
 
   // SEP-3415 MCP Events: list, poll, subscribe, route

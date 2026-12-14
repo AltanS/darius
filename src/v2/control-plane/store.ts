@@ -161,6 +161,7 @@ export interface EncryptedWorkspaceKeyRecord {
 
 export interface StoredEventRecord extends ImmutableEvent {
   readonly seq: number;
+  readonly flushedParquetKey: string | null;
 }
 
 export interface AppendEventInput {
@@ -224,6 +225,8 @@ export interface ControlPlaneStore {
 
   appendEvent(input: AppendEventInput): StoredEventRecord;
   listEventsSince(afterSeq: number, workspaceId?: string): readonly StoredEventRecord[];
+  listUnflushedEvents(limit?: number): readonly StoredEventRecord[];
+  markEventsFlushed(eventIds: readonly string[], objectKey: string): number;
 }
 
 /** Strict in-memory ControlPlaneStore enforcing all schema invariants for fast tests and local dev. */
@@ -478,6 +481,7 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
       source_event_ids: [...input.sourceEventIds],
       payload: input.payload,
       created_at: input.createdAt ?? new Date().toISOString(),
+      flushedParquetKey: null,
     };
     this.events.push(record);
     return record;
@@ -487,5 +491,23 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
     return this.events.filter(
       (ev) => ev.seq > afterSeq && (workspaceId === undefined || ev.workspace_id === workspaceId),
     );
+  }
+
+  listUnflushedEvents(limit: number = 1_000): readonly StoredEventRecord[] {
+    const cap = Math.max(1, limit);
+    return this.events.filter((ev) => ev.flushedParquetKey === null).slice(0, cap);
+  }
+
+  markEventsFlushed(eventIds: readonly string[], objectKey: string): number {
+    const targets = new Set(eventIds);
+    let updated = 0;
+    for (let i = 0; i < this.events.length; i += 1) {
+      const ev = this.events[i];
+      if (ev !== undefined && targets.has(ev.event_id) && ev.flushedParquetKey === null) {
+        this.events[i] = { ...ev, flushedParquetKey: objectKey };
+        updated += 1;
+      }
+    }
+    return updated;
   }
 }

@@ -2,6 +2,16 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.159.0] - 2026-12-14
+
+Rollout: additive only. Existing setups stay untouched.
+
+### Added
+
+- **Immutable event sink and partitioned Parquet flush (`src/v2/memory/event-sink.ts`).** Partitions unflushed events by `(workspace, YYYY-MM-DD)` without lossy compression, supports ZSTD Parquet conversion when `duckdb` CLI is available (with NDJSON fallback), and marks flushed rows idempotently.
+- **Scoped DuckDB memory query layer (`src/v2/memory/duckdb-memory.ts`, `src/v2/memory/pi-tool.ts`).** Enforces read-only single-statement SQL, workspace-level isolation on `raw_events`, row-limit caps, two-zone provenance summaries, and quoted-data framing for Pi Djinns calling `query_memory`.
+- **Memory API and console `/memory` (`src/v2/control-plane/http.ts`, `src/v2/console/app.ts`).** Added `POST /v2/memory/query` with `read` scope enforcement and `/memory [rulings|candles|findings|vigils|<SQL>]` with tab completion in `darius console`.
+
 ## [0.158.0] - 2026-12-14
 
 Rollout: additive only. Existing 0.155.0 to 0.157.0 setups stay untouched.

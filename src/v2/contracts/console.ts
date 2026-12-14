@@ -46,6 +46,7 @@ export type ConsoleSlashCommandName =
   | "backup"
   | "djinn"
   | "candles"
+  | "memory"
   | "workspaces"
   | "workers"
   | "help"
@@ -64,6 +65,7 @@ export const CONSOLE_SLASH_COMMANDS: readonly ConsoleSlashSpec[] = [
   { name: "backup", usage: "/backup [status|set <bucket> [endpoint]|prune on|off]", summary: "Configure S3 backup and Parquet event-log destinations" },
   { name: "djinn", usage: "/djinn [list|use <workspace>|steer <id> <text>]", summary: "List Djinns, attach to a workspace Djinn, or steer a run" },
   { name: "candles", usage: "/candles [list|answer|accept|out]", summary: "Inspect and act on lit Candles" },
+  { name: "memory", usage: "/memory [rulings|candles|findings|vigils|<SQL>]", summary: "Query workspace DuckDB memory and trusted rulings" },
   { name: "workspaces", usage: "/workspaces", summary: "List workspaces, icons, and default isolation" },
   { name: "workers", usage: "/workers", summary: "List connected machine workers, drivers, and heartbeats" },
   { name: "help", usage: "/help", summary: "Show all console slash commands" },

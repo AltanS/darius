@@ -33,6 +33,7 @@ export interface ConsoleBackend {
     readonly action: "answer" | "accept" | "out";
     readonly note: string | null;
   }): Promise<string>;
+  queryMemory?(cfg: ConsoleConfig, workspace: string, sql: string): Promise<readonly string[]>;
 }
 
 export interface ConsoleSessionContext {
@@ -298,6 +299,27 @@ async function handleCandlesCommand(args: readonly string[], ctx: ConsoleSession
   return ["usage: /candles [list | answer <ws> <key> <note> | accept <ws> <key> | out <ws> <key>]"];
 }
 
+async function handleMemoryCommand(args: readonly string[], ctx: ConsoleSessionContext): Promise<readonly string[]> {
+  const ws = ctx.config.activeWorkspace;
+  if (ws === null) return ["No workspace attached. Run /djinn use <workspace> first."];
+  if (ctx.backend.queryMemory === undefined) return ["Memory query backend is not attached."];
+
+  const first = args[0]?.toLowerCase() ?? "rulings";
+  let sql: string;
+  if (first === "rulings") {
+    sql = "SELECT * FROM v_trusted_rulings LIMIT 20";
+  } else if (first === "candles") {
+    sql = "SELECT * FROM v_lit_candles LIMIT 20";
+  } else if (first === "findings") {
+    sql = "SELECT * FROM v_recent_findings LIMIT 20";
+  } else if (first === "vigils") {
+    sql = "SELECT * FROM v_vigil_latest LIMIT 20";
+  } else {
+    sql = args.join(" ").trim();
+  }
+  return ctx.backend.queryMemory(ctx.config, ws, sql);
+}
+
 /** Execute one line inside `darius console`. Pure over injected context and backend. */
 export async function executeConsoleLine(line: string, ctx: ConsoleSessionContext): Promise<ConsoleCommandResult> {
   const parsed = parseSlashInput(line);
@@ -332,6 +354,8 @@ export async function executeConsoleLine(line: string, ctx: ConsoleSessionContex
       return { lines: await handleDjinnCommand(parsed.args, ctx), exit: false };
     case "candles":
       return { lines: await handleCandlesCommand(parsed.args, ctx), exit: false };
+    case "memory":
+      return { lines: await handleMemoryCommand(parsed.args, ctx), exit: false };
     case "workspaces": {
       const dash = await ctx.backend.fetchDashboard(ctx.config);
       if (dash === null) return { lines: ["Control Plane unreachable."], exit: false };
@@ -405,6 +429,22 @@ export function createHttpConsoleBackend(): ConsoleBackend {
         return `Candle ${opts.workspace}/${opts.key} updated (${opts.action}).`;
       } catch (cause) {
         return `Failed to reach Control Plane: ${errorMessage(cause)}`;
+      }
+    },
+    async queryMemory(cfg, workspace, sql) {
+      const base = cfg.mode === "remote" ? cfg.db.remoteUrl : null;
+      if (base === null) return ["Cannot query memory without a connected Control Plane (/db remote <url>)."];
+      try {
+        const res = await fetch(`${base.replace(/\/$/u, "")}/v2/memory/query`, {
+          method: "POST",
+          headers: buildHeaders(cfg),
+          body: JSON.stringify({ workspaceId: workspace, sql, maxRows: 50 }),
+        });
+        const text = await res.text();
+        if (!res.ok) return [`Control Plane returned HTTP ${String(res.status)}: ${text}`];
+        return [text];
+      } catch (cause) {
+        return [`Failed to reach Control Plane: ${errorMessage(cause)}`];
       }
     },
   };
