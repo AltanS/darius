@@ -10,6 +10,7 @@ Rollout: additive only. Existing setups stay untouched until explicit operator c
 
 - **NixOS `microvm.nix` `SandboxDriver` (`src/v2/worker/microvm-driver.ts`).** Added opt-in Firecracker and Cloud Hypervisor microVM spec generation with zero guest network interfaces, read-only `/nix/store` over `virtiofs`, `vsock` Capability Proxy transport, `.git` write denial, and `detectAvailableDrivers` probing `podman` and `/dev/kvm`.
 - **Public docs site, leak scanner, and v2 cutover guide (`docs/v2/architecture.md`, `docs/v2/cutover.md`, `scripts/build_docs_site.py`, `.github/workflows/docs.yml`).** Added generic v2 architecture and ordered cutover documentation, a zero-dependency Python 3 static HTML docs builder with mandatory `--check-leaks` scanning, gitignored `/site/`, and a GitHub Pages workflow.
+- **Production Control Plane entrypoint and container image (`src/v2/main.ts`, `Dockerfile`).** Added fail-closed production server startup with `::ffff:` IPv4-mapped proxy IP normalization, `/` redirect to `/v2/ui`, non-nested PostgreSQL migration transactions, and a slim `oven/bun:1-debian` image with `postgresql-client` and `tini`.
 
 ### Fixed
 

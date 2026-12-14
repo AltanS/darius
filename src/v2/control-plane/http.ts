@@ -523,6 +523,19 @@ export async function handleControlPlaneRequest(
     return { status: 200, body: { ok: true, eventId: routed.eventId, cursor: routed.cursor } };
   }
 
+  // Redirect root `/` to the Automation Dashboard UI once authenticated.
+  if (req.method === "GET" && path === "/") {
+    const denied = requireAuth(principal, "dashboard.read", null);
+    if (denied !== null) return denied;
+    return {
+      status: 302,
+      body: { ok: true, redirect: "/v2/ui" },
+      rawBody: "",
+      contentType: "text/plain; charset=utf-8",
+      headers: [{ name: "location", value: "/v2/ui" }],
+    };
+  }
+
   // Standalone Automation Dashboard HTML UI (GET /v2/ui, /v2/ui/w/:ws, /v2/ui/w/:ws/milestones/:slug)
   if (req.method === "GET" && path === "/v2/ui") {
     const denied = requireAuth(principal, "dashboard.read", null);

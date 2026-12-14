@@ -32,6 +32,14 @@ export interface MigrationReport {
 
 const MIGRATION_FILE_RE = /^\d{3}_.+\.sql$/u;
 
+/** Strip outer `BEGIN;` / `COMMIT;` wrappers so migrations execute atomically inside one transaction. */
+export function stripOuterTransaction(sql: string): string {
+  return sql
+    .replace(/^\s*(?:--[^\n]*\n|\s)*BEGIN\s*;\s*/iu, "")
+    .replace(/\s*COMMIT\s*;\s*(?:--[^\n]*\n|\s)*$/iu, "")
+    .trim();
+}
+
 /** SHA-256 hex digest of UTF-8 text. */
 export function sha256Hex(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
@@ -88,7 +96,7 @@ export async function applyMigrations(
     }
 
     await db.transaction(async (tx) => {
-      await tx.exec(migration.sql);
+      await tx.exec(stripOuterTransaction(migration.sql));
       await tx.queryRows("INSERT INTO schema_migrations (name, sha256) VALUES ($1, $2)", [
         migration.name,
         migration.sha256,

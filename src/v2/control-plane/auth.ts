@@ -44,6 +44,12 @@ function normalizeHost(hostHeader: string): string {
   return colon === -1 ? lower : lower.slice(0, colon);
 }
 
+/** Normalize peer IPv4/IPv6 addresses (strips IPv4-mapped `::ffff:` prefix and lowercases). */
+export function normalizeRemoteIp(ip: string): string {
+  const trimmed = ip.trim().toLowerCase();
+  return trimmed.startsWith("::ffff:") ? trimmed.slice("::ffff:".length) : trimmed;
+}
+
 /**
  * Authenticate an HTTP or MCP request fail-closed:
  * 1. Enforce `ALLOWED_HOSTS` when configured.
@@ -83,11 +89,14 @@ export function authenticateRequest(
   }
 
   if (req.tailnetDevice !== null && req.tailnetDevice.trim().length > 0) {
-    if (!cfg.proxyIps.includes(req.remoteIp)) {
+    const normalizedRemote = normalizeRemoteIp(req.remoteIp);
+    const allowedProxies = cfg.proxyIps.map(normalizeRemoteIp);
+    if (!allowedProxies.includes(normalizedRemote)) {
       return { ok: false, status: 403, error: "untrusted proxy IP for X-Tailnet-Device" };
     }
-    const device = req.tailnetDevice.trim();
-    if (!cfg.allowedDevices.includes(device)) {
+    const device = req.tailnetDevice.trim().toLowerCase();
+    const allowedDevices = cfg.allowedDevices.map((d) => d.trim().toLowerCase());
+    if (!allowedDevices.includes(device)) {
       return { ok: false, status: 403, error: "tailnet device not allowed" };
     }
     return {
