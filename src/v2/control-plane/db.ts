@@ -1,0 +1,207 @@
+/**
+ * Control Plane SQL executor seam and idempotent migration runner for `sql/v2/`.
+ * Zero runtime dependencies; works under both Node and Bun.
+ */
+
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import type { JsonValue } from "../../core/model.ts";
+import { isBoolean, isFiniteNumber, isJsonRecord, isString, parseJsonRecord, type JsonRecord } from "../contracts/json.ts";
+
+export type SqlParam = string | number | boolean | null;
+
+export interface SqlExecutor {
+  exec(sql: string): Promise<void>;
+  queryRows(sql: string, params?: readonly SqlParam[]): Promise<readonly JsonRecord[]>;
+  transaction<T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T>;
+}
+
+export interface MigrationFile {
+  readonly name: string;
+  readonly sql: string;
+  readonly sha256: string;
+}
+
+export interface MigrationReport {
+  readonly applied: readonly string[];
+  readonly skipped: readonly string[];
+}
+
+const MIGRATION_FILE_RE = /^\d{3}_.+\.sql$/u;
+
+/** SHA-256 hex digest of UTF-8 text. */
+export function sha256Hex(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+/** Load numbered PostgreSQL migrations (`NNN_*.sql`) in lexical order from `dir`. */
+export function loadMigrationFiles(dir: string): readonly MigrationFile[] {
+  const names = readdirSync(dir)
+    .filter((name) => MIGRATION_FILE_RE.test(name))
+    .toSorted();
+  return names.map((name) => {
+    const sql = readFileSync(join(dir, name), "utf8");
+    return { name, sql, sha256: sha256Hex(sql) };
+  });
+}
+
+/**
+ * Apply pending migrations transactionally, verifying SHA-256 digests of already-applied files.
+ * Throws if an applied historical migration changed on disk.
+ */
+export async function applyMigrations(
+  db: SqlExecutor,
+  migrations: readonly MigrationFile[],
+): Promise<MigrationReport> {
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      name       TEXT PRIMARY KEY,
+      sha256     TEXT NOT NULL,
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+  `);
+
+  const existing = await db.queryRows("SELECT name, sha256 FROM schema_migrations ORDER BY name ASC");
+  const seen = new Map<string, string>();
+  for (const row of existing) {
+    if (isString(row.name) && isString(row.sha256)) {
+      seen.set(row.name, row.sha256);
+    }
+  }
+
+  const applied: string[] = [];
+  const skipped: string[] = [];
+
+  for (const migration of migrations) {
+    const prevDigest = seen.get(migration.name);
+    if (prevDigest !== undefined) {
+      if (prevDigest !== migration.sha256) {
+        throw new Error(
+          `migration ${migration.name} digest mismatch (recorded ${prevDigest}, current ${migration.sha256}); never edit an applied migration`,
+        );
+      }
+      skipped.push(migration.name);
+      continue;
+    }
+
+    await db.transaction(async (tx) => {
+      await tx.exec(migration.sql);
+      await tx.queryRows("INSERT INTO schema_migrations (name, sha256) VALUES ($1, $2)", [
+        migration.name,
+        migration.sha256,
+      ]);
+    });
+    applied.push(migration.name);
+  }
+
+  return { applied, skipped };
+}
+
+function sqlLiteral(param: SqlParam): string {
+  if (param === null) return "NULL";
+  if (isBoolean(param)) return param ? "TRUE" : "FALSE";
+  if (isFiniteNumber(param)) return String(param);
+  return `'${param.replaceAll("'", "''")}'`;
+}
+
+function interpolateParams(sql: string, params: readonly SqlParam[]): string {
+  return sql.replace(/\$(\d+)/gu, (_match, rawIdx: string) => {
+    const idx = Number(rawIdx) - 1;
+    const value = params[idx];
+    if (value === undefined) throw new Error(`missing SQL parameter $${rawIdx}`);
+    return sqlLiteral(value);
+  });
+}
+
+function runPsql(databaseUrl: string, sql: string): string {
+  const res = spawnSync("psql", ["-X", "-v", "ON_ERROR_STOP=1", "-q", "-t", "-A", databaseUrl], {
+    input: sql,
+    encoding: "utf8",
+  });
+  if (res.error !== undefined) throw res.error;
+  if (res.status !== 0) {
+    throw new Error(`psql exited with code ${String(res.status)}: ${(res.stderr || res.stdout).trim()}`);
+  }
+  return res.stdout;
+}
+
+/** Zero-dependency PostgreSQL executor using `psql` over stdin (no secrets in argv). */
+export function createPsqlExecutor(databaseUrl: string): SqlExecutor {
+  const executor: SqlExecutor = {
+    async exec(sql: string): Promise<void> {
+      runPsql(databaseUrl, sql);
+    },
+    async queryRows(sql: string, params: readonly SqlParam[] = []): Promise<readonly JsonRecord[]> {
+      const resolved = params.length === 0 ? sql : interpolateParams(sql, params);
+      const wrapped = `SELECT COALESCE(json_agg(t), '[]'::json)::text FROM (${resolved.replace(/;\s*$/u, "")}) t;`;
+      const stdout = runPsql(databaseUrl, wrapped).trim();
+      if (stdout.length === 0) return [];
+      const parsed: JsonValue = JSON.parse(stdout);
+      if (!Array.isArray(parsed)) return [];
+      const rows: JsonRecord[] = [];
+      for (const item of parsed) {
+        if (isJsonRecord(item)) rows.push(item);
+      }
+      return rows;
+    },
+    async transaction<T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T> {
+      const statements: string[] = [];
+      const tx: SqlExecutor = {
+        async exec(sql: string): Promise<void> {
+          statements.push(sql);
+        },
+        async queryRows(sql: string, params: readonly SqlParam[] = []): Promise<readonly JsonRecord[]> {
+          statements.push(params.length === 0 ? sql : interpolateParams(sql, params));
+          return [];
+        },
+        async transaction<U>(nested: (inner: SqlExecutor) => Promise<U>): Promise<U> {
+          return nested(tx);
+        },
+      };
+      const result = await fn(tx);
+      if (statements.length > 0) {
+        runPsql(databaseUrl, `BEGIN;\n${statements.join(";\n")};\nCOMMIT;`);
+      }
+      return result;
+    },
+  };
+  return executor;
+}
+
+export interface FakeMigrationDb {
+  readonly db: SqlExecutor;
+  readonly executedSql: string[];
+}
+
+/** Helper used by tests to build an in-memory fake SqlExecutor for schema_migrations. */
+export function createFakeMigrationDb(): FakeMigrationDb {
+  const rows: { name: string; sha256: string }[] = [];
+  const executedSql: string[] = [];
+  const db: SqlExecutor = {
+    async exec(sql: string): Promise<void> {
+      executedSql.push(sql);
+    },
+    async queryRows(sql: string, params: readonly SqlParam[] = []): Promise<readonly JsonRecord[]> {
+      if (sql.includes("SELECT name, sha256 FROM schema_migrations")) {
+        return rows.map((r) => ({ name: r.name, sha256: r.sha256 }));
+      }
+      if (sql.includes("INSERT INTO schema_migrations")) {
+        const name = params[0];
+        const digest = params[1];
+        if (isString(name) && isString(digest)) {
+          rows.push({ name, sha256: digest });
+        }
+        return [];
+      }
+      const parsed = parseJsonRecord("{}");
+      return parsed.ok ? [parsed.value] : [];
+    },
+    async transaction<T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T> {
+      return fn(db);
+    },
+  };
+  return { db, executedSql };
+}

@@ -4,8 +4,8 @@
  */
 
 import type { CandleSeverity, CandleState, DjinnRole, DjinnStatus, TokenScope } from "./events.ts";
-import type { ParseResult } from "./json.ts";
-import { err, isNonEmptyString, isString, ok, parseJsonRecord } from "./json.ts";
+import type { JsonRecord, ParseResult } from "./json.ts";
+import { err, isFiniteNumber, isJsonRecord, isNonEmptyString, isString, ok, parseJsonRecord } from "./json.ts";
 
 export type ApiOperation =
   | "fleet.read"
@@ -177,5 +177,91 @@ export function parseCandleActionJson(raw: string): ParseResult<CandleActionRequ
     key: rec.key,
     action: rec.action,
     note: note ?? null,
+  });
+}
+
+function parseDjinnSummary(rec: JsonRecord): DashboardDjinnSummary | null {
+  if (!isNonEmptyString(rec.id) || !isNonEmptyString(rec.workspaceId) || !isNonEmptyString(rec.title)) return null;
+  if (rec.role !== "master" && rec.role !== "task") return null;
+  if (
+    rec.status !== "idle" &&
+    rec.status !== "running" &&
+    rec.status !== "waiting_human" &&
+    rec.status !== "blocked" &&
+    rec.status !== "completed" &&
+    rec.status !== "failed" &&
+    rec.status !== "cancelled"
+  ) {
+    return null;
+  }
+  if (!isString(rec.harness)) return null;
+  const model = rec.model === null || rec.model === undefined ? null : isString(rec.model) ? rec.model : undefined;
+  const activeRunId = rec.activeRunId === null || rec.activeRunId === undefined ? null : isString(rec.activeRunId) ? rec.activeRunId : undefined;
+  if (model === undefined || activeRunId === undefined) return null;
+  if (!isFiniteNumber(rec.pendingMessages) || !isFiniteNumber(rec.spendTodayUsd)) return null;
+  return {
+    id: rec.id,
+    workspaceId: rec.workspaceId,
+    role: rec.role,
+    title: rec.title,
+    status: rec.status,
+    harness: rec.harness,
+    model,
+    pendingMessages: rec.pendingMessages,
+    activeRunId,
+    spendTodayUsd: rec.spendTodayUsd,
+  };
+}
+
+function parseCandleSummary(rec: JsonRecord): DashboardCandleSummary | null {
+  if (!isNonEmptyString(rec.id) || !isNonEmptyString(rec.workspaceId) || !isNonEmptyString(rec.key) || !isNonEmptyString(rec.title)) return null;
+  if (rec.severity !== "critical" && rec.severity !== "high" && rec.severity !== "medium" && rec.severity !== "low" && rec.severity !== "info") return null;
+  if (rec.state !== "lit" && rec.state !== "answered" && rec.state !== "accepted" && rec.state !== "out") return null;
+  const owningDjinnId = rec.owningDjinnId === null || rec.owningDjinnId === undefined ? null : isString(rec.owningDjinnId) ? rec.owningDjinnId : undefined;
+  if (owningDjinnId === undefined || !isNonEmptyString(rec.litAt)) return null;
+  return {
+    id: rec.id,
+    workspaceId: rec.workspaceId,
+    key: rec.key,
+    title: rec.title,
+    severity: rec.severity,
+    state: rec.state,
+    owningDjinnId,
+    litAt: rec.litAt,
+  };
+}
+
+/** Parse and validate a DashboardSnapshot response from JSON text. */
+export function parseDashboardSnapshotJson(raw: string): ParseResult<DashboardSnapshot> {
+  const parsed = parseJsonRecord(raw);
+  if (!parsed.ok) return parsed;
+  const rec = parsed.value;
+  if (!isNonEmptyString(rec.generatedAt)) return err("generatedAt must be non-empty");
+  if (!Array.isArray(rec.djinns) || !Array.isArray(rec.litCandles)) return err("djinns and litCandles must be arrays");
+  if (!isFiniteNumber(rec.pendingApprovals) || !isFiniteNumber(rec.dueJobs) || !isFiniteNumber(rec.failingVigils) || !isFiniteNumber(rec.onlineWorkers)) {
+    return err("dashboard counts must be finite numbers");
+  }
+  const djinns: DashboardDjinnSummary[] = [];
+  for (const item of rec.djinns) {
+    if (!isJsonRecord(item)) return err("invalid djinn entry");
+    const summary = parseDjinnSummary(item);
+    if (summary === null) return err("invalid djinn summary fields");
+    djinns.push(summary);
+  }
+  const litCandles: DashboardCandleSummary[] = [];
+  for (const item of rec.litCandles) {
+    if (!isJsonRecord(item)) return err("invalid candle entry");
+    const summary = parseCandleSummary(item);
+    if (summary === null) return err("invalid candle summary fields");
+    litCandles.push(summary);
+  }
+  return ok({
+    generatedAt: rec.generatedAt,
+    djinns,
+    litCandles,
+    pendingApprovals: rec.pendingApprovals,
+    dueJobs: rec.dueJobs,
+    failingVigils: rec.failingVigils,
+    onlineWorkers: rec.onlineWorkers,
   });
 }

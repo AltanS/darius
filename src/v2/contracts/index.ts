@@ -7,3 +7,4 @@ export * from "./worker-ws.ts";
 export * from "./api.ts";
 export * from "./mcp-events.ts";
 export * from "./collie-wire.ts";
+export * from "./console.ts";

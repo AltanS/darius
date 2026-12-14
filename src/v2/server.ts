@@ -1,0 +1,194 @@
+/**
+ * Standalone darius v2 Control Plane server combining:
+ * - Scoped HTTP, Dashboard, Key Vault, and SEP-3415 MCP Events (`http.ts`)
+ * - Outbound Worker WebSocket hub on `/v2/ws/worker` (`worker-hub.ts`, RFC 6455)
+ * - Periodic due-job scheduler ticks and stale-worker pruning.
+ *
+ * Zero runtime dependencies; runs identically on Node 22+ and Bun.
+ */
+
+import { createHash } from "node:crypto";
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { Duplex } from "node:stream";
+
+import { isString } from "./contracts/json.ts";
+import type { AuthConfig } from "./control-plane/auth.ts";
+import { createControlPlaneNodeHandler } from "./control-plane/http.ts";
+import { McpEventsHub } from "./control-plane/mcp-events-hub.ts";
+import { tickDueJobs } from "./control-plane/scheduler.ts";
+import { MemoryControlPlaneStore, type ControlPlaneStore } from "./control-plane/store.ts";
+import { WorkerHub, type WorkerSocket } from "./control-plane/worker-hub.ts";
+
+const WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+function encodeWsTextFrame(text: string): Buffer {
+  const payload = Buffer.from(text, "utf8");
+  const len = payload.length;
+  if (len < 126) {
+    const out = Buffer.allocUnsafe(2 + len);
+    out[0] = 0x81;
+    out[1] = len;
+    payload.copy(out, 2);
+    return out;
+  }
+  if (len < 65_536) {
+    const out = Buffer.allocUnsafe(4 + len);
+    out[0] = 0x81;
+    out[1] = 126;
+    out.writeUInt16BE(len, 2);
+    payload.copy(out, 4);
+    return out;
+  }
+  const out = Buffer.allocUnsafe(10 + len);
+  out[0] = 0x81;
+  out[1] = 127;
+  out.writeBigUInt64BE(BigInt(len), 2);
+  payload.copy(out, 10);
+  return out;
+}
+
+function attachRfc6455Socket(rawSocket: Duplex, hub: WorkerHub): void {
+  const workerSocket: WorkerSocket = {
+    send(text: string): void {
+      if (!rawSocket.destroyed) rawSocket.write(encodeWsTextFrame(text));
+    },
+    close(): void {
+      if (!rawSocket.destroyed) rawSocket.end();
+    },
+  };
+
+  let buffer = Buffer.alloc(0);
+  rawSocket.on("data", (chunk: Buffer) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    while (buffer.length >= 2) {
+      const b0 = buffer[0] ?? 0;
+      const b1 = buffer[1] ?? 0;
+      const opcode = b0 & 0x0f;
+      const masked = (b1 & 0x80) !== 0;
+      let payloadLen = b1 & 0x7f;
+      let offset = 2;
+
+      if (payloadLen === 126) {
+        if (buffer.length < 4) return;
+        payloadLen = buffer.readUInt16BE(2);
+        offset = 4;
+      } else if (payloadLen === 127) {
+        if (buffer.length < 10) return;
+        payloadLen = Number(buffer.readBigUInt64BE(2));
+        offset = 10;
+      }
+
+      const maskLen = masked ? 4 : 0;
+      if (buffer.length < offset + maskLen + payloadLen) return;
+      const maskKey = masked ? buffer.subarray(offset, offset + 4) : null;
+      const payload = Buffer.from(buffer.subarray(offset + maskLen, offset + maskLen + payloadLen));
+      buffer = buffer.subarray(offset + maskLen + payloadLen);
+
+      if (maskKey !== null) {
+        for (let i = 0; i < payload.length; i += 1) {
+          payload[i] = (payload[i] ?? 0) ^ (maskKey[i % 4] ?? 0);
+        }
+      }
+
+      if (opcode === 0x8) {
+        hub.handleDisconnect(workerSocket);
+        rawSocket.end();
+        return;
+      }
+      if (opcode === 0x9) {
+        // Ping -> Pong
+        rawSocket.write(Buffer.from([0x8a, 0x00]));
+        continue;
+      }
+      if (opcode === 0x1) {
+        hub.handleMessage(workerSocket, payload.toString("utf8"));
+      }
+    }
+  });
+
+  rawSocket.on("close", () => hub.handleDisconnect(workerSocket));
+  rawSocket.on("error", () => hub.handleDisconnect(workerSocket));
+}
+
+export interface StartControlPlaneOptions {
+  readonly host: string;
+  readonly port: number;
+  readonly store?: ControlPlaneStore;
+  readonly authConfig: AuthConfig;
+  readonly tickIntervalMs?: number;
+}
+
+export interface RunningControlPlane {
+  readonly server: Server;
+  readonly port: number;
+  readonly store: ControlPlaneStore;
+  readonly eventsHub: McpEventsHub;
+  readonly workerHub: WorkerHub;
+  close(): Promise<void>;
+}
+
+function isAddressInfo(addr: string | AddressInfo | null): addr is AddressInfo {
+  return addr !== null && typeof addr !== "string";
+}
+
+/** Start the darius v2 Control Plane HTTP + Worker WebSocket server. */
+export async function startControlPlaneServer(opts: StartControlPlaneOptions): Promise<RunningControlPlane> {
+  const store = opts.store ?? new MemoryControlPlaneStore();
+  const eventsHub = new McpEventsHub();
+  const workerHub = new WorkerHub(store, eventsHub);
+
+  const handler = createControlPlaneNodeHandler({
+    store,
+    authConfig: opts.authConfig,
+    eventsHub,
+    onDjinnMessage: (msg) => {
+      workerHub.deliverMailboxToRunningDjinn(msg);
+    },
+  });
+
+  const server = createServer(handler);
+
+  server.on("upgrade", (req: IncomingMessage, socket: Duplex) => {
+    const path = (req.url ?? "/").split("?")[0];
+    const wsKey = isString(req.headers["sec-websocket-key"]) ? req.headers["sec-websocket-key"] : null;
+    if (path !== "/v2/ws/worker" || wsKey === null) {
+      socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    const accept = createHash("sha1").update(`${wsKey}${WS_MAGIC_GUID}`).digest("base64");
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    attachRfc6455Socket(socket, workerHub);
+  });
+
+  const tickTimer = setInterval(() => {
+    const queued = tickDueJobs(store);
+    for (const run of queued) workerHub.dispatchRun(run);
+    workerHub.pruneStaleWorkers();
+  }, opts.tickIntervalMs ?? 15_000);
+  tickTimer.unref();
+
+  await new Promise<void>((resolve) => {
+    server.listen(opts.port, opts.host, resolve);
+  });
+
+  const addr = server.address();
+  const boundPort = isAddressInfo(addr) ? addr.port : opts.port;
+
+  return {
+    server,
+    port: boundPort,
+    store,
+    eventsHub,
+    workerHub,
+    async close(): Promise<void> {
+      clearInterval(tickTimer);
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error === undefined ? resolve() : reject(error)));
+      });
+    },
+  };
+}

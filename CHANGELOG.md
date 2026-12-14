@@ -2,6 +2,15 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.157.0] - 2026-12-14
+
+Rollout: additive only. Existing 0.155.0 and 0.156.0 setups stay untouched.
+
+### Added
+
+- **`darius console` interactive TUI (`src/cli/console.ts`, `src/v2/console/`).** Added an `agy`-style slash-command terminal console (`/status`, `/auth`, `/db`, `/backup`, `/djinn`, `/candles`, `/workspaces`, `/workers`, `/help`, `/quit`) with tab completion, masked secret prompts, non-secret `v2-console.json` persistence, and a separate `0o600` local secret vault (`v2-secrets.json`). Supports `darius console status` and `darius console --exec "<cmd>"` outside a TTY.
+- **v2 Control Plane core (`src/v2/control-plane/`, `src/v2/migrate.ts`, `src/v2/server.ts`).** Added idempotent SHA-256 verified SQL migrations (`src/v2/migrate.ts`), strict Control Plane store (`store.ts`), speakable durable Djinn mailboxes and plain git branch handoff (`djinn-engine.ts`), idempotent scheduler with three-strike Candle blocking (`scheduler.ts`), closed-loop Candles (`candles.ts`), fail-closed `X-Tailnet-Device` and three-scope auth plus AES-256-GCM workspace key vault (`auth.ts`), cursor-backed SEP-3415 MCP Events hub with allowlisted cross-workspace routing (`mcp-events-hub.ts`, `http.ts`), and a zero-dependency RFC 6455 Worker WebSocket hub (`worker-hub.ts`, `server.ts`).
+
 ## [0.156.0] - 2026-12-14
 
 Rollout: additive only. Existing 0.155.0 hosts, stores, and timers stay untouched.

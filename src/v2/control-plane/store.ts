@@ -1,0 +1,491 @@
+/**
+ * Control Plane store contract and strict in-memory implementation enforcing
+ * every Postgres invariant (1 master Djinn per workspace, keyed Candles,
+ * human-only trusted events, human-only approve tokens, idempotent runs).
+ */
+
+import { randomUUID } from "node:crypto";
+
+import type {
+  CandleSeverity,
+  CandleState,
+  DjinnRole,
+  DjinnStatus,
+  EventKind,
+  ImmutableEvent,
+  IsolationDriver,
+  TokenScope,
+  TrustZone,
+} from "../contracts/events.ts";
+import { canWriteTrustZone } from "../contracts/events.ts";
+import type { JsonRecord } from "../contracts/json.ts";
+import type { WorkspaceEventEdge } from "../contracts/mcp-events.ts";
+
+export interface WorkspaceRecord {
+  readonly id: string;
+  readonly slug: string;
+  readonly displayName: string;
+  readonly defaultIsolation: IsolationDriver;
+  readonly iconKind: "emoji" | "icon" | "image" | null;
+  readonly iconValue: string | null;
+  readonly dailySpendCap: number | null;
+  readonly createdAt: string;
+}
+
+export interface WorkerRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly drivers: readonly IsolationDriver[];
+  readonly status: "online" | "draining" | "offline";
+  readonly protocolVersion: number;
+  readonly lastHeartbeatAt: string;
+}
+
+export interface DjinnRecord {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly role: DjinnRole;
+  readonly parentDjinnId: string | null;
+  readonly title: string;
+  readonly status: DjinnStatus;
+  readonly harness: "pi" | "claude" | "agy" | "codex";
+  readonly model: string | null;
+  readonly isolation: IsolationDriver | null;
+  readonly branchRef: string | null;
+  readonly baseCommitSha: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface DjinnMessageRecord {
+  readonly id: string;
+  readonly djinnId: string;
+  readonly seq: number;
+  readonly senderKind: "operator" | "master_djinn" | "task_djinn" | "system" | "mcp";
+  readonly senderId: string;
+  readonly zone: TrustZone;
+  readonly body: string;
+  readonly branchRef: string | null;
+  readonly consumedAt: string | null;
+  readonly createdAt: string;
+}
+
+export interface JobRecord {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly djinnId: string | null;
+  readonly slug: string;
+  readonly title: string;
+  readonly triggerKind: "schedule" | "order" | "vigil" | "event";
+  readonly scheduleCron: string | null;
+  readonly checkCommand: string | null;
+  readonly isolationOverride: IsolationDriver | null;
+  readonly readsUntrustedExt: boolean;
+  readonly paused: boolean;
+  readonly blockedReason: string | null;
+  readonly consecutiveSameFailures: number;
+  readonly lastFailureReason: string | null;
+  readonly nextDueAt: string | null;
+}
+
+export interface RunRecord {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly djinnId: string;
+  readonly jobId: string | null;
+  readonly workerId: string | null;
+  readonly idempotencyKey: string;
+  readonly status: "queued" | "running" | "waiting_approval" | "waiting_human" | "succeeded" | "failed" | "cancelled";
+  readonly isolation: IsolationDriver;
+  readonly branchRef: string | null;
+  readonly commitSha: string | null;
+  readonly failureReason: string | null;
+  readonly costUsd: number;
+  readonly createdAt: string;
+  readonly finishedAt: string | null;
+}
+
+export interface CandleRecord {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly key: string;
+  readonly title: string;
+  readonly body: string;
+  readonly severity: CandleSeverity;
+  readonly state: CandleState;
+  readonly owningDjinnId: string | null;
+  readonly sourceRunId: string | null;
+  readonly answerText: string | null;
+  readonly trustedEventId: string | null;
+  readonly litAt: string;
+  readonly updatedAt: string;
+}
+
+export interface ApprovalRecord {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly djinnId: string;
+  readonly runId: string;
+  readonly capability: string;
+  readonly summary: string;
+  readonly status: "pending" | "approved" | "denied" | "expired";
+  readonly resolvedBy: string | null;
+  readonly resolvedVia: "web" | "collie_hill" | "cli" | null;
+  readonly resolutionNote: string | null;
+  readonly trustedEventId: string | null;
+  readonly createdAt: string;
+  readonly resolvedAt: string | null;
+}
+
+export interface ApiTokenRecord {
+  readonly id: string;
+  readonly label: string;
+  readonly tokenHash: string;
+  readonly scope: TokenScope;
+  readonly isHuman: boolean;
+  readonly workspaceId: string | null;
+  readonly revokedAt: string | null;
+}
+
+export interface EncryptedWorkspaceKeyRecord {
+  readonly id: string;
+  readonly workspaceId: string | null;
+  readonly provider: string;
+  readonly label: string;
+  readonly ciphertextHex: string;
+  readonly nonceHex: string;
+  readonly tagHex: string;
+  readonly monthlyBudgetUsd: number | null;
+  readonly updatedAt: string;
+}
+
+export interface StoredEventRecord extends ImmutableEvent {
+  readonly seq: number;
+}
+
+export interface AppendEventInput {
+  readonly workspaceId: string;
+  readonly djinnId: string | null;
+  readonly runId: string | null;
+  readonly kind: EventKind;
+  readonly zone: TrustZone;
+  readonly isHumanOperator: boolean;
+  readonly sourceEventIds: readonly string[];
+  readonly payload: JsonRecord;
+  readonly createdAt?: string;
+}
+
+export interface ControlPlaneStore {
+  upsertWorkspace(ws: WorkspaceRecord): WorkspaceRecord;
+  getWorkspace(idOrSlug: string): WorkspaceRecord | null;
+  listWorkspaces(): readonly WorkspaceRecord[];
+
+  upsertWorker(worker: WorkerRecord): WorkerRecord;
+  getWorker(id: string): WorkerRecord | null;
+  listWorkers(): readonly WorkerRecord[];
+
+  createDjinn(djinn: DjinnRecord): DjinnRecord;
+  updateDjinn(id: string, patch: Partial<Pick<DjinnRecord, "status" | "model" | "branchRef" | "baseCommitSha" | "updatedAt">>): DjinnRecord | null;
+  getDjinn(id: string): DjinnRecord | null;
+  findMasterDjinn(workspaceId: string): DjinnRecord | null;
+  listDjinns(workspaceId?: string): readonly DjinnRecord[];
+
+  enqueueMessage(input: Omit<DjinnMessageRecord, "id" | "seq" | "consumedAt">): DjinnMessageRecord;
+  listPendingMessages(djinnId: string): readonly DjinnMessageRecord[];
+  markMessagesConsumed(messageIds: readonly string[], consumedAt: string): void;
+
+  upsertJob(job: JobRecord): JobRecord;
+  getJob(id: string): JobRecord | null;
+  listJobs(workspaceId?: string): readonly JobRecord[];
+
+  createRun(run: RunRecord): RunRecord;
+  updateRun(id: string, patch: Partial<Pick<RunRecord, "workerId" | "status" | "branchRef" | "commitSha" | "failureReason" | "costUsd" | "finishedAt">>): RunRecord | null;
+  getRun(id: string): RunRecord | null;
+  findRunByIdempotencyKey(key: string): RunRecord | null;
+  listRuns(workspaceId?: string): readonly RunRecord[];
+
+  upsertCandle(candle: CandleRecord): CandleRecord;
+  getCandleByKey(workspaceId: string, key: string): CandleRecord | null;
+  listCandles(workspaceId?: string): readonly CandleRecord[];
+
+  createApproval(approval: ApprovalRecord): ApprovalRecord;
+  updateApproval(id: string, patch: Partial<Pick<ApprovalRecord, "status" | "resolvedBy" | "resolvedVia" | "resolutionNote" | "trustedEventId" | "resolvedAt">>): ApprovalRecord | null;
+  getApproval(id: string): ApprovalRecord | null;
+  listApprovals(workspaceId?: string): readonly ApprovalRecord[];
+
+  addApiToken(token: ApiTokenRecord): ApiTokenRecord;
+  findApiTokenByHash(hash: string): ApiTokenRecord | null;
+
+  upsertWorkspaceKey(record: EncryptedWorkspaceKeyRecord): EncryptedWorkspaceKeyRecord;
+  listWorkspaceKeys(workspaceId?: string | null): readonly EncryptedWorkspaceKeyRecord[];
+
+  upsertMcpEdge(edge: WorkspaceEventEdge): WorkspaceEventEdge;
+  listMcpEdges(): readonly WorkspaceEventEdge[];
+
+  appendEvent(input: AppendEventInput): StoredEventRecord;
+  listEventsSince(afterSeq: number, workspaceId?: string): readonly StoredEventRecord[];
+}
+
+/** Strict in-memory ControlPlaneStore enforcing all schema invariants for fast tests and local dev. */
+export class MemoryControlPlaneStore implements ControlPlaneStore {
+  private readonly workspaces = new Map<string, WorkspaceRecord>();
+  private readonly workers = new Map<string, WorkerRecord>();
+  private readonly djinns = new Map<string, DjinnRecord>();
+  private readonly messages: DjinnMessageRecord[] = [];
+  private readonly jobs = new Map<string, JobRecord>();
+  private readonly runs = new Map<string, RunRecord>();
+  private readonly runByIdem = new Map<string, string>();
+  private readonly candles = new Map<string, CandleRecord>();
+  private readonly approvals = new Map<string, ApprovalRecord>();
+  private readonly tokensByHash = new Map<string, ApiTokenRecord>();
+  private readonly keys = new Map<string, EncryptedWorkspaceKeyRecord>();
+  private readonly mcpEdges = new Map<string, WorkspaceEventEdge>();
+  private readonly events: StoredEventRecord[] = [];
+  private msgSeq = 0;
+  private eventSeq = 0;
+
+  upsertWorkspace(ws: WorkspaceRecord): WorkspaceRecord {
+    this.workspaces.set(ws.id, ws);
+    return ws;
+  }
+
+  getWorkspace(idOrSlug: string): WorkspaceRecord | null {
+    const direct = this.workspaces.get(idOrSlug);
+    if (direct !== undefined) return direct;
+    for (const ws of this.workspaces.values()) {
+      if (ws.slug === idOrSlug) return ws;
+    }
+    return null;
+  }
+
+  listWorkspaces(): readonly WorkspaceRecord[] {
+    return [...this.workspaces.values()];
+  }
+
+  upsertWorker(worker: WorkerRecord): WorkerRecord {
+    this.workers.set(worker.id, worker);
+    return worker;
+  }
+
+  getWorker(id: string): WorkerRecord | null {
+    return this.workers.get(id) ?? null;
+  }
+
+  listWorkers(): readonly WorkerRecord[] {
+    return [...this.workers.values()];
+  }
+
+  createDjinn(djinn: DjinnRecord): DjinnRecord {
+    if (djinn.role === "master" && this.findMasterDjinn(djinn.workspaceId) !== null) {
+      throw new Error(`workspace ${djinn.workspaceId} already has a master Djinn`);
+    }
+    this.djinns.set(djinn.id, djinn);
+    return djinn;
+  }
+
+  updateDjinn(
+    id: string,
+    patch: Partial<Pick<DjinnRecord, "status" | "model" | "branchRef" | "baseCommitSha" | "updatedAt">>,
+  ): DjinnRecord | null {
+    const current = this.djinns.get(id);
+    if (current === undefined) return null;
+    const next: DjinnRecord = { ...current, ...patch };
+    this.djinns.set(id, next);
+    return next;
+  }
+
+  getDjinn(id: string): DjinnRecord | null {
+    return this.djinns.get(id) ?? null;
+  }
+
+  findMasterDjinn(workspaceId: string): DjinnRecord | null {
+    for (const djinn of this.djinns.values()) {
+      if (djinn.workspaceId === workspaceId && djinn.role === "master") return djinn;
+    }
+    return null;
+  }
+
+  listDjinns(workspaceId?: string): readonly DjinnRecord[] {
+    const all = [...this.djinns.values()];
+    return workspaceId === undefined ? all : all.filter((d) => d.workspaceId === workspaceId);
+  }
+
+  enqueueMessage(input: Omit<DjinnMessageRecord, "id" | "seq" | "consumedAt">): DjinnMessageRecord {
+    this.msgSeq += 1;
+    const record: DjinnMessageRecord = {
+      ...input,
+      id: `msg_${randomUUID().slice(0, 12)}`,
+      seq: this.msgSeq,
+      consumedAt: null,
+    };
+    this.messages.push(record);
+    return record;
+  }
+
+  listPendingMessages(djinnId: string): readonly DjinnMessageRecord[] {
+    return this.messages.filter((m) => m.djinnId === djinnId && m.consumedAt === null);
+  }
+
+  markMessagesConsumed(messageIds: readonly string[], consumedAt: string): void {
+    const targets = new Set(messageIds);
+    for (let i = 0; i < this.messages.length; i += 1) {
+      const msg = this.messages[i];
+      if (msg !== undefined && targets.has(msg.id) && msg.consumedAt === null) {
+        this.messages[i] = { ...msg, consumedAt };
+      }
+    }
+  }
+
+  upsertJob(job: JobRecord): JobRecord {
+    this.jobs.set(job.id, job);
+    return job;
+  }
+
+  getJob(id: string): JobRecord | null {
+    return this.jobs.get(id) ?? null;
+  }
+
+  listJobs(workspaceId?: string): readonly JobRecord[] {
+    const all = [...this.jobs.values()];
+    return workspaceId === undefined ? all : all.filter((j) => j.workspaceId === workspaceId);
+  }
+
+  createRun(run: RunRecord): RunRecord {
+    const existingId = this.runByIdem.get(run.idempotencyKey);
+    if (existingId !== undefined) {
+      const existing = this.runs.get(existingId);
+      if (existing !== undefined) return existing;
+    }
+    this.runs.set(run.id, run);
+    this.runByIdem.set(run.idempotencyKey, run.id);
+    return run;
+  }
+
+  updateRun(
+    id: string,
+    patch: Partial<Pick<RunRecord, "workerId" | "status" | "branchRef" | "commitSha" | "failureReason" | "costUsd" | "finishedAt">>,
+  ): RunRecord | null {
+    const current = this.runs.get(id);
+    if (current === undefined) return null;
+    const next: RunRecord = { ...current, ...patch };
+    this.runs.set(id, next);
+    return next;
+  }
+
+  getRun(id: string): RunRecord | null {
+    return this.runs.get(id) ?? null;
+  }
+
+  findRunByIdempotencyKey(key: string): RunRecord | null {
+    const id = this.runByIdem.get(key);
+    return id === undefined ? null : (this.runs.get(id) ?? null);
+  }
+
+  listRuns(workspaceId?: string): readonly RunRecord[] {
+    const all = [...this.runs.values()];
+    return workspaceId === undefined ? all : all.filter((r) => r.workspaceId === workspaceId);
+  }
+
+  upsertCandle(candle: CandleRecord): CandleRecord {
+    const composite = `${candle.workspaceId}\0${candle.key}`;
+    this.candles.set(composite, candle);
+    return candle;
+  }
+
+  getCandleByKey(workspaceId: string, key: string): CandleRecord | null {
+    return this.candles.get(`${workspaceId}\0${key}`) ?? null;
+  }
+
+  listCandles(workspaceId?: string): readonly CandleRecord[] {
+    const all = [...this.candles.values()];
+    return workspaceId === undefined ? all : all.filter((c) => c.workspaceId === workspaceId);
+  }
+
+  createApproval(approval: ApprovalRecord): ApprovalRecord {
+    this.approvals.set(approval.id, approval);
+    return approval;
+  }
+
+  updateApproval(
+    id: string,
+    patch: Partial<Pick<ApprovalRecord, "status" | "resolvedBy" | "resolvedVia" | "resolutionNote" | "trustedEventId" | "resolvedAt">>,
+  ): ApprovalRecord | null {
+    const current = this.approvals.get(id);
+    if (current === undefined) return null;
+    const next: ApprovalRecord = { ...current, ...patch };
+    this.approvals.set(id, next);
+    return next;
+  }
+
+  getApproval(id: string): ApprovalRecord | null {
+    return this.approvals.get(id) ?? null;
+  }
+
+  listApprovals(workspaceId?: string): readonly ApprovalRecord[] {
+    const all = [...this.approvals.values()];
+    return workspaceId === undefined ? all : all.filter((a) => a.workspaceId === workspaceId);
+  }
+
+  addApiToken(token: ApiTokenRecord): ApiTokenRecord {
+    if (token.scope === "approve" && !token.isHuman) {
+      throw new Error("approve scope tokens must belong to a verified human operator");
+    }
+    this.tokensByHash.set(token.tokenHash, token);
+    return token;
+  }
+
+  findApiTokenByHash(hash: string): ApiTokenRecord | null {
+    return this.tokensByHash.get(hash) ?? null;
+  }
+
+  upsertWorkspaceKey(record: EncryptedWorkspaceKeyRecord): EncryptedWorkspaceKeyRecord {
+    const slot = `${record.workspaceId ?? "__global__"}\0${record.provider}\0${record.label}`;
+    this.keys.set(slot, record);
+    return record;
+  }
+
+  listWorkspaceKeys(workspaceId?: string | null): readonly EncryptedWorkspaceKeyRecord[] {
+    const all = [...this.keys.values()];
+    if (workspaceId === undefined) return all;
+    return all.filter((k) => k.workspaceId === workspaceId);
+  }
+
+  upsertMcpEdge(edge: WorkspaceEventEdge): WorkspaceEventEdge {
+    if (edge.fromWorkspaceId === edge.toWorkspaceId) {
+      throw new Error("cross-workspace MCP event edge cannot point to the same workspace");
+    }
+    this.mcpEdges.set(`${edge.fromWorkspaceId}\0${edge.toWorkspaceId}\0${edge.eventName}`, edge);
+    return edge;
+  }
+
+  listMcpEdges(): readonly WorkspaceEventEdge[] {
+    return [...this.mcpEdges.values()];
+  }
+
+  appendEvent(input: AppendEventInput): StoredEventRecord {
+    if (!canWriteTrustZone(input.zone, input.isHumanOperator)) {
+      throw new Error("only verified human operator sessions may write trusted events");
+    }
+    this.eventSeq += 1;
+    const record: StoredEventRecord = {
+      seq: this.eventSeq,
+      event_id: `ev_${String(this.eventSeq).padStart(8, "0")}_${randomUUID().slice(0, 8)}`,
+      workspace_id: input.workspaceId,
+      djinn_id: input.djinnId,
+      run_id: input.runId,
+      kind: input.kind,
+      zone: input.zone,
+      source_event_ids: [...input.sourceEventIds],
+      payload: input.payload,
+      created_at: input.createdAt ?? new Date().toISOString(),
+    };
+    this.events.push(record);
+    return record;
+  }
+
+  listEventsSince(afterSeq: number, workspaceId?: string): readonly StoredEventRecord[] {
+    return this.events.filter(
+      (ev) => ev.seq > afterSeq && (workspaceId === undefined || ev.workspace_id === workspaceId),
+    );
+  }
+}
