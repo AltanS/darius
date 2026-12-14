@@ -2,6 +2,21 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.156.0] - 2026-12-14
+
+Rollout: additive only. Existing 0.155.0 hosts, stores, and timers stay untouched.
+
+### Added
+
+- **v2 Phase 0 contracts and schemas (`sql/v2/`, `src/v2/contracts/`).** Added PostgreSQL 17 initial DDL (`sql/v2/001_initial.sql`) covering workspaces, icons, workers, vaulted keys, speakable durable Djinns, mailboxes, jobs, runs, Candles, approvals, scoped API tokens, policies, spend, allowlisted MCP event edges, immutable events, and tracker tables.
+- **DuckDB analytical views (`sql/v2/duckdb_views.sql`).** Added read-only views over immutable event logs (`v_workspace_events`, `v_trusted_rulings`, `v_lit_candles`, `v_recent_findings`, `v_vigil_latest`).
+- **Typed v2 runtime validators (`src/v2/contracts/`).** Added zero-dependency strict TypeScript contracts and validators for immutable events and human-only `trusted` writes, the two-driver `SandboxDriver` seam (`container` and `microvm`) with untrusted-input write isolation, plain git branch handoff, 25-second heartbeat Worker WebSocket frames, three-scope HTTP/MCP authorization (`read`, `order`, human-only `approve`), read-only DuckDB SQL guards, SEP-3415 MCP Events, and Collie Wire v2 Djinn registration, avatars, badges, and Candle `FormAsk` payloads.
+- **Generic Bay deployment contract (`deploy/bay.toml.example`, `docs/v2/bay-deploy.md`).** Added a validated manifest template and deploy guide for running the v2 Control Plane on Bay with `[needs.postgres]`, release migrations, tailnet identity proxy gating, and long-lived worker WebSockets.
+
+### Fixed
+
+- **Date-sensitive unit tests (`test/digest-daily.test.ts`, `test/run-keys.test.ts`).** Isolated the live-clock batch digest test into its own throwaway state directory so it cannot collide with fixed December 2026 dates, and computed a future reset date in the plan-limit test instead of hardcoding `Dec 2`.
+
 ## [0.155.0] - 2026-11-30
 
 Rollout: update every host before a `.darius.toml` gets an `[orders]` table: an older darius refuses the section and skips the workspace. Nothing changes for a workspace without one.

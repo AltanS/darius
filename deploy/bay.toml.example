@@ -1,0 +1,37 @@
+# Generic Bay manifest template for the darius v2 Control Plane.
+# Copy to bay.toml in your private deployment config and fill in your fleet values.
+# Validate with: bay toml validate --json
+
+name = "darius"
+fleet = "example-fleet"
+publish = true
+port = 4747
+expose = "tailnet"
+health = "/healthcheck"
+memory = "512m"
+cpus = 1.0
+release = "bun src/v2/migrate.ts"
+
+[needs.postgres]
+
+[build]
+repo = "https://github.com/example/darius.git"
+dockerfile = "Dockerfile"
+context = "."
+strategy = "remote"
+
+[env]
+NODE_ENV = "production"
+PORT = "4747"
+GATE_MODE = "enforce"
+ALLOWED_HOSTS = "darius.example.internal"
+ALLOWED_DEVICES = "workstation-1,laptop-1,phone-1"
+# IP of the tailnet identity proxy that injects X-Tailnet-Device.
+# Requests from any other peer fail closed.
+PROXY_IPS = "100.64.0.1"
+
+[access]
+mode = "tailnet"
+
+[deploy.production]
+box = "eu"

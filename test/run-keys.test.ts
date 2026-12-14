@@ -575,7 +575,8 @@ test("no credit fails the run as no-credit and blocks the key; a rate limit fail
 test("the plan's usage limit fails the run as plan-limit and blocks this host's plan login until the reset; plan rituals skip, a key ritual runs; key unblock plan and the reset end it", async () => {
   freshLogins();
   seedRitual("lk-limit");
-  const text = "You've hit your weekly limit · resets Dec 2, 2am (Europe/Berlin)";
+  const resetLabel = new Intl.DateTimeFormat("en-US", { timeZone: "Europe/Berlin", month: "short", day: "numeric" }).format(new Date(Date.now() + 2 * 86_400_000));
+  const text = `You've hit your weekly limit · resets ${resetLabel}, 2am (Europe/Berlin)`;
   fake("silent", errorResult(429, "rate_limit_error", text), 1);
   const failed = only(await batch("lk-limit"));
   assert.equal(failed.failure, "plan-limit");

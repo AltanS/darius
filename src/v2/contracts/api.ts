@@ -1,0 +1,181 @@
+/**
+ * Three-scope HTTP and MCP API contracts, read-only DuckDB memory query guard,
+ * Candle actions, and Automation Dashboard snapshot types.
+ */
+
+import type { CandleSeverity, CandleState, DjinnRole, DjinnStatus, TokenScope } from "./events.ts";
+import type { ParseResult } from "./json.ts";
+import { err, isNonEmptyString, isString, ok, parseJsonRecord } from "./json.ts";
+
+export type ApiOperation =
+  | "fleet.read"
+  | "dashboard.read"
+  | "djinn.status"
+  | "memory.query"
+  | "tracker.read"
+  | "djinn.steer"
+  | "djinn.order"
+  | "djinn.handoff"
+  | "tracker.write"
+  | "candle.light"
+  | "candle.answer"
+  | "candle.accept"
+  | "candle.out"
+  | "approval.resolve"
+  | "policy.write"
+  | "mcp_edge.approve";
+
+export const OPERATION_SCOPE = {
+  "fleet.read": "read",
+  "dashboard.read": "read",
+  "djinn.status": "read",
+  "memory.query": "read",
+  "tracker.read": "read",
+  "djinn.steer": "order",
+  "djinn.order": "order",
+  "djinn.handoff": "order",
+  "tracker.write": "order",
+  "candle.light": "order",
+  "candle.answer": "approve",
+  "candle.accept": "approve",
+  "candle.out": "approve",
+  "approval.resolve": "approve",
+  "policy.write": "approve",
+  "mcp_edge.approve": "approve",
+} as const satisfies { readonly [K in ApiOperation]: TokenScope };
+
+const SCOPE_RANK = {
+  read: 1,
+  order: 2,
+  approve: 3,
+} as const satisfies { readonly [K in TokenScope]: number };
+
+export interface AuthCheck {
+  readonly heldScope: TokenScope;
+  readonly isHumanSession: boolean;
+  readonly operation: ApiOperation;
+  readonly tokenWorkspaceId: string | null;
+  readonly targetWorkspaceId: string | null;
+}
+
+/**
+ * Enforce the three-scope rule:
+ * - `approve` is strictly human-only (agents can never hold or execute `approve`).
+ * - A workspace-scoped token cannot mutate another workspace.
+ */
+export function canAuthorizeOperation(check: AuthCheck): boolean {
+  const required = OPERATION_SCOPE[check.operation];
+  if (required === "approve" && !check.isHumanSession) return false;
+  if (check.heldScope === "approve" && !check.isHumanSession) return false;
+  if (SCOPE_RANK[check.heldScope] < SCOPE_RANK[required]) return false;
+  if (
+    check.tokenWorkspaceId !== null &&
+    check.targetWorkspaceId !== null &&
+    check.tokenWorkspaceId !== check.targetWorkspaceId
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export interface DjinnSteerRequest {
+  readonly djinnId: string;
+  readonly body: string;
+  readonly branchRef: string | null;
+}
+
+export type CandleActionKind = "answer" | "accept" | "out";
+
+export interface CandleActionRequest {
+  readonly workspaceId: string;
+  readonly key: string;
+  readonly action: CandleActionKind;
+  readonly note: string | null;
+}
+
+export interface MemoryQueryRequest {
+  readonly workspaceId: string;
+  readonly sql: string;
+  readonly maxRows: number;
+}
+
+export interface MilestoneFinderItem {
+  readonly id: string;
+  readonly number: number;
+  readonly slug: string;
+  readonly title: string;
+  readonly summary: string;
+  readonly status: string;
+  readonly lastWorkAt: string | null;
+  readonly createdAt: string;
+}
+
+export interface DashboardDjinnSummary {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly role: DjinnRole;
+  readonly title: string;
+  readonly status: DjinnStatus;
+  readonly harness: string;
+  readonly model: string | null;
+  readonly pendingMessages: number;
+  readonly activeRunId: string | null;
+  readonly spendTodayUsd: number;
+}
+
+export interface DashboardCandleSummary {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly key: string;
+  readonly title: string;
+  readonly severity: CandleSeverity;
+  readonly state: CandleState;
+  readonly owningDjinnId: string | null;
+  readonly litAt: string;
+}
+
+export interface DashboardSnapshot {
+  readonly generatedAt: string;
+  readonly djinns: readonly DashboardDjinnSummary[];
+  readonly litCandles: readonly DashboardCandleSummary[];
+  readonly pendingApprovals: number;
+  readonly dueJobs: number;
+  readonly failingVigils: number;
+  readonly onlineWorkers: number;
+}
+
+const READ_ONLY_SQL_START = /^(SELECT|WITH)\b/iu;
+const FORBIDDEN_SQL_TOKENS = /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|TRUNCATE|ATTACH|DETACH|COPY|EXPORT|IMPORT|PRAGMA|CALL|LOAD|INSTALL|SET)\b/iu;
+
+/** Ensure a DuckDB memory query is a single read-only SELECT or WITH statement. */
+export function validateReadOnlyMemorySql(sql: string): ParseResult<string> {
+  const trimmed = sql.trim().replace(/;+\s*$/u, "");
+  if (trimmed.length === 0) return err("SQL query must not be empty");
+  if (trimmed.includes(";")) return err("multi-statement SQL is not allowed");
+  if (!READ_ONLY_SQL_START.test(trimmed)) return err("only SELECT or WITH read-only queries are allowed");
+  if (FORBIDDEN_SQL_TOKENS.test(trimmed)) return err("SQL contains a forbidden mutating or host-access keyword");
+  return ok(trimmed);
+}
+
+/** Parse and validate a Candle operator action request from JSON text. */
+export function parseCandleActionJson(raw: string): ParseResult<CandleActionRequest> {
+  const parsed = parseJsonRecord(raw);
+  if (!parsed.ok) return parsed;
+  const rec = parsed.value;
+  if (!isNonEmptyString(rec.workspaceId)) return err("workspaceId must be non-empty");
+  if (!isNonEmptyString(rec.key)) return err("key must be non-empty");
+  if (rec.action !== "answer" && rec.action !== "accept" && rec.action !== "out") {
+    return err("action must be 'answer', 'accept', or 'out'");
+  }
+  const note = rec.note;
+  if (note !== undefined && note !== null && !isString(note)) return err("note must be a string or null");
+  if (rec.action === "answer" && !isNonEmptyString(note)) {
+    return err("answer action requires a non-empty note");
+  }
+  return ok({
+    workspaceId: rec.workspaceId,
+    key: rec.key,
+    action: rec.action,
+    note: note ?? null,
+  });
+}

@@ -465,6 +465,10 @@ test("darius digest daily on, off, unset and status refuse inside a run and writ
 // --- one run-due batch ---------------------------------------------------------------------------------
 
 test("only the timer batch sends: run now, run resume and run follow-up send no digest; a run-due batch sends it by mail once, and a second batch the same day sends nothing", async () => {
+  const prevState = process.env.DARIUS_STATE_DIR;
+  const batchState = join(sandbox, "state-batch");
+  mkdirSync(batchState, { recursive: true });
+  process.env.DARIUS_STATE_DIR = batchState;
   const mails: string[] = [];
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
@@ -488,21 +492,16 @@ test("only the timer batch sends: run now, run resume and run follow-up send no 
   try {
     for (const verb of ["run now", "run resume", "run follow-up"]) await alertBatch(report, verb);
     assert.deepEqual([mails.length, onDay(DIGEST_SENT, today).length, onDay(DIGEST_TRY, today).length], [0, 0, 0], "no digest from a batch that did not ask for it");
-  } catch (cause) {
-    server.close();
-    throw cause;
-  }
-  const source = readFileSync(join(import.meta.dirname, "..", "src", "cli", "run-due.ts"), "utf8");
-  assert.match(source, /alertBatch\(report, "run-due", \{ withDigest: true \}\)/u, "the run-due command asks for it");
-  assert.equal(source.match(/withDigest: true/gu)?.length, 1, "and nothing else does");
-  for (const verb of ["run now", "run resume", "run follow-up"]) assert.match(source, new RegExp(`alertBatch\\(report, "${verb}"\\)`, "u"), `${verb} passes no flag`);
+    const source = readFileSync(join(import.meta.dirname, "..", "src", "cli", "run-due.ts"), "utf8");
+    assert.match(source, /alertBatch\(report, "run-due", \{ withDigest: true \}\)/u, "the run-due command asks for it");
+    assert.equal(source.match(/withDigest: true/gu)?.length, 1, "and nothing else does");
+    for (const verb of ["run now", "run resume", "run follow-up"]) assert.match(source, new RegExp(`alertBatch\\(report, "${verb}"\\)`, "u"), `${verb} passes no flag`);
 
-  const batch = (): Promise<number | null> =>
-    new Promise((done) => {
-      const child = spawn(BIN, ["run-due", "--unattended"], { env: { ...process.env, DARIUS_BOX_BROKER: join(sandbox, "no-broker") }, cwd: sandbox, stdio: "ignore" });
-      child.on("close", done);
-    });
-  try {
+    const batch = (): Promise<number | null> =>
+      new Promise((done) => {
+        const child = spawn(BIN, ["run-due", "--unattended"], { env: { ...process.env, DARIUS_STATE_DIR: batchState, DARIUS_BOX_BROKER: join(sandbox, "no-broker") }, cwd: sandbox, stdio: "ignore" });
+        child.on("close", done);
+      });
     await batch();
     assert.equal(mails.length, 1, "one mail");
     const mail = JSON.parse(mails[0] ?? "{}");
@@ -516,5 +515,6 @@ test("only the timer batch sends: run now, run resume and run follow-up send no 
     assert.equal(mails.length, 1, "a second batch on the same day sends nothing");
   } finally {
     server.close();
+    process.env.DARIUS_STATE_DIR = prevState;
   }
 });
