@@ -50,10 +50,14 @@ const GEMINI_EXCLUDE_TERMS: readonly string[] = [
   "embedding",
   "aqa",
   "imagen",
+  "image",
+  "nano-banana",
   "veo",
   "lyria",
   "tts",
+  "transcribe",
   "native-audio",
+  "robotics",
   "bisociative",
 ];
 
@@ -96,6 +100,7 @@ export function inferDiscoveredModelTier(id: string): ModelTier {
     lower.includes("thinking") ||
     lower.includes("ultra") ||
     lower.includes("deep") ||
+    /(?:^|[-_/])neon(?:$|[-_/])/u.test(lower) ||
     /(?:^|\/|-)o[134](?:$|[-.])/u.test(lower)
   ) {
     return "deep";
@@ -103,9 +108,7 @@ export function inferDiscoveredModelTier(id: string): ModelTier {
   if (
     lower.includes("haiku") ||
     lower.includes("flash") ||
-    lower.includes("mini") ||
-    lower.includes("nano") ||
-    lower.includes("lite")
+    /(?:^|[-_/])(mini|nano|lite|hydrogen)(?:$|[-_/])/u.test(lower)
   ) {
     return "fast";
   }
@@ -117,20 +120,20 @@ function modelVersionScore(id: string): number {
   if (match === null) return 0;
   const major = Number(match[1] ?? "0");
   const minor = Number(match[2] ?? "0");
-  return major * 100 + minor;
+  return major * 1000 + minor * 100;
 }
 
 function geminiRank(model: DiscoveredProviderModel): number {
   const lower = model.id.toLowerCase();
   let score = 0;
-  if (lower.startsWith("gemini-")) score += 10_000;
-  if (!lower.includes("exp") && !lower.includes("preview") && !lower.includes("001") && !lower.includes("002")) {
-    score += 500;
-  }
-  if (lower.includes("-pro")) score += 300;
-  if (lower.includes("-flash") && !lower.includes("lite")) score += 200;
-  if (lower.includes("flash-lite")) score += 100;
+  if (lower.startsWith("gemini-")) score += 100_000;
   score += modelVersionScore(lower);
+  if (!lower.includes("exp") && !lower.includes("preview") && !lower.includes("001") && !lower.includes("002")) {
+    score += 50;
+  }
+  if (lower.includes("-pro") || lower.includes("-neon") || lower.includes("-carbon")) score += 30;
+  if (lower.includes("-flash") && !lower.includes("lite")) score += 20;
+  if (lower.includes("lite")) score -= 10;
   return score;
 }
 

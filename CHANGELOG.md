@@ -2,6 +2,14 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.167.1] - 2026-12-15
+
+Rollout: bugfix for Gemini model tier classification and catalog filtering.
+
+### Fixed
+
+- **Gemini tier classification and chat model filtering (`src/v2/control-plane/model-catalog.ts`).** Fixed substring matching where `"gemini"` matched `"mini"` (marking every Gemini model `fast`), ranked newer generations first, and filtered out image, transcription, and robotics models from the text/agent model picker.
+
 ## [0.167.0] - 2026-12-15
 
 Rollout: additive Control Plane model catalog discovery and interactive `darius console` TUI upgrade. No database migrations required.

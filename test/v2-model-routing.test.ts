@@ -338,6 +338,7 @@ test("fetchProviderModels and GET /v2/models discover live models with TTL cache
           models: [
             { name: "models/gemini-2.5-flash", displayName: "Gemini 2.5 Flash", supportedGenerationMethods: ["generateContent"], inputTokenLimit: 1048576 },
             { name: "models/gemini-2.5-pro", displayName: "Gemini 2.5 Pro", supportedGenerationMethods: ["generateContent"], inputTokenLimit: 1048576 },
+            { name: "models/gemini-3-pro-image", displayName: "Image Model", supportedGenerationMethods: ["generateContent"] },
             { name: "models/text-embedding-004", displayName: "Embed", supportedGenerationMethods: ["embedContent"] },
           ],
         }),
@@ -365,6 +366,8 @@ test("fetchProviderModels and GET /v2/models discover live models with TTL cache
     gem.models.map((m) => m.id),
     ["gemini-2.5-pro", "gemini-2.5-flash"],
   );
+  assert.equal(gem.models[0]?.tier, "balanced");
+  assert.equal(gem.models[1]?.tier, "fast");
 
   const openai = await fetchProviderModels({ provider: "openai", apiKey: "oai-k", fetchFn: mockFetch });
   assert.equal(openai.status, "ok");
