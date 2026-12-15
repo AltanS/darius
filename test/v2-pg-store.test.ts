@@ -459,6 +459,19 @@ test("PostgresControlPlaneStore persists writes across all entity types and hydr
         created_at: answered.event.created_at,
         flushed_parquet_key: null,
       },
+      {
+        event_id: "ev_reply_1",
+        seq: answered.event.seq + 1,
+        workspace_id: ws.id,
+        djinn_id: master.id,
+        run_id: run.id,
+        kind: "djinn.reply",
+        zone: "untrusted",
+        source_event_ids: [],
+        payload_json: { body: "Milestone status verified.", model: "gemini-4-hydrogen", costUsd: 0.004 },
+        created_at: "2026-12-14T10:07:30Z",
+        flushed_parquet_key: null,
+      },
     ],
     milestones: [
       {
@@ -539,7 +552,8 @@ test("PostgresControlPlaneStore persists writes across all entity types and hydr
   assert.equal(restored.listPendingMessages(master.id).length, 1);
   assert.equal(restored.getJob("job_1")?.consecutiveSameFailures, 1);
   assert.equal(restored.getCandleByKey(ws.id, "vigil:db")?.state, "answered");
-  assert.equal(restored.listEventsSince(0, ws.id).length, 1);
+  assert.equal(restored.listEventsSince(0, ws.id).length, 2);
+  assert.equal(restored.listEventsSince(0, ws.id).some((ev) => ev.kind === "djinn.reply"), true);
   assert.equal(restored.getMilestone(ws.id, "M1-live")?.title, "Live Postgres Store");
   assert.deepEqual(restored.getSpec(spec.id)?.dependsOn, ["M0-init/01-base.md"]);
   assert.equal(restored.listSpecChecks(spec.id)[0]?.status, "verified");

@@ -2,6 +2,14 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.170.3] - 2026-12-15
+
+Rollout: preserve `djinn.reply` event kinds across PostgreSQL restarts.
+
+### Fixed
+
+- **Postgres event hydration for `djinn.reply` (`src/v2/control-plane/pg-store.ts`).** Added `"djinn.reply"` to `asEventKind` so Master Djinn replies stored in PostgreSQL hydrate cleanly as `"djinn.reply"` instead of falling back to `"djinn.turn"` after a Control Plane restart.
+
 ## [0.170.2] - 2026-12-15
 
 Rollout: mobile and thread UI polish for the live Master Djinn dashboard.

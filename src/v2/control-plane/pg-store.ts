@@ -349,6 +349,7 @@ function asEventKind(val: JsonValue | undefined): EventKind {
     val === "djinn.turn" ||
     val === "djinn.tool_call" ||
     val === "djinn.message" ||
+    val === "djinn.reply" ||
     val === "djinn.completed" ||
     val === "vigil.checked" ||
     val === "finding.recorded" ||
