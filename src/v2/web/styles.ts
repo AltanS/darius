@@ -1275,9 +1275,9 @@ dialog.finder-dlg::backdrop { background: var(--scrim); }
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: 420px;
+  max-height: 460px;
   overflow-y: auto;
-  padding: 2px 0;
+  padding: 4px 0 8px;
 }
 .dj-thread-empty { padding: 10px 12px; border: 1px dashed var(--color-sand); background: var(--color-deep); }
 .dj-turn {
@@ -1310,8 +1310,34 @@ dialog.finder-dlg::backdrop { background: var(--scrim); }
   line-height: 1.5;
   color: var(--color-parchment);
 }
+.dj-turn-body-md { white-space: normal; }
+.dj-turn-body-md .md { font-size: 14px; line-height: 1.55; max-width: none; }
+.dj-turn-body-md .md > :first-child { margin-top: 0; }
+.dj-turn-body-md .md > :last-child { margin-bottom: 0; }
 .dj-turn-meta { margin-top: 6px; }
 .dj-thinking { font-style: italic; color: var(--color-gold-hi); }
+
+/* Expandable worker repository list (keeps worker cards compact when dozens of repos are discovered) */
+.repo-fold summary {
+  cursor: pointer;
+  color: var(--color-gold);
+  font-weight: 600;
+  list-style: none;
+}
+.repo-fold summary::-webkit-details-marker { display: none; }
+.repo-fold summary::after { content: " +"; color: var(--color-muted); }
+.repo-fold[open] summary::after { content: " -"; }
+.repo-list {
+  margin-top: 6px;
+  padding: 8px 10px;
+  background: var(--color-night);
+  border: 1px solid var(--line-soft);
+  color: var(--color-muted);
+  text-align: left;
+  line-height: 1.5;
+  max-height: 180px;
+  overflow-y: auto;
+}
 
 /* Responsive chrome visibility (placed last to win cascade over base flex/inline-flex rules) */
 @media (min-width: 1024px) {

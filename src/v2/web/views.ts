@@ -233,6 +233,7 @@ function renderDjinnAttention(djinn: DashboardDjinnSummary, wsSlugMap: ReadonlyM
 function renderDjinnTable(
   djinns: readonly DashboardDjinnSummary[],
   wsSlugMap: ReadonlyMap<string, string>,
+  wsNameMap?: ReadonlyMap<string, string>,
 ): string {
   if (djinns.length === 0) {
     return renderEmptyState(
@@ -243,9 +244,14 @@ function renderDjinnTable(
   const rows = djinns
     .map((d) => {
       const slug = wsSlugMap.get(d.workspaceId) ?? d.workspaceId;
+      const wsName = wsNameMap?.get(d.workspaceId);
+      const displayTitle =
+        d.role === "master" && wsName !== undefined && d.title === `Master Djinn (${d.workspaceId})`
+          ? `Master Djinn (${wsName})`
+          : d.title;
       return `<tr>
         <td class="cell-primary">
-          <div class="cell-entity">${renderIcon("djinn", 15, "ico")}<a href="/v2/ui/w/${encodeURIComponent(slug)}?tab=djinns">${escapeHtml(d.title)}</a></div>
+          <div class="cell-entity">${renderIcon("djinn", 15, "ico")}<a href="/v2/ui/w/${encodeURIComponent(slug)}?tab=djinns">${escapeHtml(displayTitle)}</a></div>
           <div class="mono muted small">${escapeHtml(d.role)} · ${escapeHtml(slug)}</div>
         </td>
         <td data-label="State">${renderStateMark(d.status)}</td>
@@ -295,6 +301,22 @@ function buildWorkspaceSlugMap(workspaces: readonly WorkspaceRecord[]): Map<stri
     map.set(ws.slug, ws.slug);
   }
   return map;
+}
+
+function buildWorkspaceNameMap(workspaces: readonly WorkspaceRecord[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const ws of workspaces) {
+    map.set(ws.id, ws.displayName);
+    map.set(ws.slug, ws.displayName);
+  }
+  return map;
+}
+
+function renderWorkerReposCell(repos: readonly string[] | undefined): string {
+  const list = repos ?? [];
+  if (list.length === 0) return `<span class="muted">any</span>`;
+  if (list.length <= 4) return escapeHtml(list.join(", "));
+  return `<details class="repo-fold"><summary>${String(list.length)} repos</summary><div class="repo-list mono small">${escapeHtml(list.join(", "))}</div></details>`;
 }
 
 function buildFleetHeadline(opts: {
@@ -395,7 +417,7 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
       <h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Djinns</h2>
       <a class="act-btn-quiet" href="/v2/ui/djinns">Open desk</a>
     </div>
-    ${renderDjinnTable(opts.snapshot.djinns, wsSlugMap)}
+    ${renderDjinnTable(opts.snapshot.djinns, wsSlugMap, buildWorkspaceNameMap(opts.workspaces))}
   </section>`;
 
   // Rail: Workers, Global State & Models, Schedules
@@ -505,13 +527,17 @@ function renderDjinnThreadHtml(items: readonly DjinnThreadItem[] | undefined, ta
               metaParts.length > 0
                 ? `<div class="dj-turn-meta mono small muted">${escapeHtml(metaParts.join(" · "))}</div>`
                 : "";
+            const bodyHtml =
+              item.role === "djinn"
+                ? `<div class="dj-turn-body dj-turn-body-md">${renderMarkdown(item.body)}</div>`
+                : `<div class="dj-turn-body">${escapeHtml(item.body)}</div>`;
             return `<article class="dj-turn ${roleClass}">
               <div class="dj-turn-head">
                 <span class="dj-turn-role">${escapeHtml(roleLabel)}</span>
                 <span class="dj-turn-zone mono small">${escapeHtml(item.zone)}</span>
                 <span class="dj-turn-time small muted">${renderRelTime(item.createdAt)}</span>
               </div>
-              <div class="dj-turn-body">${escapeHtml(item.body)}</div>
+              ${bodyHtml}
               ${metaHtml}
             </article>`;
           })
@@ -678,7 +704,7 @@ export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
       <div class="board-col">
         <section class="panel">
           <div class="panel-head"><h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Workspace Djinns</h2></div>
-          ${renderDjinnTable(wsDjinns, wsSlugMap)}
+          ${renderDjinnTable(wsDjinns, wsSlugMap, buildWorkspaceNameMap(opts.workspaces))}
         </section>
       </div>
     </div>`;
@@ -853,9 +879,14 @@ export function renderMilestoneDetailHtml(opts: MilestoneDetailRenderOptions): s
 /** 4. Djinns Desk (`/v2/ui/djinns`). */
 export function renderDjinnsPageHtml(opts: DjinnsPageRenderOptions): string {
   const wsSlugMap = buildWorkspaceSlugMap(opts.workspaces);
-  const wsOptions = opts.workspaces
-    .toSorted((a, b) => a.slug.localeCompare(b.slug))
-    .map((w) => `<option value="${escapeHtml(w.slug)}">${escapeHtml(w.displayName)} (${escapeHtml(w.slug)})</option>`)
+  const wsNameMap = buildWorkspaceNameMap(opts.workspaces);
+  const sortedWs = opts.workspaces.toSorted((a, b) => a.slug.localeCompare(b.slug));
+  const selectedSlug = opts.selectedThreadWorkspace ?? sortedWs[0]?.slug ?? "";
+  const wsOptions = sortedWs
+    .map((w) => {
+      const sel = w.slug === selectedSlug ? " selected" : "";
+      return `<option value="${escapeHtml(w.slug)}"${sel}>${escapeHtml(w.displayName)} (${escapeHtml(w.slug)})</option>`;
+    })
     .join("");
 
   const mainHtml = `
@@ -868,16 +899,13 @@ export function renderDjinnsPageHtml(opts: DjinnsPageRenderOptions): string {
       <div class="board-col">
         <section class="panel">
           <div class="panel-head"><h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Active &amp; Idle Djinns</h2></div>
-          ${renderDjinnTable(opts.snapshot.djinns, wsSlugMap)}
+          ${renderDjinnTable(opts.snapshot.djinns, wsSlugMap, wsNameMap)}
         </section>
       </div>
       <div class="board-col">
         <section class="panel">
           <div class="panel-head"><h2 class="panel-title">${renderIcon("waits", 15, "ico")}Steer a Master Djinn</h2></div>
-          ${renderDjinnThreadHtml(
-            opts.masterThread,
-            opts.selectedThreadWorkspace ?? opts.workspaces[0]?.slug ?? "",
-          )}
+          ${renderDjinnThreadHtml(opts.masterThread, selectedSlug)}
           <form class="form-grid mt-14" data-djinn-steer-form>
             <div class="field"><label for="dj-target">Workspace</label><select id="dj-target" name="target">${wsOptions}</select></div>
             <div class="field"><label for="dj-body">Message</label><input id="dj-body" type="text" name="body" placeholder="Check milestones or status..."></div>
@@ -930,7 +958,7 @@ export function renderWorkersPageHtml(opts: WorkersPageRenderOptions): string {
                 <td class="cell-primary"><div class="cell-entity">${renderIcon("machine", 15, "ico")}${escapeHtml(w.name)}</div></td>
                 <td data-label="Status">${renderStateMark(w.status)}</td>
                 <td data-label="Drivers" class="mono small">${escapeHtml(w.drivers.join(", "))}</td>
-                <td data-label="Repos" class="mono small">${(w.repos ?? []).length > 0 ? escapeHtml((w.repos ?? []).join(", ")) : `<span class="muted">any</span>`}</td>
+                <td data-label="Repos" class="mono small">${renderWorkerReposCell(w.repos)}</td>
                 <td data-label="Protocol" class="mono small">v${String(w.protocolVersion)}</td>
                 <td data-label="Heartbeat">${renderRelTime(w.lastHeartbeatAt)}</td>
               </tr>`,

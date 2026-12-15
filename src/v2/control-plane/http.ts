@@ -1171,7 +1171,12 @@ export async function handleControlPlaneRequest(
     const denied = requireAuth(principal, "dashboard.read", null);
     if (denied !== null) return denied;
     const workspaces = deps.store.listWorkspaces();
-    const firstWs = workspaces.toSorted((a, b) => a.slug.localeCompare(b.slug))[0] ?? null;
+    const sortedWs = workspaces.toSorted((a, b) => a.slug.localeCompare(b.slug));
+    const existingDjinns = deps.store.listDjinns();
+    const firstWs =
+      sortedWs.find((ws) => existingDjinns.some((d) => d.workspaceId === ws.id || d.workspaceId === ws.slug)) ??
+      sortedWs[0] ??
+      null;
     const masterDjinn = firstWs !== null ? deps.store.findMasterDjinn(firstWs.id) : null;
     const masterThread: DjinnThreadItem[] =
       masterDjinn === null

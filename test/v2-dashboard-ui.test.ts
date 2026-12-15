@@ -166,7 +166,9 @@ test("Lut Gholein v2 UI routes enforce auth, strict CSP, static assets, XSS esca
 
   const jsRes = await handleControlPlaneRequest({ ...baseReq, method: "GET", path: "/v2/ui/assets/app.js" }, deps);
   assert.equal(jsRes.status, 200);
-  assert.ok((jsRes.rawBody ?? "").includes("/v2/mcp/events/stream"));
+  const jsText = jsRes.rawBody ?? "";
+  assert.ok(jsText.includes("/v2/mcp/events/stream"));
+  assert.doesNotThrow(() => new Function(jsText), "app.js must be valid JavaScript syntax");
 
   const fontRes = await handleControlPlaneRequest({ ...baseReq, method: "GET", path: "/v2/ui/assets/cinzel-600.woff2" }, deps);
   assert.equal(fontRes.status, 200);

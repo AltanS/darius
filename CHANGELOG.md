@@ -2,6 +2,14 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.170.2] - 2026-12-15
+
+Rollout: mobile and thread UI polish for the live Master Djinn dashboard.
+
+### Fixed
+
+- **Compact worker repo folds, formatted Djinn replies, and smart desk defaults (`src/v2/web/views.ts`, `styles.ts`, `client.ts`, `src/v2/control-plane/http.ts`).** Collapsed long worker repository lists (> 4 repos) behind an expandable `<details>` fold so mobile worker cards stay compact. Rendered Master Djinn replies with safe AST Markdown on SSR and safe inline formatting on live updates, auto-scrolled threads to the newest reply, defaulted `/v2/ui/djinns` to the first workspace with an active Djinn, synced the thread view when switching workspaces, and displayed human workspace names for Master Djinns.
+
 ## [0.170.1] - 2026-12-15
 
 Rollout: preserve Gemini `thoughtSignature` across multi-turn tool-calling loops.

@@ -228,6 +228,31 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
   });
 
   // Inline Djinn Steering + Live Thread Polling
+  function appendFormattedInline(parent, text) {
+    const str = String(text || "");
+    const pattern = /(\`[^\`]+\`|\\*\\*[^*]+\\*\\*)/g;
+    let last = 0;
+    let m = pattern.exec(str);
+    while (m !== null) {
+      if (m.index > last) parent.appendChild(document.createTextNode(str.slice(last, m.index)));
+      const tok = m[0];
+      if (tok.startsWith("\`") && tok.endsWith("\`")) {
+        const code = document.createElement("code");
+        code.textContent = tok.slice(1, -1);
+        parent.appendChild(code);
+      } else if (tok.startsWith("**") && tok.endsWith("**")) {
+        const strong = document.createElement("strong");
+        strong.textContent = tok.slice(2, -2);
+        parent.appendChild(strong);
+      } else {
+        parent.appendChild(document.createTextNode(tok));
+      }
+      last = m.index + tok.length;
+      m = pattern.exec(str);
+    }
+    if (last < str.length) parent.appendChild(document.createTextNode(str.slice(last)));
+  }
+
   function renderThreadItems(container, items) {
     if (!container) return;
     container.textContent = "";
@@ -258,8 +283,24 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
       art.appendChild(head);
 
       const bodyDiv = document.createElement("div");
-      bodyDiv.className = "dj-turn-body";
-      bodyDiv.textContent = item.body || "";
+      bodyDiv.className = item.role === "djinn" ? "dj-turn-body dj-turn-body-md" : "dj-turn-body";
+      if (item.role === "djinn") {
+        const mdWrap = document.createElement("div");
+        mdWrap.className = "md";
+        const paragraphs = String(item.body || "").split(/\\n\\n+/);
+        for (const para of paragraphs) {
+          const p = document.createElement("p");
+          const lines = para.split("\\n");
+          for (let i = 0; i < lines.length; i += 1) {
+            if (i > 0) p.appendChild(document.createElement("br"));
+            appendFormattedInline(p, lines[i]);
+          }
+          mdWrap.appendChild(p);
+        }
+        bodyDiv.appendChild(mdWrap);
+      } else {
+        bodyDiv.textContent = item.body || "";
+      }
       art.appendChild(bodyDiv);
 
       const metaParts = [];
@@ -278,6 +319,25 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
       container.appendChild(art);
     }
     container.scrollTop = container.scrollHeight;
+  }
+
+  // Auto-scroll server-rendered threads to the newest reply and sync when switching workspace target.
+  document.querySelectorAll("[data-djinn-thread]").forEach((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  const djTargetSelect = document.getElementById("dj-target");
+  if (djTargetSelect) {
+    djTargetSelect.addEventListener("change", async () => {
+      const panel = djTargetSelect.closest(".panel");
+      const threadEl = panel ? panel.querySelector("[data-djinn-thread]") : null;
+      const slug = djTargetSelect.value;
+      if (!threadEl || !slug) return;
+      threadEl.setAttribute("data-target", slug);
+      const res = await fetch("/v2/djinns/" + encodeURIComponent(slug) + "/thread?limit=50").catch(() => null);
+      if (!res || !res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (data && Array.isArray(data.messages)) renderThreadItems(threadEl, data.messages);
+    });
   }
 
   document.querySelectorAll("[data-djinn-steer-form]").forEach((form) => {
