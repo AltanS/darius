@@ -24,6 +24,27 @@ export interface RemoteWorkspaceSummary {
   readonly defaultIsolation: string;
 }
 
+export interface RemoteWorkerSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly status: string;
+  readonly drivers: readonly string[];
+  readonly protocolVersion: number;
+  readonly lastHeartbeatAt: string;
+}
+
+export interface RemoteSchedulerSummary {
+  readonly mode: string;
+  readonly scheduledJobs: number;
+  readonly activeJobs: number;
+  readonly deduplication: string;
+}
+
+export interface RemoteWorkersOverview {
+  readonly workers: readonly RemoteWorkerSummary[];
+  readonly scheduler: RemoteSchedulerSummary;
+}
+
 export interface RemoteKeySummary {
   readonly id: string;
   readonly workspaceId: string | null;
@@ -162,6 +183,7 @@ export interface ConsoleBackend {
   ): Promise<string>;
   queryMemory?(cfg: ConsoleConfig, workspace: string, sql: string): Promise<readonly string[]>;
   listWorkspaces?(cfg: ConsoleConfig): Promise<readonly RemoteWorkspaceSummary[] | null>;
+  listWorkers?(cfg: ConsoleConfig): Promise<RemoteWorkersOverview | null>;
   listRemoteKeys?(cfg: ConsoleConfig): Promise<readonly RemoteKeySummary[] | null>;
   saveRemoteKey?(cfg: ConsoleConfig, input: SaveRemoteKeyInput): Promise<SaveRemoteKeyOutput>;
   listModelOverrides?(cfg: ConsoleConfig, workspace: string): Promise<readonly RemoteModelOverrideSummary[] | null>;
@@ -309,6 +331,40 @@ export function createHttpConsoleBackend(opts?: { readonly fetchFn?: typeof fetc
           });
         }
         return out;
+      } catch {
+        return null;
+      }
+    },
+
+    async listWorkers(cfg) {
+      const base = remoteBase(cfg);
+      if (base === null) return null;
+      try {
+        const res = await doFetch(`${base}/v2/workers`, { headers: buildHeaders(cfg) });
+        if (!res.ok) return null;
+        const parsed = parseJsonRecord(await res.text());
+        if (!parsed.ok || !Array.isArray(parsed.value.workers)) return null;
+        const workers: RemoteWorkerSummary[] = [];
+        for (const item of parsed.value.workers) {
+          if (!isJsonRecord(item)) continue;
+          if (!isString(item.id) || !isString(item.name) || !isString(item.status) || !isString(item.lastHeartbeatAt)) continue;
+          workers.push({
+            id: item.id,
+            name: item.name,
+            status: item.status,
+            drivers: readStringArray(item.drivers) ?? [],
+            protocolVersion: isFiniteNumber(item.protocolVersion) ? item.protocolVersion : 1,
+            lastHeartbeatAt: item.lastHeartbeatAt,
+          });
+        }
+        const rawSched = isJsonRecord(parsed.value.scheduler) ? parsed.value.scheduler : {};
+        const scheduler: RemoteSchedulerSummary = {
+          mode: isString(rawSched.mode) ? rawSched.mode : "central",
+          scheduledJobs: isFiniteNumber(rawSched.scheduledJobs) ? rawSched.scheduledJobs : 0,
+          activeJobs: isFiniteNumber(rawSched.activeJobs) ? rawSched.activeJobs : 0,
+          deduplication: isString(rawSched.deduplication) ? rawSched.deduplication : "idempotent-single-worker",
+        };
+        return { workers, scheduler };
       } catch {
         return null;
       }

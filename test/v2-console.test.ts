@@ -249,6 +249,14 @@ test("console /auth and /model sync end-to-end with real Control Plane HTTP rout
     dailySpendCap: 25,
     createdAt: "2026-12-15T08:00:00Z",
   });
+  store.upsertWorker({
+    id: "workstation-1",
+    name: "workstation-1",
+    drivers: ["container", "microvm"],
+    status: "online",
+    protocolVersion: 1,
+    lastHeartbeatAt: "2026-12-15T10:00:00Z",
+  });
   const authConfig: AuthConfig = {
     proxyIps: ["100.64.0.5"],
     allowedHosts: ["darius.example.internal"],
@@ -365,6 +373,14 @@ test("interactive /auth key gemini queries live Gemini models, lets operator pic
     iconValue: null,
     dailySpendCap: 25,
     createdAt: "2026-12-15T08:00:00Z",
+  });
+  store.upsertWorker({
+    id: "workstation-1",
+    name: "workstation-1",
+    drivers: ["container", "microvm"],
+    status: "online",
+    protocolVersion: 1,
+    lastHeartbeatAt: "2026-12-15T10:00:00Z",
   });
   const authConfig: AuthConfig = {
     proxyIps: ["100.64.0.5"],
@@ -484,6 +500,10 @@ test("interactive /auth key gemini queries live Gemini models, lets operator pic
   const resSonnet = await executeConsoleLine("/model resolve sonnet", ctx);
   assert.match(resSonnet.lines[0] ?? "", /Resolved 'sonnet' -> gemini\/gemini-2\.5-flash.*trusted_override/);
 
+  // Before picking a chat focus, /status distinguishes synced fleet workspaces from terminal chat focus.
+  const preFocusStatus = await executeConsoleLine("/status", ctx);
+  assert.match(stripAnsi(preFocusStatus.lines.join("\n")), /Chat focus\s+all fleet \(1 synced/);
+
   // Interactive /ws attaches workspace 'darius'.
   const wsOut = await executeConsoleLine("/ws", ctx);
   assert.match(wsOut.lines[0] ?? "", /Attached console to workspace 'darius'/);
@@ -493,6 +513,15 @@ test("interactive /auth key gemini queries live Gemini models, lets operator pic
   const paletteOut = await executeConsoleLine("/", ctx);
   const plainCard = stripAnsi(paletteOut.lines.join("\n"));
   assert.match(plainCard, /╭─ darius console/);
+  assert.match(plainCard, /State scope\s+global on Control Plane/);
+  assert.match(plainCard, /Scheduler\s+central single-dispatch/);
+  assert.match(plainCard, /Workers\s+1 online: workstation-1 \[container, microvm\]/);
+  assert.match(plainCard, /Chat focus\s+darius/);
   assert.match(plainCard, /balanced -> gemini-2\.5-pro/);
   assert.ok(seenTitles.some((t) => t.includes("Select default (balanced) model for gemini")));
+
+  // /workers lists online worker names, drivers, and central scheduler summary.
+  const workersOut = await executeConsoleLine("/workers", ctx);
+  assert.match(workersOut.lines.join("\n"), /Scheduler: central/);
+  assert.match(workersOut.lines.join("\n"), /workstation-1\s+\[online\]\s+drivers=container, microvm/);
 });

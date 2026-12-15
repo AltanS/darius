@@ -2,6 +2,18 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.168.0] - 2026-12-15
+
+Rollout: additive `/v2/workers` endpoint and clearer global-state, scheduler, and chat-focus reporting in `darius console`.
+
+### Added
+
+- **Worker and scheduler overview endpoint (`src/v2/control-plane/http.ts`, `src/v2/console/http-backend.ts`).** Added `GET /v2/workers` returning connected machine workers (names, status, drivers, heartbeats) and central single-dispatch scheduler counts (`activeJobs`, `scheduledJobs`, `deduplication`).
+
+### Fixed
+
+- **Clearer `/status`, `/workers`, and chat-focus wording (`src/v2/console/app.ts`).** `/status` now explicitly shows global Control Plane state scope, central single-dispatch scheduler status, connected worker hostnames and drivers, vaulted keys, active model mappings, and distinguishes synced fleet workspaces from this terminal's Djinn chat focus (replacing the confusing `"no workspace attached"` phrasing). `/workers` now lists each worker's status, drivers, and heartbeat.
+
 ## [0.167.1] - 2026-12-15
 
 Rollout: bugfix for Gemini model tier classification and catalog filtering.

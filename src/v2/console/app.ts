@@ -29,6 +29,7 @@ import {
   type ConsoleBackend,
   type RemoteKeySummary,
   type RemoteModelOverrideSummary,
+  type RemoteWorkersOverview,
   type RemoteWorkspaceSummary,
 } from "./http-backend.ts";
 import {
@@ -64,7 +65,10 @@ export type {
   RemoteModelResolveInput,
   RemoteModelResolveOutput,
   RemoteProviderModelCatalog,
+  RemoteSchedulerSummary,
   RemoteSuggestedRemap,
+  RemoteWorkerSummary,
+  RemoteWorkersOverview,
   RemoteWorkspaceSummary,
   SaveRemoteKeyInput,
   SaveRemoteKeyOutput,
@@ -190,19 +194,52 @@ function formatKeyLine(key: RemoteKeySummary): string {
   return `  ${key.provider.padEnd(11)} ${key.label.padEnd(18)} [${scope}]${budget}`;
 }
 
-function formatStatus(
-  cfg: ConsoleConfig,
-  dash: DashboardSnapshot | null,
-  remoteKeys: readonly RemoteKeySummary[] | null,
-  workspaces: readonly RemoteWorkspaceSummary[] | null,
-  overrides: readonly RemoteModelOverrideSummary[] | null,
-  interactive: boolean,
-): readonly string[] {
+interface FormatStatusInput {
+  readonly cfg: ConsoleConfig;
+  readonly dash: DashboardSnapshot | null;
+  readonly remoteKeys: readonly RemoteKeySummary[] | null;
+  readonly workspaces: readonly RemoteWorkspaceSummary[] | null;
+  readonly overrides: readonly RemoteModelOverrideSummary[] | null;
+  readonly workersOverview: RemoteWorkersOverview | null;
+  readonly interactive: boolean;
+}
+
+function summarizeWorkers(dash: DashboardSnapshot | null, overview: RemoteWorkersOverview | null): string {
+  if (overview !== null) {
+    const online = overview.workers.filter((w) => w.status === "online");
+    if (online.length === 0) return "0 online (start darius-v2-worker on any machine)";
+    const labels = online.map((w) => `${w.name} [${w.drivers.join(", ")}]`).join(", ");
+    return `${String(online.length)} online: ${labels}`;
+  }
+  if (dash === null) return "unknown (Control Plane unreachable)";
+  return `${String(dash.onlineWorkers)} online`;
+}
+
+function summarizeModels(overrides: readonly RemoteModelOverrideSummary[] | null): string {
+  if (overrides === null || overrides.length === 0) return "neutral tiers auto-route (/model to pick)";
+  const shown = overrides
+    .slice(0, 3)
+    .map((o) => `${o.fromModel} -> ${o.toModel} [${o.workspaceId ?? "global"}]`)
+    .join(", ");
+  return overrides.length > 3 ? `${shown} (+${String(overrides.length - 3)} more)` : shown;
+}
+
+function formatStatus(input: FormatStatusInput): readonly string[] {
+  const { cfg, dash, remoteKeys, workspaces, overrides, workersOverview, interactive } = input;
   const providerSet = new Set<string>(cfg.auth.providersConfigured);
+  const remoteProviders = new Set<string>();
   if (remoteKeys !== null) {
-    for (const key of remoteKeys) providerSet.add(key.provider);
+    for (const key of remoteKeys) {
+      providerSet.add(key.provider);
+      remoteProviders.add(key.provider);
+    }
   }
   const providers = providerSet.size === 0 ? "none" : [...providerSet].toSorted().join(", ");
+  const keyScopeSuffix =
+    cfg.mode === "remote" && remoteProviders.size > 0 ? " (global vault)" : "";
+  const wsCount = workspaces?.length ?? null;
+  const workersSummary = summarizeWorkers(dash, workersOverview);
+  const modelsSummary = summarizeModels(overrides);
 
   if (interactive) {
     const style = createAnsiStyle();
@@ -211,24 +248,32 @@ function formatStatus(
         ? (cfg.db.remoteUrl ?? "unset")
         : (cfg.db.localPostgresUrl ?? cfg.db.localDataDir ?? "local");
     const onlineBadge = dash !== null ? style.green("● online") : style.yellow("○ offline");
-    const wsCountText = workspaces !== null ? `${String(workspaces.length)} workspaces · ` : "";
+    const stateScopeLine =
+      cfg.mode === "remote"
+        ? "global on Control Plane (keys, models, workspaces shared)"
+        : style.dim("local standalone on this machine (/db remote <url> to share)");
+    const schedulerLine =
+      workersOverview !== null
+        ? `central single-dispatch · ${String(workersOverview.scheduler.activeJobs)}/${String(workersOverview.scheduler.scheduledJobs)} v2 jobs · no double-runs`
+        : dash !== null
+          ? "central single-dispatch · idempotent across workers"
+          : style.dim("offline");
     const fleetLine =
       dash === null
         ? style.dim("standalone or offline (/db remote <url>)")
-        : `${String(dash.onlineWorkers)} worker(s) · ${wsCountText}${String(dash.djinns.length)} djinns · ${String(dash.litCandles.length)} candles`;
+        : `${wsCount === null ? "" : `${String(wsCount)} synced workspaces · `}${String(dash.djinns.length)} djinns · ${String(dash.litCandles.length)} candles`;
     const keyLine =
       providerSet.size === 0
         ? style.yellow("none  (run /auth to add a provider key)")
-        : style.green(providers);
+        : `${style.green(providers)}${style.dim(keyScopeSuffix)}`;
     const modelLine =
-      overrides !== null && overrides.length > 0
-        ? overrides.slice(0, 3).map((o) => `${o.fromModel} -> ${o.toModel}`).join(", ") +
-          (overrides.length > 3 ? ` (+${String(overrides.length - 3)} more)` : "")
-        : style.dim("neutral tiers auto-route (run /model to pick live models)");
-    const wsLine =
-      cfg.activeWorkspace === null
-        ? style.dim("none attached (run /ws to pick)")
-        : style.cyan(cfg.activeWorkspace);
+      overrides !== null && overrides.length > 0 ? modelsSummary : style.dim(modelsSummary);
+    const chatFocusLine =
+      cfg.activeWorkspace !== null
+        ? `${style.cyan(cfg.activeWorkspace)} ${style.dim("(plain text talks to its Master Djinn · /ws to switch)")}`
+        : wsCount !== null && wsCount > 0
+          ? style.dim(`all fleet (${String(wsCount)} synced · /ws to focus one for Djinn chat)`)
+          : style.dim("none selected (/ws to pick a workspace for Djinn chat)");
     const backupLine =
       cfg.backup.bucket === null
         ? style.dim("not configured (/backup set <bucket>)")
@@ -236,10 +281,13 @@ function formatStatus(
 
     const rows: BannerRow[] = [
       { label: "Control Plane", value: `${targetUrl}  ${onlineBadge}` },
+      { label: "State scope", value: stateScopeLine },
+      { label: "Scheduler", value: schedulerLine },
+      { label: "Workers", value: workersSummary },
       { label: "Fleet", value: fleetLine },
       { label: "Keys", value: keyLine },
       { label: "Models", value: modelLine },
-      { label: "Workspace", value: wsLine },
+      { label: "Chat focus", value: chatFocusLine },
       { label: "Backups", value: backupLine },
     ];
     return renderBoxCard(`darius console v${VERSION}`, rows, style);
@@ -249,6 +297,22 @@ function formatStatus(
     cfg.mode === "remote"
       ? `remote (${cfg.db.remoteUrl ?? "unset"})`
       : `local (${cfg.db.localPostgresUrl ?? cfg.db.localDataDir ?? "unset"})`;
+  const stateLine =
+    cfg.mode === "remote"
+      ? "global on Control Plane (keys, models, workspaces shared across devices; only chat focus & remote URL are local)"
+      : "local standalone on this machine";
+  const schedulerLine =
+    workersOverview !== null
+      ? `central single-dispatch (${String(workersOverview.scheduler.activeJobs)}/${String(workersOverview.scheduler.scheduledJobs)} v2 jobs, idempotent per due slot; workers never self-schedule)`
+      : "central single-dispatch (idempotent per due slot; workers never self-schedule)";
+  const workspacesLine =
+    cfg.activeWorkspace !== null
+      ? wsCount !== null
+        ? `${String(wsCount)} synced (chat focus: ${cfg.activeWorkspace})`
+        : `chat focus: ${cfg.activeWorkspace}`
+      : wsCount !== null && wsCount > 0
+        ? `${String(wsCount)} synced (chat focus: none; use /ws <workspace> to talk to one Master Djinn)`
+        : "none selected (use /ws <workspace> to focus one for Djinn chat)";
   const backup =
     cfg.backup.bucket === null
       ? "not configured (run /backup set <bucket>)"
@@ -257,9 +321,13 @@ function formatStatus(
   const lines: string[] = [
     `darius console ${VERSION}`,
     `  mode:       ${target}`,
-    `  auth:       ${cfg.auth.mode}${cfg.auth.tokenLabel === null ? "" : ` (${cfg.auth.tokenLabel})`} | keys: ${providers}`,
+    `  state:      ${stateLine}`,
+    `  scheduler:  ${schedulerLine}`,
+    `  workers:    ${workersSummary}`,
+    `  auth:       ${cfg.auth.mode}${cfg.auth.tokenLabel === null ? "" : ` (${cfg.auth.tokenLabel})`} | keys: ${providers}${keyScopeSuffix}`,
+    `  models:     ${modelsSummary}`,
+    `  workspaces: ${workspacesLine}`,
     `  backups:    ${backup}`,
-    `  workspace:  ${cfg.activeWorkspace ?? "(none attached; use /djinn use <workspace>)"}`,
     `  config:     ${consoleConfigPath()}`,
   ];
 
@@ -1033,11 +1101,12 @@ async function handleMenuCommand(ctx: ConsoleSessionContext): Promise<ConsoleCom
     title: "darius console actions",
     subtitle: "Pick an action or press Esc to return to the prompt",
     options: [
-      { value: "/ws", label: "Switch active workspace", hint: "Attach console to a workspace Master Djinn" },
+      { value: "/ws", label: "Focus workspace for Djinn chat", hint: "Pick which workspace receives plain-text messages" },
       { value: "/auth", label: "Manage API keys & authentication", hint: "Add Gemini, Anthropic, OpenAI, or OpenRouter keys" },
       { value: "/model", label: "Select & remap live models", hint: "Query configured providers and pick defaults" },
       { value: "/candles", label: "Inspect & resolve lit Candles", hint: "Answer, accept, or put out operator requests" },
       { value: "/djinn", label: "List active Djinns", hint: "See running Master and Task Djinns" },
+      { value: "/workers", label: "Inspect connected workers & scheduler", hint: "See online machines, drivers, and central dedupe" },
       { value: "/status", label: "Refresh fleet status card" },
       { value: "/help", label: "Show all slash commands" },
       { value: "/quit", label: "Exit darius console" },
@@ -1057,7 +1126,10 @@ export async function executeConsoleLine(line: string, ctx: ConsoleSessionContex
   }
   if (parsed.kind === "chat") {
     if (ctx.config.activeWorkspace === null) {
-      return { lines: ["No workspace attached. Run /ws (or /djinn use <workspace>) first, or type / for the menu."], exit: false };
+      return {
+        lines: ["No chat workspace focused yet. Run /ws (or /djinn use <workspace>) to pick which Master Djinn receives plain-text messages."],
+        exit: false,
+      };
     }
     const reply = await ctx.backend.sendDjinnMessage(ctx.config, ctx.config.activeWorkspace, parsed.text);
     return { lines: [reply], exit: false };
@@ -1072,16 +1144,25 @@ export async function executeConsoleLine(line: string, ctx: ConsoleSessionContex
       return { lines: ["Goodbye."], exit: true };
     case "status": {
       const wsScope = ctx.config.activeWorkspace ?? "_global";
-      const [dash, remoteKeys, workspaces, overrides] = await Promise.all([
+      const [dash, remoteKeys, workspaces, overrides, workersOverview] = await Promise.all([
         ctx.backend.fetchDashboard(ctx.config),
         ctx.backend.listRemoteKeys === undefined ? Promise.resolve(null) : ctx.backend.listRemoteKeys(ctx.config),
         ctx.backend.listWorkspaces === undefined ? Promise.resolve(null) : ctx.backend.listWorkspaces(ctx.config),
         ctx.backend.listModelOverrides === undefined
           ? Promise.resolve(null)
           : ctx.backend.listModelOverrides(ctx.config, wsScope),
+        ctx.backend.listWorkers === undefined ? Promise.resolve(null) : ctx.backend.listWorkers(ctx.config),
       ]);
       return {
-        lines: formatStatus(ctx.config, dash, remoteKeys, workspaces, overrides, ctx.interactive === true),
+        lines: formatStatus({
+          cfg: ctx.config,
+          dash,
+          remoteKeys,
+          workspaces,
+          overrides,
+          workersOverview,
+          interactive: ctx.interactive === true,
+        }),
         exit: false,
       };
     }
@@ -1102,6 +1183,26 @@ export async function executeConsoleLine(line: string, ctx: ConsoleSessionContex
     case "workspaces":
       return { lines: await handleWorkspacesCommand(parsed.args, ctx), exit: false };
     case "workers": {
+      if (ctx.backend.listWorkers !== undefined) {
+        const overview = await ctx.backend.listWorkers(ctx.config);
+        if (overview !== null) {
+          const lines: string[] = [
+            `Scheduler: ${overview.scheduler.mode} (${String(overview.scheduler.activeJobs)}/${String(overview.scheduler.scheduledJobs)} v2 jobs, ${overview.scheduler.deduplication})`,
+          ];
+          if (overview.workers.length === 0) {
+            lines.push("No machine workers registered yet.");
+            return { lines, exit: false };
+          }
+          lines.push("Machine workers:");
+          for (const w of overview.workers) {
+            const dot = w.status === "online" ? "●" : "○";
+            lines.push(
+              `  ${dot} ${w.name.padEnd(18)} [${w.status}]  drivers=${w.drivers.join(", ")}  heartbeat=${w.lastHeartbeatAt}`,
+            );
+          }
+          return { lines, exit: false };
+        }
+      }
       const dash = await ctx.backend.fetchDashboard(ctx.config);
       if (dash === null) return { lines: ["Control Plane unreachable."], exit: false };
       return { lines: [`Online workers: ${String(dash.onlineWorkers)}`], exit: false };

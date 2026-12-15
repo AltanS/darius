@@ -715,6 +715,35 @@ export async function handleControlPlaneRequest(
     };
   }
 
+  // GET /v2/workers (connected workers, isolation drivers, heartbeats, and central scheduler summary)
+  if (req.method === "GET" && path === "/v2/workers") {
+    const denied = requireAuth(principal, "fleet.read", null);
+    if (denied !== null) return denied;
+    const workers = deps.store.listWorkers().map((w) => ({
+      id: w.id,
+      name: w.name,
+      status: w.status,
+      drivers: [...w.drivers],
+      protocolVersion: w.protocolVersion,
+      lastHeartbeatAt: w.lastHeartbeatAt,
+    }));
+    const jobs = deps.store.listJobs();
+    const activeJobs = jobs.filter((j) => !j.paused && j.blockedReason === null).length;
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        workers,
+        scheduler: {
+          mode: "central",
+          scheduledJobs: jobs.length,
+          activeJobs,
+          deduplication: "idempotent-single-worker",
+        },
+      },
+    };
+  }
+
   // GET/POST /v2/workspaces
   if (path === "/v2/workspaces") {
     if (req.method === "GET") {
