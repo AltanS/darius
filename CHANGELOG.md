@@ -2,6 +2,14 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.170.1] - 2026-12-15
+
+Rollout: preserve Gemini `thoughtSignature` across multi-turn tool-calling loops.
+
+### Fixed
+
+- **Gemini thinking-model tool calls (`src/v2/worker/pi-runtime.ts`, `providers.ts`).** Captures `thoughtSignature` from Gemini `functionCall` response parts and echoes it back on subsequent turns so Gemini thinking models complete multi-turn tool calls without HTTP 400 errors.
+
 ## [0.170.0] - 2026-12-15
 
 Rollout: live speakable Master Djinn runner, durable conversation thread UI and console support, Control Plane LLM proxy, and repo-affinity worker routing.

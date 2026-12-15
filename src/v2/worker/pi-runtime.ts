@@ -26,6 +26,7 @@ export interface PiToolCall {
   readonly id: string;
   readonly name: string;
   readonly input: JsonRecord;
+  readonly thoughtSignature?: string;
 }
 
 export interface PiTurnMessage {

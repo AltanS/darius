@@ -89,7 +89,14 @@ export function createGeminiProvider(opts: {
             parts.push({ text: m.content });
           }
           for (const call of m.toolCalls) {
-            parts.push({ functionCall: { name: call.name, args: call.input } });
+            if (call.thoughtSignature !== undefined) {
+              parts.push({
+                functionCall: { name: call.name, args: call.input },
+                thoughtSignature: call.thoughtSignature,
+              });
+            } else {
+              parts.push({ functionCall: { name: call.name, args: call.input } });
+            }
           }
         } else if (m.role === "tool" && m.toolName !== undefined && m.toolName.length > 0) {
           parts.push({
@@ -149,11 +156,19 @@ export function createGeminiProvider(opts: {
         if (!isJsonRecord(part)) continue;
         if (isString(part.text)) textChunks.push(part.text);
         if (isJsonRecord(part.functionCall) && isString(part.functionCall.name)) {
-          toolCalls.push({
-            id: `gem_call_${String(i)}`,
-            name: part.functionCall.name,
-            input: toRecordOrEmpty(part.functionCall.args),
-          });
+          const callEntry: PiToolCall = isString(part.thoughtSignature)
+            ? {
+                id: `gem_call_${String(i)}`,
+                name: part.functionCall.name,
+                input: toRecordOrEmpty(part.functionCall.args),
+                thoughtSignature: part.thoughtSignature,
+              }
+            : {
+                id: `gem_call_${String(i)}`,
+                name: part.functionCall.name,
+                input: toRecordOrEmpty(part.functionCall.args),
+              };
+          toolCalls.push(callEntry);
         }
       }
 
