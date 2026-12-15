@@ -200,9 +200,20 @@ function renderMdBlock(block: MdBlock): string {
   }
 }
 
+/** Strip leading YAML frontmatter (`--- ... ---`) so rendered milestone/spec prose stays clean. */
+function stripLeadingFrontmatter(source: string): string {
+  const normalized = source.trimStart();
+  if (!normalized.startsWith("---\n") && !normalized.startsWith("---\r\n")) return normalized;
+  const endIdx = normalized.indexOf("\n---", 3);
+  if (endIdx < 0) return normalized;
+  const after = normalized.slice(endIdx + 4);
+  if (after.length > 0 && !after.startsWith("\n") && !after.startsWith("\r\n")) return normalized;
+  return after.trimStart();
+}
+
 /** Render untrusted Markdown strictly from AST blocks (zero raw HTML, zero javascript: links). */
 export function renderMarkdown(source: string): string {
-  const trimmed = source.trim();
+  const trimmed = stripLeadingFrontmatter(source).trim();
   if (trimmed.length === 0) return "";
   const blocks = parseMarkdown(trimmed);
   return `<div class="md">${blocks.map(renderMdBlock).join("")}</div>`;

@@ -2,6 +2,14 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.169.3] - 2026-12-15
+
+Rollout: final CSS cascade and prose polish pass for the Lut Gholein v2 web UI.
+
+### Fixed
+
+- **Mobile/desktop visibility cascade and form spacing (`src/v2/web/styles.ts`, `views.ts`, `atoms.ts`).** Moved responsive `.tabbar`, `.rail-close-btn`, `.st-tabs`, `.hide-mobile`, and `.rail .finder-trigger` display rules to the end of `app.css` so duplicate mobile workspace tabs and hero finder buttons stay hidden on phones and the mobile drawer close button stays hidden on desktop. Collapsed empty `.status-msg` blocks, shortened the Djinn steer placeholder to fit 390px inputs without clipping, and stripped leading YAML frontmatter blocks before rendering Milestone and Spec Markdown.
+
 ## [0.169.2] - 2026-12-15
 
 Rollout: restored v2 Lut Gholein bottom footer navigation and comprehensive mobile layout polish.

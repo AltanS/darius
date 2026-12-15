@@ -408,15 +408,6 @@ input:focus, select:focus, textarea:focus {
 @media (max-width: 380px) {
   .tab { font-size: 10.5px; letter-spacing: 0; }
 }
-@media (min-width: 1024px) {
-  .tabbar { display: none; }
-  .rail-close-btn { display: none; }
-}
-@media (max-width: 1023px) {
-  .rail .finder-trigger { display: none; }
-  .hide-mobile { display: none; }
-  .st-tabs { display: none; }
-}
 
 /* Sidebar (Places, simplified flat Lut Gholein rail) */
 .rail {
@@ -1156,7 +1147,8 @@ input:focus, select:focus, textarea:focus {
   font-size: 13px;
   margin-bottom: 12px;
 }
-.status-msg { margin-top: 10px; font-size: 13px; color: var(--color-muted); min-height: 18px; }
+.status-msg { margin-top: 10px; font-size: 13px; color: var(--color-muted); }
+.status-msg:empty { display: none; }
 .status-msg.ok { color: var(--color-ok); }
 .status-msg.err { color: var(--color-bad); }
 
@@ -1277,4 +1269,15 @@ dialog.finder-dlg::backdrop { background: var(--scrim); }
 .ws-filter-bar { margin-bottom: 14px; }
 .ws-filter-input { width: min(420px, 100%); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Responsive chrome visibility (placed last to win cascade over base flex/inline-flex rules) */
+@media (min-width: 1024px) {
+  .tabbar,
+  .rail-close-btn { display: none; }
+}
+@media (max-width: 1023px) {
+  .rail .finder-trigger,
+  .hide-mobile,
+  .st-tabs { display: none; }
+}
 `;

@@ -802,7 +802,7 @@ export function renderDjinnsPageHtml(opts: DjinnsPageRenderOptions): string {
           <div class="panel-head"><h2 class="panel-title">${renderIcon("waits", 15, "ico")}Steer a Master Djinn</h2></div>
           <form class="form-grid" data-djinn-steer-form>
             <div class="field"><label for="dj-target">Workspace</label><select id="dj-target" name="target">${wsOptions}</select></div>
-            <div class="field"><label for="dj-body">Message</label><input id="dj-body" type="text" name="body" placeholder="Check milestones or summarize status..."></div>
+            <div class="field"><label for="dj-body">Message</label><input id="dj-body" type="text" name="body" placeholder="Check milestones or status..."></div>
             <div class="field"><label for="dj-branch">Optional branch</label><input id="dj-branch" type="text" name="branchRef" placeholder="darius/feature-x"></div>
             <button type="submit" class="act-btn">Deliver to Mailbox</button>
             <div class="status-msg" data-msg></div>
