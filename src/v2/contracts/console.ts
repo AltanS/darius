@@ -42,6 +42,7 @@ export interface ConsoleConfig {
 export type ConsoleSlashCommandName =
   | "status"
   | "auth"
+  | "model"
   | "db"
   | "backup"
   | "djinn"
@@ -60,7 +61,8 @@ export interface ConsoleSlashSpec {
 
 export const CONSOLE_SLASH_COMMANDS: readonly ConsoleSlashSpec[] = [
   { name: "status", usage: "/status", summary: "Show mode, DB target, backups, workers, Djinns, and Candles" },
-  { name: "auth", usage: "/auth [status|login|key|logout]", summary: "Authenticate to Control Plane or set provider API keys (masked)" },
+  { name: "auth", usage: "/auth [status|keys|login|key <provider>|logout]", summary: "Authenticate to Control Plane or store provider API keys (masked)" },
+  { name: "model", usage: "/model [list|resolve <m>|remap <from> <to>|clear <from>]", summary: "Inspect routing, test models, or approve trusted remaps" },
   { name: "db", usage: "/db [status|local <dsn>|remote <url>]", summary: "Switch between local Postgres and remote Control Plane" },
   { name: "backup", usage: "/backup [status|set <bucket> [endpoint]|prune on|off]", summary: "Configure S3 backup and Parquet event-log destinations" },
   { name: "djinn", usage: "/djinn [list|use <workspace>|steer <id> <text>]", summary: "List Djinns, attach to a workspace Djinn, or steer a run" },
@@ -112,10 +114,20 @@ function isAllowedRemoteUrl(url: string): boolean {
   return false;
 }
 
-const SECRET_PREFIXES: readonly string[] = [["sk", "ant", ""].join("-"), ["sk", "or", "v1", ""].join("-"), ["ghp", ""].join("_")];
+const SECRET_PREFIXES: readonly string[] = [
+  ["sk", "ant", ""].join("-"),
+  ["sk", "or", "v1", ""].join("-"),
+  ["sk", "proj", ""].join("-"),
+  ["ghp", ""].join("_"),
+  ["AI", "za"].join(""),
+];
+
+export function looksLikeRawSecret(text: string): boolean {
+  return SECRET_PREFIXES.some((prefix) => text.includes(prefix));
+}
 
 function containsSecretPattern(text: string): boolean {
-  return SECRET_PREFIXES.some((prefix) => text.includes(prefix));
+  return looksLikeRawSecret(text);
 }
 
 /** Validate a ConsoleConfig before persisting or using it. */

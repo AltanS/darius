@@ -2,6 +2,19 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.166.0] - 2026-12-15
+
+Rollout: additive console and Control Plane update. No database migrations required.
+
+### Added
+
+- **Remote key vault sync and `/model` routing commands in `darius console` (`src/v2/console/app.ts`, `src/v2/console/http-backend.ts`, `src/v2/contracts/console.ts`).** Upgraded `/auth status`, `/auth keys`, and `/auth key <gemini|anthropic|openai|openrouter>` to store keys in the local `0o600` vault and upload them to the remote Control Plane encrypted vault (`POST /v2/keys`), rejecting raw keys passed on the command line. Added `/model [list|resolve|remap|clear]` with tab completion to inspect providers, test model resolution, approve `trusted` workspace or global overrides, and clear overrides.
+- **Model override removal and key-added Candle resolution (`src/v2/control-plane/http.ts`, `src/v2/control-plane/store.ts`, `src/v2/control-plane/pg-store.ts`).** Added `DELETE /v2/workspaces/:ws/model-overrides/:fromModel` (supporting `?scope=global`), workspace slug resolution and provider normalization on `POST /v2/keys`, and automatic answering of matching open `missing-key:<provider>` / `missing-key:any` Candles when a key is added.
+
+### Fixed
+
+- **Masked TTY secret prompt and `/workspaces` listing (`src/v2/console/app.ts`).** `runConsole` now suspends and recreates `readline` around masked secret prompts so pasted or typed API keys are never echoed, strips terminal bracketed-paste and ANSI escape sequences cleanly, and `/workspaces` reads the full workspace catalog from `GET /v2/workspaces`.
+
 ## [0.165.0] - 2026-12-14
 
 Rollout: additive migration (`sql/v2/003_model_routing.sql`) applied automatically on boot and via `bun src/v2/migrate.ts`.

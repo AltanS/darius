@@ -250,6 +250,11 @@ test("PostgresControlPlaneStore persists and hydrates workspace_model_overrides 
     updatedAt: "2026-12-14T10:05:00Z",
   });
   assert.ok(statements.some((s) => s.includes("INSERT INTO workspace_model_overrides")));
+
+  const deleted = store.deleteModelOverride("ws_darius", "opus");
+  assert.equal(deleted, true);
+  assert.ok(statements.some((s) => s.includes("DELETE FROM workspace_model_overrides")));
+  assert.equal(store.listModelOverrides("ws_darius").length, 1);
 });
 
 test("createPiModelProvider supports Gemini, Anthropic, OpenAI, and OpenRouter over fetch", async () => {

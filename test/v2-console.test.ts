@@ -20,7 +20,19 @@ import {
   saveConsoleConfig,
   saveConsoleSecret,
 } from "../src/v2/console/config-store.ts";
-import { executeConsoleLine, type ConsoleBackend, type ConsoleSessionContext } from "../src/v2/console/app.ts";
+import {
+  createHttpConsoleBackend,
+  createMaskedInputState,
+  executeConsoleLine,
+  processMaskedInputChunk,
+  type ConsoleBackend,
+  type ConsoleSessionContext,
+} from "../src/v2/console/app.ts";
+import { decryptVaultSecret, type AuthConfig } from "../src/v2/control-plane/auth.ts";
+import { handleControlPlaneRequest } from "../src/v2/control-plane/http.ts";
+import { McpEventsHub } from "../src/v2/control-plane/mcp-events-hub.ts";
+import { MemoryControlPlaneStore } from "../src/v2/control-plane/store.ts";
+import { isString } from "../src/v2/contracts/json.ts";
 
 const sandbox = mkdtempSync(join(tmpdir(), "darius-v2-console-"));
 process.env.DARIUS_CONFIG_DIR = sandbox;
@@ -58,8 +70,28 @@ test("parseSlashInput and completeSlashCommand handle slash commands, aliases, a
   assert.deepEqual(parseSlashInput("check the failing vigil"), { kind: "chat", text: "check the failing vigil" });
 
   assert.deepEqual(completeSlashCommand("/st"), ["/status"]);
+  assert.deepEqual(completeSlashCommand("/mo"), ["/model"]);
   assert.deepEqual(completeSlashCommand("/w"), ["/workspaces", "/workers"]);
   assert.deepEqual(completeSlashCommand("hello"), []);
+});
+
+test("processMaskedInputChunk strips bracketed paste, ANSI escapes, and handles backspace/cancel", () => {
+  const pasted = createMaskedInputState();
+  processMaskedInputChunk(pasted, "\u001b[200~my-pasted-api-key-123\u001b[201~\r");
+  assert.equal(pasted.done, true);
+  assert.equal(pasted.cancelled, false);
+  assert.equal(pasted.buffer, "my-pasted-api-key-123");
+
+  const split = createMaskedInputState();
+  processMaskedInputChunk(split, "\u001b[20");
+  processMaskedInputChunk(split, "0~abcX\u007fdef\u001b[A\u001b[201~\n");
+  assert.equal(split.done, true);
+  assert.equal(split.buffer, "abcdef");
+
+  const cancelled = createMaskedInputState();
+  processMaskedInputChunk(cancelled, "partial\u0003");
+  assert.equal(cancelled.done, true);
+  assert.equal(cancelled.cancelled, true);
 });
 
 test("config-store persists v2-console.json and 0o600 v2-secrets.json separately", () => {
@@ -162,4 +194,121 @@ test("executeConsoleLine runs /status, /db, /backup, /auth, /djinn, /candles, an
 
   const quitRes = await executeConsoleLine("/quit", ctx);
   assert.equal(quitRes.exit, true);
+});
+
+test("console /auth and /model sync end-to-end with real Control Plane HTTP routes", async () => {
+  const masterKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const store = new MemoryControlPlaneStore();
+  store.upsertWorkspace({
+    id: "ws_darius",
+    slug: "darius",
+    displayName: "Darius",
+    defaultIsolation: "container",
+    iconKind: null,
+    iconValue: null,
+    dailySpendCap: 25,
+    createdAt: "2026-12-15T08:00:00Z",
+  });
+  const authConfig: AuthConfig = {
+    proxyIps: ["100.64.0.5"],
+    allowedHosts: ["darius.example.internal"],
+    allowedDevices: ["workstation-1"],
+    vaultMasterKeyHex: masterKey,
+  };
+  const deps = { store, authConfig, eventsHub: new McpEventsHub() };
+
+  const fetchFn: typeof fetch = async (input, init) => {
+    const rawUrl = isString(input) ? input : input instanceof URL ? input.toString() : input.url;
+    const parsed = new URL(rawUrl);
+    const hdrs = new Headers(init?.headers);
+    const body = isString(init?.body) ? init.body : "";
+    const out = await handleControlPlaneRequest(
+      {
+        method: init?.method ?? "GET",
+        path: `${parsed.pathname}${parsed.search}`,
+        host: parsed.host,
+        remoteIp: "::ffff:100.64.0.5",
+        authorization: hdrs.get("authorization"),
+        tailnetDevice: "workstation-1",
+        body,
+      },
+      deps,
+    );
+    const resBody = out.rawBody ?? JSON.stringify(out.body);
+    return new Response(resBody, {
+      status: out.status,
+      headers: { "content-type": out.contentType ?? "application/json" },
+    });
+  };
+
+  let nextSecret = "gem-placeholder-secret-value";
+  const cfg = {
+    ...defaultConsoleConfig(),
+    mode: "remote" as const,
+    db: { ...defaultConsoleConfig().db, remoteUrl: "https://darius.example.internal" },
+  };
+  const ctx: ConsoleSessionContext = {
+    config: cfg,
+    promptSecret: async () => nextSecret,
+    saveConfig: saveConsoleConfig,
+    saveSecret: saveConsoleSecret,
+    removeSecret: removeConsoleSecret,
+    backend: createHttpConsoleBackend({ fetchFn }),
+  };
+
+  // Refuse raw API keys passed directly on the command line.
+  const leakedArg = await executeConsoleLine(`/auth key gemini ${["AI", "zaSyFakeKeyValue123456"].join("")}`, ctx);
+  assert.match(leakedArg.lines[0] ?? "", /never pass API keys on the command line/);
+
+  // Attach workspace and check /workspaces lists real workspaces from GET /v2/workspaces.
+  await executeConsoleLine("/djinn use darius", ctx);
+  const wsOut = await executeConsoleLine("/workspaces", ctx);
+  assert.match(wsOut.lines.join("\n"), /\*\s+darius\s+Darius\s+\[container\]/);
+
+  // Upload a Gemini key via /auth key google (alias normalized to gemini).
+  const addGem = await executeConsoleLine("/auth key google prod-gem --budget 40", ctx);
+  assert.match(addGem.lines[0] ?? "", /Saved gemini API key \(label=prod-gem, scope=global/);
+  assert.match(addGem.lines[0] ?? "", /remote Control Plane vault/);
+  const storedGem = store.listWorkspaceKeys(null).find((k) => k.provider === "gemini");
+  assert.ok(storedGem !== undefined);
+  assert.equal(decryptVaultSecret(storedGem, masterKey), "gem-placeholder-secret-value");
+
+  // /auth keys and /status reflect remote vaulted keys without leaking plaintext.
+  const keysOut = await executeConsoleLine("/auth keys", ctx);
+  assert.match(keysOut.lines.join("\n"), /gemini\s+prod-gem\s+\[global\]\s+budget=\$40\/mo/);
+  assert.doesNotMatch(keysOut.lines.join("\n"), /gem-placeholder-secret-value/);
+
+  // Neutral tier resolves immediately to Gemini.
+  const tierOut = await executeConsoleLine("/model resolve balanced", ctx);
+  assert.match(tierOut.lines[0] ?? "", /Resolved 'balanced' -> gemini\/gemini-2\.5-pro \(tier: balanced, source: tier\)/);
+
+  // Pinned sonnet fails closed, lights missing-key:anthropic when --light-candle is passed, and suggests remap.
+  const blocked = await executeConsoleLine("/model resolve sonnet --light-candle", ctx);
+  assert.match(blocked.lines.join("\n"), /Blocked: 'sonnet' requires 'anthropic'/);
+  assert.match(blocked.lines.join("\n"), /Lit Candle: missing-key:anthropic/);
+  assert.match(blocked.lines.join("\n"), /\/model remap sonnet gemini-2\.5-pro/);
+
+  // Approve trusted remap via /model remap -> closes missing-key:anthropic Candle.
+  const remapped = await executeConsoleLine("/model remap sonnet gemini-2.5-pro", ctx);
+  assert.match(remapped.lines.join("\n"), /Approved trusted remap \[darius\]: sonnet -> gemini-2\.5-pro/);
+  assert.match(remapped.lines.join("\n"), /Answered open Candle: missing-key:anthropic/);
+
+  // /model list shows the trusted override and /model resolve sonnet now succeeds.
+  const listOverrides = await executeConsoleLine("/model list", ctx);
+  assert.match(listOverrides.lines.join("\n"), /sonnet -> gemini-2\.5-pro/);
+  const resolvedNow = await executeConsoleLine("/model resolve sonnet", ctx);
+  assert.match(resolvedNow.lines[0] ?? "", /Resolved 'sonnet' -> gemini\/gemini-2\.5-pro.*trusted_override/);
+
+  // Clear the override via /model clear sonnet -> sonnet blocks again until Anthropic key is added.
+  const cleared = await executeConsoleLine("/model clear sonnet", ctx);
+  assert.match(cleared.lines[0] ?? "", /Removed model override 'sonnet' \[darius\]/);
+  const blockedAgain = await executeConsoleLine("/model resolve sonnet --light-candle", ctx);
+  assert.match(blockedAgain.lines.join("\n"), /Lit Candle: missing-key:anthropic/);
+
+  // Adding an Anthropic key automatically answers the open missing-key:anthropic Candle!
+  nextSecret = "ant-placeholder-secret-value";
+  const addAnt = await executeConsoleLine("/auth key anthropic", ctx);
+  assert.match(addAnt.lines.join("\n"), /Answered open Candles: ws_darius\/missing-key:anthropic/);
+  const directSonnet = await executeConsoleLine("/model resolve sonnet", ctx);
+  assert.match(directSonnet.lines[0] ?? "", /Resolved 'sonnet' -> anthropic\/claude-sonnet-4-6.*direct/);
 });

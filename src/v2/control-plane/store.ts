@@ -341,6 +341,7 @@ export interface ControlPlaneStore {
 
   upsertModelOverride(record: ModelOverrideRecord): ModelOverrideRecord;
   listModelOverrides(workspaceId?: string | null): readonly ModelOverrideRecord[];
+  deleteModelOverride(workspaceId: string | null, fromModel: string): boolean;
 
   upsertMcpEdge(edge: WorkspaceEventEdge): WorkspaceEventEdge;
   listMcpEdges(): readonly WorkspaceEventEdge[];
@@ -613,6 +614,11 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
     const all = [...this.modelOverrides.values()];
     if (workspaceId === undefined) return all;
     return all.filter((o) => o.workspaceId === workspaceId);
+  }
+
+  deleteModelOverride(workspaceId: string | null, fromModel: string): boolean {
+    const slot = `${workspaceId ?? "__global__"}\0${fromModel.trim().toLowerCase()}`;
+    return this.modelOverrides.delete(slot);
   }
 
   upsertMcpEdge(edge: WorkspaceEventEdge): WorkspaceEventEdge {

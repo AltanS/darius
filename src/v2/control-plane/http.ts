@@ -38,6 +38,7 @@ import { enqueueDjinnMessage, ensureWorkspaceMasterDjinn, spawnTaskDjinn } from 
 import type { McpEventsHub } from "./mcp-events-hub.ts";
 import {
   collectAvailableProviders,
+  parseModelProvider,
   resolveModelOrLightCandle,
   resolveModelSelection,
   saveTrustedModelOverride,
@@ -408,7 +409,18 @@ export async function handleControlPlaneRequest(
     const parsed = parseJsonRecord(req.body);
     if (!parsed.ok) return jsonError(400, parsed.error);
     const rec = parsed.value;
-    const wsId = rec.workspaceId === undefined || rec.workspaceId === null ? null : isNonEmptyString(rec.workspaceId) ? rec.workspaceId : null;
+    const rawWs =
+      rec.workspaceId === undefined || rec.workspaceId === null
+        ? null
+        : isNonEmptyString(rec.workspaceId)
+          ? rec.workspaceId.trim()
+          : null;
+    let wsId: string | null = null;
+    if (rawWs !== null) {
+      const ws = deps.store.getWorkspace(rawWs);
+      if (ws === null) return jsonError(404, `workspace not found: ${rawWs}`);
+      wsId = ws.id;
+    }
     const denied = requireAuth(principal, "policy.write", wsId);
     if (denied !== null) return denied;
     if (!isNonEmptyString(rec.provider) || !isNonEmptyString(rec.label) || !isNonEmptyString(rec.secret)) {
@@ -417,22 +429,57 @@ export async function handleControlPlaneRequest(
     if (deps.authConfig.vaultMasterKeyHex === null) {
       return jsonError(500, "vault master key not configured");
     }
+    const provider = parseModelProvider(rec.provider) ?? rec.provider.trim().toLowerCase();
+    const label = rec.label.trim();
     const encrypted = encryptVaultSecret(rec.secret, deps.authConfig.vaultMasterKeyHex);
     const budget = isFiniteNumber(rec.monthlyBudgetUsd) ? rec.monthlyBudgetUsd : null;
+    const nowIso = new Date().toISOString();
     const saved = deps.store.upsertWorkspaceKey({
       id: `key_${randomUUID().slice(0, 12)}`,
       workspaceId: wsId,
-      provider: rec.provider,
-      label: rec.label,
+      provider,
+      label,
       ciphertextHex: encrypted.ciphertextHex,
       nonceHex: encrypted.nonceHex,
       tagHex: encrypted.tagHex,
       monthlyBudgetUsd: budget,
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
     });
+
+    // Extinguish any matching open missing-key Candles now that this provider key exists.
+    const matchKeys = new Set<string>([`missing-key:${provider}`, "missing-key:any"]);
+    const candidates = wsId === null ? deps.store.listCandles() : deps.store.listCandles(wsId);
+    const closedCandles: string[] = [];
+    for (const candle of candidates) {
+      if (candle.state !== "lit") continue;
+      if (!matchKeys.has(candle.key)) continue;
+      deps.store.upsertCandle({
+        ...candle,
+        state: "answered",
+        answerText: `Added '${provider}' API key (${label}) by ${principal.actorId}.`,
+        updatedAt: nowIso,
+      });
+      deps.eventsHub.publish({
+        name: "candle.updated",
+        workspaceId: candle.workspaceId,
+        data: { candleId: candle.id, key: candle.key, state: "answered", provider },
+        timestamp: nowIso,
+      });
+      closedCandles.push(`${candle.workspaceId}/${candle.key}`);
+    }
+
     return {
       status: 201,
-      body: { ok: true, id: saved.id, workspaceId: saved.workspaceId, provider: saved.provider, label: saved.label },
+      body: {
+        ok: true,
+        id: saved.id,
+        workspaceId: saved.workspaceId,
+        provider: saved.provider,
+        label: saved.label,
+        monthlyBudgetUsd: saved.monthlyBudgetUsd,
+        updatedAt: saved.updatedAt,
+        closedCandles,
+      },
     };
   }
 
@@ -840,7 +887,7 @@ export async function handleControlPlaneRequest(
       if (!isNonEmptyString(rec.fromModel) || !isNonEmptyString(rec.toModel)) {
         return jsonError(400, "fromModel and toModel are required");
       }
-      const targetWs = rec.scope === "global" ? null : wsId;
+      const targetWs = rec.scope === "global" || wsParam === "_global" ? null : wsId;
       const saved = saveTrustedModelOverride({
         store: deps.store,
         eventsHub: deps.eventsHub,
@@ -868,6 +915,24 @@ export async function handleControlPlaneRequest(
         },
       };
     }
+  }
+
+  // Model overrides: DELETE /v2/workspaces/:ws/model-overrides/:fromModel
+  const modelOverrideDeleteMatch = /^\/v2\/workspaces\/([^/]+)\/model-overrides\/([^/]+)$/u.exec(path);
+  if (req.method === "DELETE" && modelOverrideDeleteMatch !== null) {
+    const wsParam = decodeURIComponent(modelOverrideDeleteMatch[1] ?? "");
+    const fromModel = decodeURIComponent(modelOverrideDeleteMatch[2] ?? "").trim().toLowerCase();
+    const wsId = resolveWorkspaceId(deps.store, wsParam);
+    const scope = getQueryParam(req.path, "scope");
+    const targetWs = scope === "global" || wsParam === "_global" ? null : wsId;
+    const denied = requireAuth(principal, "policy.write", targetWs);
+    if (denied !== null) return denied;
+    if (fromModel.length === 0) return jsonError(400, "fromModel is required");
+    const deleted = deps.store.deleteModelOverride(targetWs, fromModel);
+    return {
+      status: deleted ? 200 : 404,
+      body: { ok: deleted, deleted, workspaceId: targetWs, fromModel },
+    };
   }
 
   // Tracker HTTP API: POST /v2/workspaces/:ws/tracker/import (atomic lossless batch import)

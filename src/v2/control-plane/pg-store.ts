@@ -1106,6 +1106,17 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
     return this.cache.listModelOverrides(workspaceId);
   }
 
+  deleteModelOverride(workspaceId: string | null, fromModel: string): boolean {
+    const fromNorm = fromModel.trim().toLowerCase();
+    const scope = workspaceId ?? "__global__";
+    this.driver.exec(`
+      DELETE FROM workspace_model_overrides
+      WHERE COALESCE(workspace_id, '__global__') = ${sqlLiteral(scope)}
+        AND from_model = ${sqlLiteral(fromNorm)};
+    `);
+    return this.cache.deleteModelOverride(workspaceId, fromNorm);
+  }
+
   upsertMcpEdge(edge: WorkspaceEventEdge): WorkspaceEventEdge {
     if (edge.fromWorkspaceId === edge.toWorkspaceId) {
       throw new Error("cross-workspace MCP event edge cannot point to the same workspace");
