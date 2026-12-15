@@ -370,9 +370,9 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
           + '<td><div class="mono">' + esc(m.id) + '</div><div class="muted small">' + esc(m.displayName) + '</div></td>'
           + '<td class="mono small">' + esc(m.tier) + '</td>'
           + '<td class="mono small">' + esc(ctx) + '</td>'
-          + '<td><button type="button" class="act-btn-quiet" data-quick-map="balanced" data-model="' + esc(m.id) + '">Default</button> '
-          + '<button type="button" class="act-btn-quiet" data-quick-map="fast" data-model="' + esc(m.id) + '">Fast</button> '
-          + '<button type="button" class="act-btn-quiet" data-quick-map="sonnet" data-model="' + esc(m.id) + '">Remap sonnet</button></td>'
+          + '<td><div class="btn-group"><button type="button" class="act-btn-quiet" data-quick-map="balanced" data-model="' + esc(m.id) + '">Default</button>'
+          + '<button type="button" class="act-btn-quiet" data-quick-map="fast" data-model="' + esc(m.id) + '">Fast</button>'
+          + '<button type="button" class="act-btn-quiet" data-quick-map="sonnet" data-model="' + esc(m.id) + '">Remap sonnet</button></div></td>'
           + '</tr>';
       }
       html += '</tbody></table></div>';

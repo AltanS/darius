@@ -249,6 +249,7 @@ function renderMilestoneListRows(
   wsSlug: string,
   items: readonly MilestoneFinderItem[],
   progress?: ReadonlyMap<string, { readonly verified: number; readonly total: number }>,
+  compact = false,
 ): string {
   if (items.length === 0) {
     return renderEmptyState("milestone", "No milestones in this view yet.");
@@ -264,11 +265,11 @@ function renderMilestoneListRows(
           <span class="ms-title block">${escapeHtml(m.title)}</span>
           <span class="ms-sum block">${escapeHtml(m.summary)}</span>
         </span>
-        <span>${right}</span>
+        <span class="ms-right">${right}</span>
       </a>`;
     })
     .join("");
-  return `<div class="ms-list">${rows}</div>`;
+  return `<div class="ms-list${compact ? " ms-list-compact" : ""}">${rows}</div>`;
 }
 
 function buildWorkspaceSlugMap(workspaces: readonly WorkspaceRecord[]): Map<string, string> {
@@ -348,7 +349,7 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
       const msCell =
         stat === undefined
           ? `<span class="muted small">View</span>`
-          : `<span class="mono small">${String(stat.openMilestones)} open / ${String(stat.totalMilestones)}</span>`;
+          : `<span class="mono small nowrap">${String(stat.openMilestones)} / ${String(stat.totalMilestones)}</span>`;
       return `<tr>
         <td>
           <div class="cell-entity">${renderWorkspaceBadge(ws)}<a href="/v2/ui/w/${encodeURIComponent(ws.slug)}">${escapeHtml(ws.displayName)}</a></div>
@@ -356,7 +357,7 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
         </td>
         <td>${stateHtml}</td>
         <td>${msCell}</td>
-        <td class="mono small muted">${escapeHtml(ws.defaultIsolation)}</td>
+        <td class="mono small muted col-hide-sm">${escapeHtml(ws.defaultIsolation)}</td>
       </tr>`;
     })
     .join("");
@@ -368,7 +369,7 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
     </div>
     ${
       wsTableRows.length > 0
-        ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Workspace</th><th>Health</th><th>Milestones</th><th>Isolation</th></tr></thead><tbody>${wsTableRows}</tbody></table></div>`
+        ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Workspace</th><th>Health</th><th>Open / All</th><th class="col-hide-sm">Isolation</th></tr></thead><tbody>${wsTableRows}</tbody></table></div>`
         : renderEmptyState("workspace", "No workspaces synced to the Control Plane yet.")
     }
   </section>`;
@@ -557,7 +558,7 @@ export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
         <h2 class="panel-title">${renderIcon("milestone", 15, "ico")}Newest</h2>
         <button type="button" class="act-btn-quiet" data-open-finder>Search (/)</button>
       </div>
-      ${renderMilestoneListRows(ws.slug, opts.finder.newest, opts.milestoneProgress)}
+      ${renderMilestoneListRows(ws.slug, opts.finder.newest, opts.milestoneProgress, true)}
     </section>`;
 
     const wsFacts = `<section class="panel">
@@ -953,7 +954,7 @@ export function renderModelsKeysPageHtml(opts: ModelsKeysPageRenderOptions): str
     ${renderPageHead({
       title: "Models & Keys",
       iconHtml: renderIcon("model", 24, "page-title-ico"),
-      headlineHtml: `${plural(opts.keys.length, "encrypted provider key", "encrypted provider keys")} and ${plural(opts.overrides.length, "trusted model override", "trusted model overrides")} stored globally on Bay. <span class="quiet-tail">Secrets never leave the server vault.</span>`,
+      headlineHtml: `${plural(opts.keys.length, "encrypted provider key", "encrypted provider keys")} and ${plural(opts.overrides.length, "trusted model override", "trusted model overrides")} stored globally on the Control Plane. <span class="quiet-tail">Secrets never leave the server vault.</span>`,
     })}
     <div class="board">
       <div class="board-col">

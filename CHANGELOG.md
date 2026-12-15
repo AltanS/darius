@@ -2,6 +2,14 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.169.1] - 2026-12-15
+
+Rollout: visual polish pass for the Lut Gholein v2 web UI.
+
+### Fixed
+
+- **Responsive mobile table, rail milestones, and title alignment (`src/v2/web/styles.ts`, `views.ts`, `client.ts`).** Kept the Workspaces table unclipped at 390px mobile width, compacted `Newest` milestone rows inside the right rail, aligned long milestone titles beside their flag icon instead of wrapping below it, and evenly spaced quick-map model buttons.
+
 ## [0.169.0] - 2026-12-15
 
 Rollout: Lut Gholein-native v2 Control Plane web UI and human approval resolution endpoint. No database migrations required.
