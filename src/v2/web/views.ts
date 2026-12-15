@@ -228,18 +228,18 @@ function renderDjinnTable(
     .map((d) => {
       const slug = wsSlugMap.get(d.workspaceId) ?? d.workspaceId;
       return `<tr>
-        <td>
+        <td class="cell-primary">
           <div class="cell-entity">${renderIcon("djinn", 15, "ico")}<a href="/v2/ui/w/${encodeURIComponent(slug)}?tab=djinns">${escapeHtml(d.title)}</a></div>
           <div class="mono muted small">${escapeHtml(d.role)} · ${escapeHtml(slug)}</div>
         </td>
-        <td>${renderStateMark(d.status)}</td>
-        <td class="mono small">${escapeHtml(d.harness)}${d.model === null ? "" : ` / ${escapeHtml(d.model)}`}</td>
-        <td class="mono small">${String(d.pendingMessages)}</td>
-        <td class="mono small">$${d.spendTodayUsd.toFixed(2)}</td>
+        <td data-label="State">${renderStateMark(d.status)}</td>
+        <td data-label="Runtime" class="mono small">${escapeHtml(d.harness)}${d.model === null ? "" : ` / ${escapeHtml(d.model)}`}</td>
+        <td data-label="Mailbox" class="mono small">${String(d.pendingMessages)}</td>
+        <td data-label="Today" class="mono small">$${d.spendTodayUsd.toFixed(2)}</td>
       </tr>`;
     })
     .join("");
-  return `<div class="tbl-wrap"><table class="tbl">
+  return `<div class="tbl-wrap"><table class="tbl tbl-cards">
     <thead><tr><th>Djinn</th><th>State</th><th>Runtime</th><th>Mailbox</th><th>Today</th></tr></thead>
     <tbody>${rows}</tbody>
   </table></div>`;
@@ -261,7 +261,7 @@ function renderMilestoneListRows(
       const hay = `M${String(m.number)} ${m.slug} ${m.title} ${m.summary} ${m.status}`;
       return `<a class="ms-row" data-ms-row data-ms-hay="${escapeHtml(hay)}" href="/v2/ui/w/${encodeURIComponent(wsSlug)}/milestones/${encodeURIComponent(m.slug)}">
         <span class="ms-num">M${String(m.number)}</span>
-        <span>
+        <span class="ms-body">
           <span class="ms-title block">${escapeHtml(m.title)}</span>
           <span class="ms-sum block">${escapeHtml(m.summary)}</span>
         </span>
@@ -353,7 +353,7 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
       return `<tr>
         <td>
           <div class="cell-entity">${renderWorkspaceBadge(ws)}<a href="/v2/ui/w/${encodeURIComponent(ws.slug)}">${escapeHtml(ws.displayName)}</a></div>
-          <div class="mono muted small">${escapeHtml(ws.slug)}</div>
+          <div class="mono muted small ws-slug-sub">${escapeHtml(ws.slug)}</div>
         </td>
         <td>${stateHtml}</td>
         <td>${msCell}</td>
@@ -369,7 +369,7 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
     </div>
     ${
       wsTableRows.length > 0
-        ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Workspace</th><th>Health</th><th>Open / All</th><th class="col-hide-sm">Isolation</th></tr></thead><tbody>${wsTableRows}</tbody></table></div>`
+        ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Workspace</th><th>Health</th><th class="nowrap">Open</th><th class="col-hide-sm">Isolation</th></tr></thead><tbody>${wsTableRows}</tbody></table></div>`
         : renderEmptyState("workspace", "No workspaces synced to the Control Plane yet.")
     }
   </section>`;
@@ -443,7 +443,7 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
       iconHtml: renderIcon("overview", 24, "page-title-ico"),
       metaHtml: `<span>Global Control Plane</span><span>Central scheduler</span>`,
       headlineHtml,
-      actionHtml: `<button type="button" class="act-btn" data-open-finder>${renderIcon("search", 14, "ico")}Find milestone</button>`,
+      actionHtml: `<button type="button" class="act-btn hide-mobile" data-open-finder>${renderIcon("search", 14, "ico")}Find milestone</button>`,
     })}
     ${needsYouSection}
     ${renderSectHead("Fleet", "workspace")}
@@ -522,7 +522,7 @@ export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
       <form class="form-grid" data-djinn-steer-form data-target="${escapeHtml(ws.slug)}">
         <div class="field">
           <label for="ws-steer-body">Instruction or question</label>
-          <input id="ws-steer-body" type="text" name="body" placeholder="Ask status, steer active work, or queue an ad-hoc check...">
+          <input id="ws-steer-body" type="text" name="body" placeholder="Ask status or steer active work...">
         </div>
         <div class="field">
           <label for="ws-steer-branch">Optional git branch</label>
@@ -630,7 +630,7 @@ export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
       iconHtml: renderWorkspaceBadge(ws),
       metaHtml: `<span class="mono">${escapeHtml(ws.slug)}</span><span>Isolation: ${escapeHtml(ws.defaultIsolation)}</span>`,
       headlineHtml,
-      actionHtml: `<button type="button" class="act-btn" data-open-finder>${renderIcon("search", 14, "ico")}Find milestone (/)</button>`,
+      actionHtml: `<button type="button" class="act-btn hide-mobile" data-open-finder>${renderIcon("search", 14, "ico")}Find milestone (/)</button>`,
     })}
     ${tabsHtml}
     ${bodyHtml}
@@ -640,6 +640,7 @@ export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
     title: ws.displayName,
     activeSection: "workspace",
     activeWorkspaceSlug: ws.slug,
+    activeWorkspaceTab: tab,
     workspaces: opts.workspaces,
     snapshot: opts.snapshot,
     finder: shellFinder,
@@ -751,7 +752,7 @@ export function renderMilestoneDetailHtml(opts: MilestoneDetailRenderOptions): s
       </div>
       <div class="page-head-row">
         <div class="page-title-wrap">${renderIcon("milestone", 24, "page-title-ico")}<h1 class="page-title">${escapeHtml(ms.title)}</h1></div>
-        <button type="button" class="act-btn" data-open-finder>${renderIcon("search", 14, "ico")}Switch milestone (/)</button>
+        <button type="button" class="act-btn hide-mobile" data-open-finder>${renderIcon("search", 14, "ico")}Switch milestone (/)</button>
       </div>
     </header>
     ${summaryCard}
@@ -765,6 +766,7 @@ export function renderMilestoneDetailHtml(opts: MilestoneDetailRenderOptions): s
     title: `M${String(ms.number)} ${ms.title}`,
     activeSection: "workspace",
     activeWorkspaceSlug: ws.slug,
+    activeWorkspaceTab: "milestones",
     workspaces: opts.workspaces,
     snapshot: opts.snapshot ?? EMPTY_SNAPSHOT,
     finder: shellFinder,
@@ -800,7 +802,7 @@ export function renderDjinnsPageHtml(opts: DjinnsPageRenderOptions): string {
           <div class="panel-head"><h2 class="panel-title">${renderIcon("waits", 15, "ico")}Steer a Master Djinn</h2></div>
           <form class="form-grid" data-djinn-steer-form>
             <div class="field"><label for="dj-target">Workspace</label><select id="dj-target" name="target">${wsOptions}</select></div>
-            <div class="field"><label for="dj-body">Message</label><input id="dj-body" type="text" name="body" placeholder="Check open milestones or summarize status..."></div>
+            <div class="field"><label for="dj-body">Message</label><input id="dj-body" type="text" name="body" placeholder="Check milestones or summarize status..."></div>
             <div class="field"><label for="dj-branch">Optional branch</label><input id="dj-branch" type="text" name="branchRef" placeholder="darius/feature-x"></div>
             <button type="submit" class="act-btn">Deliver to Mailbox</button>
             <div class="status-msg" data-msg></div>
@@ -842,16 +844,16 @@ export function renderWorkersPageHtml(opts: WorkersPageRenderOptions): string {
   const workersTable =
     opts.workers.length === 0
       ? renderEmptyState("machine", "No machine workers connected. Run darius-v2-worker on any Linux or NixOS host.")
-      : `<div class="tbl-wrap"><table class="tbl">
+      : `<div class="tbl-wrap"><table class="tbl tbl-cards">
           <thead><tr><th>Worker</th><th>Status</th><th>Sandbox Drivers</th><th>Protocol</th><th>Last Heartbeat</th></tr></thead>
           <tbody>${opts.workers
             .map(
               (w) => `<tr>
-                <td class="cell-entity">${renderIcon("machine", 15, "ico")}${escapeHtml(w.name)}</td>
-                <td>${renderStateMark(w.status)}</td>
-                <td class="mono small">${escapeHtml(w.drivers.join(", "))}</td>
-                <td class="mono small">v${String(w.protocolVersion)}</td>
-                <td>${renderRelTime(w.lastHeartbeatAt)}</td>
+                <td class="cell-primary"><div class="cell-entity">${renderIcon("machine", 15, "ico")}${escapeHtml(w.name)}</div></td>
+                <td data-label="Status">${renderStateMark(w.status)}</td>
+                <td data-label="Drivers" class="mono small">${escapeHtml(w.drivers.join(", "))}</td>
+                <td data-label="Protocol" class="mono small">v${String(w.protocolVersion)}</td>
+                <td data-label="Heartbeat">${renderRelTime(w.lastHeartbeatAt)}</td>
               </tr>`,
             )
             .join("")}</tbody>
@@ -860,19 +862,19 @@ export function renderWorkersPageHtml(opts: WorkersPageRenderOptions): string {
   const jobsTable =
     opts.jobs.length === 0
       ? renderEmptyState("schedule", "0 scheduled v2 jobs. Legacy v1 timers remain untouched during coexistence.")
-      : `<div class="tbl-wrap"><table class="tbl">
+      : `<div class="tbl-wrap"><table class="tbl tbl-cards">
           <thead><tr><th>Job</th><th>Workspace</th><th>State</th><th>Schedule</th><th>Failures</th><th>Next due</th></tr></thead>
           <tbody>${opts.jobs
             .map((j) => {
               const slug = wsSlugMap.get(j.workspaceId) ?? j.workspaceId;
               const st = j.blockedReason !== null ? "blocked" : j.paused ? "paused" : "schedule";
               return `<tr>
-                <td><div class="ms-title">${escapeHtml(j.title)}</div><div class="mono muted small">${escapeHtml(j.slug)} · ${escapeHtml(j.triggerKind)}</div></td>
-                <td class="mono small">${escapeHtml(slug)}</td>
-                <td>${renderStateMark(st)}</td>
-                <td class="mono small">${escapeHtml(j.scheduleCron ?? j.triggerKind)}</td>
-                <td class="mono small">${String(j.consecutiveSameFailures)}</td>
-                <td>${renderRelTime(j.nextDueAt)}</td>
+                <td class="cell-primary"><div class="ms-title">${escapeHtml(j.title)}</div><div class="mono muted small">${escapeHtml(j.slug)} · ${escapeHtml(j.triggerKind)}</div></td>
+                <td data-label="Workspace" class="mono small">${escapeHtml(slug)}</td>
+                <td data-label="State">${renderStateMark(st)}</td>
+                <td data-label="Schedule" class="mono small">${escapeHtml(j.scheduleCron ?? j.triggerKind)}</td>
+                <td data-label="Failures" class="mono small">${String(j.consecutiveSameFailures)}</td>
+                <td data-label="Next due">${renderRelTime(j.nextDueAt)}</td>
               </tr>`;
             })
             .join("")}</tbody>
@@ -915,16 +917,16 @@ export function renderModelsKeysPageHtml(opts: ModelsKeysPageRenderOptions): str
   const keysTable =
     opts.keys.length === 0
       ? renderEmptyState("key", "No API keys vaulted yet. Store a provider key to enable Djinn runs and live model discovery.")
-      : `<div class="tbl-wrap"><table class="tbl">
+      : `<div class="tbl-wrap"><table class="tbl tbl-cards">
           <thead><tr><th>Provider</th><th>Label</th><th>Scope</th><th>Budget</th><th>Updated</th></tr></thead>
           <tbody>${opts.keys
             .map(
               (k) => `<tr>
-                <td class="mono">${escapeHtml(k.provider)}</td>
-                <td>${escapeHtml(k.label)}</td>
-                <td class="mono small">${escapeHtml(k.workspaceId === null ? "global" : (wsSlugMap.get(k.workspaceId) ?? k.workspaceId))}</td>
-                <td class="mono small">${k.monthlyBudgetUsd === null ? "unset" : `$${String(k.monthlyBudgetUsd)}/mo`}</td>
-                <td>${renderRelTime(k.updatedAt)}</td>
+                <td data-label="Provider" class="mono">${escapeHtml(k.provider)}</td>
+                <td data-label="Label">${escapeHtml(k.label)}</td>
+                <td data-label="Scope" class="mono small">${escapeHtml(k.workspaceId === null ? "global" : (wsSlugMap.get(k.workspaceId) ?? k.workspaceId))}</td>
+                <td data-label="Budget" class="mono small">${k.monthlyBudgetUsd === null ? "unset" : `$${String(k.monthlyBudgetUsd)}/mo`}</td>
+                <td data-label="Updated">${renderRelTime(k.updatedAt)}</td>
               </tr>`,
             )
             .join("")}</tbody>
@@ -933,18 +935,18 @@ export function renderModelsKeysPageHtml(opts: ModelsKeysPageRenderOptions): str
   const overridesTable =
     opts.overrides.length === 0
       ? renderEmptyState("model", "No trusted model overrides configured. Neutral tiers auto-route to your vaulted providers.")
-      : `<div class="tbl-wrap"><table class="tbl">
+      : `<div class="tbl-wrap"><table class="tbl tbl-cards">
           <thead><tr><th>Requested</th><th>Target Model</th><th>Scope</th><th>Approved by</th><th></th></tr></thead>
           <tbody>${opts.overrides
             .map((o) => {
               const scope = o.workspaceId === null ? "global" : "workspace";
               const wsSlug = o.workspaceId === null ? "_global" : (wsSlugMap.get(o.workspaceId) ?? o.workspaceId);
               return `<tr>
-                <td class="mono">${escapeHtml(o.fromModel)}</td>
-                <td class="mono">${escapeHtml(o.toModel)}</td>
-                <td class="mono small">${escapeHtml(o.workspaceId === null ? "global" : wsSlug)}</td>
-                <td class="mono small muted">${escapeHtml(o.approvedBy)}</td>
-                <td><button type="button" class="act-btn-danger" data-delete-override data-from="${escapeHtml(o.fromModel)}" data-ws="${escapeHtml(wsSlug)}" data-scope="${scope}">Remove</button></td>
+                <td data-label="Requested" class="mono">${escapeHtml(o.fromModel)}</td>
+                <td data-label="Target" class="mono">${escapeHtml(o.toModel)}</td>
+                <td data-label="Scope" class="mono small">${escapeHtml(o.workspaceId === null ? "global" : wsSlug)}</td>
+                <td data-label="Approved by" class="mono small muted">${escapeHtml(o.approvedBy)}</td>
+                <td class="cell-actions"><button type="button" class="act-btn-danger" data-delete-override data-from="${escapeHtml(o.fromModel)}" data-ws="${escapeHtml(wsSlug)}" data-scope="${scope}">Remove</button></td>
               </tr>`;
             })
             .join("")}</tbody>
@@ -1055,11 +1057,13 @@ function renderMemoryExplorerPanel(
     <form id="memory-form">
       <div class="form-grid">
         <div class="field"><label for="memory-ws">Workspace</label><select id="memory-ws">${options}</select></div>
-        <button type="submit" class="act-btn">Run Read-Only Query</button>
       </div>
       <div class="field mt-10">
         <label for="memory-sql">SQL (SELECT / WITH only)</label>
         <textarea id="memory-sql" class="sql-box">SELECT * FROM v_trusted_rulings LIMIT 20</textarea>
+      </div>
+      <div class="form-grid mt-10">
+        <button type="submit" class="act-btn">Run Read-Only Query</button>
       </div>
     </form>
     <div class="status-msg" id="memory-msg"></div>

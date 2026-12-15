@@ -1,9 +1,10 @@
 /**
  * Responsive Lut Gholein shell for the darius v2 Control Plane web UI.
  *
- * Simplified chrome compared to v1:
- * - Desktop: one 248px fixed left sidebar with 5 flat fleet links + flat 1-level workspaces list.
- * - Mobile: one 54px sticky top bar + slide-out drawer (no second sticky HostStrip, no 6-tab bottom bar).
+ * Chrome:
+ * - Desktop (`>= 1024px`): one 248px fixed left sidebar with 5 flat fleet links + flat 1-level workspaces list.
+ * - Mobile (`< 1024px`): one 54px sticky top bar + slide-out Places drawer + fixed 5-tab bottom footer menu
+ *   (scope-aware: Fleet tabs at fleet level, Workspace tabs inside a workspace).
  * - Global `/` and `Cmd+K`/`Ctrl+K` Milestone Finder `<dialog>`.
  * - Server-rendered theme (`dark` | `light` | `system`) and density (`normal` | `compact`) attributes
  *   with zero inline `<script>` or `<style>` tags so strict CSP (`script-src 'self'; style-src 'self'`) holds.
@@ -13,12 +14,13 @@ import { VERSION } from "../../version.ts";
 import type { DashboardSnapshot, MilestoneFinderItem } from "../contracts/api.ts";
 import type { WorkspaceRecord } from "../control-plane/store.ts";
 import { escapeHtml, renderStateBadge, renderWorkspaceBadge, safeJsonScript } from "./atoms.ts";
-import { renderGem, renderIcon } from "./glyphs.ts";
+import { renderGem, renderIcon, type GlyphName } from "./glyphs.ts";
 
 export type UiTheme = "dark" | "light" | "system";
 export type UiDensity = "normal" | "compact";
 
 export type ActiveNavSection = "overview" | "djinns" | "workers" | "models" | "memory" | "workspace";
+export type ActiveWorkspaceTab = "overview" | "milestones" | "djinns" | "candles" | "memory";
 
 export interface FinderPayloadEntry {
   readonly wsSlug: string;
@@ -43,6 +45,7 @@ export interface ShellRenderOptions {
   readonly title: string;
   readonly activeSection: ActiveNavSection;
   readonly activeWorkspaceSlug?: string | null;
+  readonly activeWorkspaceTab?: ActiveWorkspaceTab;
   readonly workspaces: readonly WorkspaceRecord[];
   readonly snapshot: DashboardSnapshot;
   readonly finder: ShellFinderPayload;
@@ -93,6 +96,12 @@ export function toFinderEntries(
   }));
 }
 
+function renderTabLink(href: string, active: boolean, icon: GlyphName, label: string, badgeHtml = ""): string {
+  const on = active ? " on" : "";
+  const cur = active ? ` aria-current="page"` : "";
+  return `<a class="tab${on}" href="${href}"${cur}><span class="tab-ico-wrap">${renderIcon(icon, 20, "tab-ico")}${badgeHtml}</span><span class="tab-label">${escapeHtml(label)}</span></a>`;
+}
+
 export function renderShell(opts: ShellRenderOptions): string {
   const theme = opts.theme ?? "dark";
   const density = opts.density ?? "normal";
@@ -117,6 +126,58 @@ export function renderShell(opts: ShellRenderOptions): string {
     return `<a class="rail-item${on}" href="${href}"${cur}><span class="rail-item-l">${renderIcon(icon, 16, "rail-ico")}<span class="rail-label">${escapeHtml(label)}</span></span>${badgeHtml}</a>`;
   };
 
+  const activeWorkspace =
+    opts.activeSection === "workspace" && opts.activeWorkspaceSlug !== undefined && opts.activeWorkspaceSlug !== null
+      ? opts.workspaces.find((w) => w.slug === opts.activeWorkspaceSlug)
+      : undefined;
+
+  const otherNeeds =
+    activeWorkspace !== undefined
+      ? opts.workspaces.some(
+          (w) => w.slug !== activeWorkspace.slug && ((wsUrgent.get(w.id) ?? wsUrgent.get(w.slug) ?? 0) > 0),
+        )
+      : false;
+
+  const mbarLeftHtml =
+    activeWorkspace !== undefined
+      ? `<div class="mbar-left"><a class="mbar-gem" href="/v2/ui" aria-label="Fleet Overview">${renderGem(26)}</a><button type="button" class="mbar-scope" data-toggle-rail aria-label="Switch workspace or section"><span class="mbar-cap">Workspace</span><span class="mbar-now">${renderWorkspaceBadge(activeWorkspace)}<span class="mbar-now-name">${escapeHtml(activeWorkspace.displayName)}</span></span></button></div>`
+      : `<a class="mbar-brand" href="/v2/ui">${renderGem(26)}<span>darius</span></a>`;
+
+  let tabbarItemsHtml = "";
+  if (activeWorkspace !== undefined) {
+    const wsSlug = encodeURIComponent(activeWorkspace.slug);
+    const wsTab = opts.activeWorkspaceTab ?? "overview";
+    const wsLitCandles = opts.snapshot.litCandles.filter(
+      (c) => c.workspaceId === activeWorkspace.id || c.workspaceId === activeWorkspace.slug,
+    ).length;
+    const wsActiveDjinns = opts.snapshot.djinns.filter(
+      (d) =>
+        (d.workspaceId === activeWorkspace.id || d.workspaceId === activeWorkspace.slug) &&
+        (d.status === "running" || d.status === "waiting_human"),
+    ).length;
+    tabbarItemsHtml = [
+      renderTabLink(`/v2/ui/w/${wsSlug}`, wsTab === "overview", "overview", "Overview"),
+      renderTabLink(`/v2/ui/w/${wsSlug}?tab=milestones`, wsTab === "milestones", "milestone", "Milestones"),
+      renderTabLink(`/v2/ui/w/${wsSlug}?tab=djinns`, wsTab === "djinns", "djinn", "Djinns", renderStateBadge("running", wsActiveDjinns)),
+      renderTabLink(`/v2/ui/w/${wsSlug}?tab=candles`, wsTab === "candles", "candle", "Candles", renderStateBadge("lit", wsLitCandles)),
+      renderTabLink(`/v2/ui/w/${wsSlug}?tab=memory`, wsTab === "memory", "memory", "Memory"),
+    ].join("");
+  } else {
+    tabbarItemsHtml = [
+      renderTabLink("/v2/ui", opts.activeSection === "overview", "overview", "Overview", renderStateBadge("lit", urgentCount)),
+      renderTabLink("/v2/ui/djinns", opts.activeSection === "djinns", "djinn", "Djinns", renderStateBadge("running", activeDjinns)),
+      renderTabLink(
+        "/v2/ui/workers",
+        opts.activeSection === "workers",
+        "machine",
+        "Workers",
+        opts.snapshot.onlineWorkers > 0 ? renderStateBadge("online", opts.snapshot.onlineWorkers) : "",
+      ),
+      renderTabLink("/v2/ui/settings/models", opts.activeSection === "models", "model", "Models"),
+      renderTabLink("/v2/ui/memory", opts.activeSection === "memory", "memory", "Memory"),
+    ].join("");
+  }
+
   const wsRows = opts.workspaces
     .toSorted((a, b) => a.slug.localeCompare(b.slug))
     .map((ws) => {
@@ -135,7 +196,7 @@ export function renderShell(opts: ShellRenderOptions): string {
 <html lang="en" data-theme="${theme}" data-density="${density}">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>${escapeHtml(opts.title)} — darius</title>
   <link rel="stylesheet" href="/v2/ui/assets/app.css">
   <script src="/v2/ui/assets/app.js" defer></script>
@@ -143,10 +204,10 @@ export function renderShell(opts: ShellRenderOptions): string {
 <body>
 <div class="app">
   <header class="mbar">
-    <a class="mbar-brand" href="/v2/ui">${renderGem(24)}<span>darius</span></a>
+    ${mbarLeftHtml}
     <div class="mbar-actions">
-      <button type="button" class="icon-btn" data-open-finder aria-label="Find milestone">${renderIcon("search", 15, "ico")}</button>
-      <button type="button" class="icon-btn" data-toggle-rail aria-label="Open menu">${renderIcon("menu", 16, "ico")}</button>
+      <button type="button" class="icon-btn" data-open-finder aria-label="Find milestone">${renderIcon("search", 16, "ico")}</button>
+      <button type="button" class="icon-btn mbar-menu-btn" data-toggle-rail aria-label="Open menu">${renderIcon("menu", 16, "ico")}${otherNeeds ? `<i class="mbar-dot" aria-hidden="true"></i>` : ""}</button>
     </div>
   </header>
 
@@ -158,6 +219,7 @@ export function renderShell(opts: ShellRenderOptions): string {
       <div class="rail-tools">
         <button type="button" class="tool-btn" data-cycle-theme title="Switch theme (Dark / Papyrus / Auto)" aria-label="Switch theme">${renderIcon(theme === "light" ? "sun" : "moon", 15, "ico")}</button>
         <button type="button" class="tool-btn" data-toggle-density title="Toggle compact density" aria-label="Toggle density">${renderIcon("activity", 15, "ico")}</button>
+        <button type="button" class="tool-btn rail-close-btn" data-close-rail title="Close menu" aria-label="Close menu">${renderIcon("close", 16, "ico")}</button>
       </div>
     </div>
 
@@ -193,17 +255,21 @@ export function renderShell(opts: ShellRenderOptions): string {
     </div>
     ${opts.mainHtml}
   </main>
+
+  <nav class="tabbar" aria-label="Footer navigation">
+    ${tabbarItemsHtml}
+  </nav>
 </div>
 
 <dialog class="finder-dlg" id="milestone-finder" aria-label="Milestone Finder">
   <div class="finder-top">
     ${renderIcon("search", 16, "ico")}
-    <input class="finder-input" id="finder-input" type="search" placeholder="Search milestones in ${escapeHtml(opts.finder.scopeLabel)}..." autocomplete="off">
-    <button type="button" class="icon-btn" data-close-finder aria-label="Close">${renderIcon("close", 14, "ico")}</button>
+    <input class="finder-input" id="finder-input" type="search" placeholder="Search milestones..." autocomplete="off">
+    <button type="button" class="icon-btn" data-close-finder aria-label="Close">${renderIcon("close", 15, "ico")}</button>
   </div>
   <div class="finder-results" id="finder-results"></div>
   <div class="finder-foot">
-    <span>↑/↓ move · Enter open · Esc close</span>
+    <span class="finder-keys">↑/↓ move · Enter open · Esc close</span>
     <span>${escapeHtml(opts.finder.scopeLabel)}</span>
   </div>
 </dialog>

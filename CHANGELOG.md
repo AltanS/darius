@@ -2,6 +2,18 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.169.2] - 2026-12-15
+
+Rollout: restored v2 Lut Gholein bottom footer navigation and comprehensive mobile layout polish.
+
+### Added
+
+- **Scope-aware v2 mobile footer menu (`src/v2/web/shell.ts`, `styles.ts`).** Restored the fixed 5-tab Lut Gholein bottom navigation bar on mobile and tablet viewports (`< 1024px`) with safe-area bottom insets and active gold top rules. Shows Fleet destinations (`Overview`, `Djinns`, `Workers`, `Models`, `Memory`) at fleet level and Workspace sections (`Overview`, `Milestones`, `Djinns`, `Candles`, `Memory`) inside a workspace, replacing duplicate wrapped horizontal workspace tabs on small screens. Added a scope-aware mobile top bar showing the active workspace plus an explicit close button and `Escape` dismissal on the slide-out drawer.
+
+### Fixed
+
+- **Mobile space utilization and responsive cards (`src/v2/web/styles.ts`, `views.ts`, `client.ts`).** Converted milestone rows and Milestone Finder results into full-width two-row cards with clamped summaries on narrow viewports so long titles and descriptions never squeeze into narrow columns. Added card-stacked responsive tables (`.tbl-cards`) for Workers, Jobs, Djinns, Trusted Model Overrides, Vaulted Keys, and the Live Provider Catalog so zero columns clip sideways on mobile. Tightened mobile page and panel gutters, removed double borders on empty states inside panels, prevented icon compression in panel titles, stacked form fields full-width with 16px inputs to prevent iOS zoom, and placed the Memory SQL Run button below the query box.
+
 ## [0.169.1] - 2026-12-15
 
 Rollout: visual polish pass for the Lut Gholein v2 web UI.

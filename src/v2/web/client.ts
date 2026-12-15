@@ -40,7 +40,7 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
 
   // Mobile drawer
   const rail = document.getElementById("nav-rail");
-  const scrim = document.querySelector("[data-close-rail]");
+  const scrim = document.querySelector(".rail-scrim");
   const closeRail = () => {
     if (rail) rail.classList.remove("open");
     if (scrim) scrim.classList.remove("open");
@@ -52,7 +52,14 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
       scrim.classList.toggle("open", open);
     });
   });
-  if (scrim) scrim.addEventListener("click", closeRail);
+  document.querySelectorAll("[data-close-rail]").forEach((btn) => {
+    btn.addEventListener("click", closeRail);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && rail && rail.classList.contains("open")) {
+      closeRail();
+    }
+  });
   document.querySelectorAll("[data-reload-page]").forEach((btn) => {
     btn.addEventListener("click", () => window.location.reload());
   });
@@ -76,8 +83,8 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
       const href = "/v2/ui/w/" + encodeURIComponent(m.wsSlug) + "/milestones/" + encodeURIComponent(m.slug);
       return '<a class="finder-item" href="' + href + '">'
         + '<span class="ms-num">M' + esc(m.number) + '</span>'
-        + '<span><span class="ms-title">' + esc(m.title) + '</span><span class="ms-sum block">' + esc(m.summary) + '</span></span>'
-        + '<span class="muted mono">' + esc(m.wsSlug) + '</span>'
+        + '<span class="finder-body"><span class="ms-title">' + esc(m.title) + '</span><span class="ms-sum block">' + esc(m.summary) + '</span></span>'
+        + '<span class="muted mono finder-ws">' + esc(m.wsSlug) + '</span>'
         + '</a>';
     }).join("");
   };
@@ -363,14 +370,14 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
         continue;
       }
       html += '<div class="panel-head mt-10"><span class="panel-title">' + esc(p.provider) + '</span><span class="panel-count">' + esc(p.models.length) + ' models</span></div>';
-      html += '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Model ID</th><th>Tier</th><th>Context</th><th>Quick Map (Global)</th></tr></thead><tbody>';
+      html += '<div class="tbl-wrap"><table class="tbl tbl-cards"><thead><tr><th>Model ID</th><th>Tier</th><th>Context</th><th>Quick Map (Global)</th></tr></thead><tbody>';
       for (const m of p.models.slice(0, 24)) {
         const ctx = m.inputTokenLimit ? (m.inputTokenLimit >= 1000000 ? (m.inputTokenLimit / 1000000).toFixed(1) + "M" : Math.round(m.inputTokenLimit / 1000) + "k") : "-";
         html += '<tr>'
-          + '<td><div class="mono">' + esc(m.id) + '</div><div class="muted small">' + esc(m.displayName) + '</div></td>'
-          + '<td class="mono small">' + esc(m.tier) + '</td>'
-          + '<td class="mono small">' + esc(ctx) + '</td>'
-          + '<td><div class="btn-group"><button type="button" class="act-btn-quiet" data-quick-map="balanced" data-model="' + esc(m.id) + '">Default</button>'
+          + '<td class="cell-primary"><div class="mono">' + esc(m.id) + '</div><div class="muted small">' + esc(m.displayName) + '</div></td>'
+          + '<td data-label="Tier" class="mono small">' + esc(m.tier) + '</td>'
+          + '<td data-label="Context" class="mono small">' + esc(ctx) + '</td>'
+          + '<td class="cell-actions"><div class="btn-group"><button type="button" class="act-btn-quiet" data-quick-map="balanced" data-model="' + esc(m.id) + '">Default</button>'
           + '<button type="button" class="act-btn-quiet" data-quick-map="fast" data-model="' + esc(m.id) + '">Fast</button>'
           + '<button type="button" class="act-btn-quiet" data-quick-map="sonnet" data-model="' + esc(m.id) + '">Remap sonnet</button></div></td>'
           + '</tr>';

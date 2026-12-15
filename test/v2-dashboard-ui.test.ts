@@ -160,6 +160,9 @@ test("Lut Gholein v2 UI routes enforce auth, strict CSP, static assets, XSS esca
   assert.ok(cssText.includes(':root[data-theme="light"]'));
   assert.ok(cssText.includes("border-radius: 0"));
   assert.ok(cssText.includes('font-family: "Cinzel"'));
+  assert.ok(cssText.includes(".tabbar"));
+  assert.ok(cssText.includes(".tbl-cards"));
+  assert.ok(cssText.includes("env(safe-area-inset-bottom)"));
 
   const jsRes = await handleControlPlaneRequest({ ...baseReq, method: "GET", path: "/v2/ui/assets/app.js" }, deps);
   assert.equal(jsRes.status, 200);
@@ -187,6 +190,9 @@ test("Lut Gholein v2 UI routes enforce auth, strict CSP, static assets, XSS esca
   const fleetHtml = fleet.rawBody ?? "";
   assert.ok(fleetHtml.includes('data-theme="light" data-density="compact"'));
   assert.ok(fleetHtml.includes('class="gem"'));
+  assert.ok(fleetHtml.includes('class="tabbar"'));
+  assert.ok(fleetHtml.includes('class="tab on" href="/v2/ui"'));
+  assert.ok(fleetHtml.includes('href="/v2/ui/settings/models"'));
   assert.ok(fleetHtml.includes("worker-1"));
   assert.ok(fleetHtml.includes("Push release branch"));
   assert.ok(!fleetHtml.includes("<script>alert(1)</script>"));
@@ -212,7 +218,10 @@ test("Lut Gholein v2 UI routes enforce auth, strict CSP, static assets, XSS esca
 
   const wsMsRes = await handleControlPlaneRequest({ ...baseReq, method: "GET", path: "/v2/ui/w/darius?tab=milestones" }, deps);
   assert.equal(wsMsRes.status, 200);
-  assert.ok((wsMsRes.rawBody ?? "").includes('id="ws-ms-filter"'));
+  const wsMsHtml = wsMsRes.rawBody ?? "";
+  assert.ok(wsMsHtml.includes('id="ws-ms-filter"'));
+  assert.ok(wsMsHtml.includes('class="tab on" href="/v2/ui/w/darius?tab=milestones"'));
+  assert.ok(wsMsHtml.includes('href="/v2/ui/w/darius?tab=candles"'));
 
   // Milestone detail renders plain top summary card BEFORE specs section + safe AST Markdown.
   const detailRes = await handleControlPlaneRequest(
@@ -227,6 +236,7 @@ test("Lut Gholein v2 UI routes enforce auth, strict CSP, static assets, XSS esca
   assert.ok(specsPos > summaryPos);
   assert.ok(detailHtml.includes("1 of 1 checks verified"));
   assert.ok(detailHtml.includes("<strong>bold</strong>"));
+  assert.ok(detailHtml.includes('class="tab on" href="/v2/ui/w/darius?tab=milestones"'));
   assert.ok(!detailHtml.includes("<script>bad()</script>"));
   assert.ok(detailHtml.includes("&lt;script&gt;bad()&lt;/script&gt;"));
 });
