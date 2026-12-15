@@ -225,6 +225,33 @@ test("Lut Gholein v2 UI routes enforce auth, strict CSP, static assets, XSS esca
   assert.ok(wsMsHtml.includes('class="tab on" href="/v2/ui/w/darius?tab=milestones"'));
   assert.ok(wsMsHtml.includes('href="/v2/ui/w/darius?tab=candles"'));
 
+  // Workspace Djinns tab renders unified textarea chat composer, hidden optional branch row, and compact roster.
+  const wsDjRes = await handleControlPlaneRequest({ ...baseReq, method: "GET", path: "/v2/ui/w/darius?tab=djinns" }, deps);
+  assert.equal(wsDjRes.status, 200);
+  const wsDjHtml = wsDjRes.rawBody ?? "";
+  assert.ok(wsDjHtml.includes('class="dj-composer"'));
+  assert.ok(wsDjHtml.includes('data-branch-row hidden'));
+  assert.ok(wsDjHtml.includes('class="dj-roster"'));
+  assert.ok(wsDjHtml.includes('data-chat-starter='));
+
+  // Empty-Djinn workspace Overview renders calm first-Djinn onboarding instead of an empty chat form.
+  deps.store.upsertWorkspace({
+    id: "ws_empty",
+    slug: "empty-ws",
+    displayName: "Empty Workspace",
+    defaultIsolation: "container",
+    iconKind: null,
+    iconValue: null,
+    dailySpendCap: null,
+    createdAt: "2026-12-15T00:00:00Z",
+  });
+  const emptyWsRes = await handleControlPlaneRequest({ ...baseReq, method: "GET", path: "/v2/ui/w/empty-ws" }, deps);
+  assert.equal(emptyWsRes.status, 200);
+  const emptyWsHtml = emptyWsRes.rawBody ?? "";
+  assert.ok(emptyWsHtml.includes("Create your first Djinn"));
+  assert.ok(emptyWsHtml.includes("Learn how Djinns work"));
+  assert.ok(!emptyWsHtml.includes("data-djinn-steer-form"));
+
   // Milestone detail renders plain top summary card BEFORE specs section + safe AST Markdown.
   const detailRes = await handleControlPlaneRequest(
     { ...baseReq, method: "GET", path: "/v2/ui/w/darius/milestones/M3-v2" },

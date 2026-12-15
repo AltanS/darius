@@ -2,6 +2,19 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.171.0] - 2026-12-15
+
+Rollout: redesigned Workspace Overview, First-Djinn onboarding, and dedicated Lut Gholein Djinn chat composer.
+
+### Added
+
+- **First-Djinn onboarding and starter prompts (`src/v2/web/views.ts`, `client.ts`, `styles.ts`).** Workspaces with zero woken Djinns now prioritize `Last worked on` milestones on `Overview` and show a calm `Create your first Djinn` card with an expandable `Learn how Djinns work` guide instead of an empty chat and branch form. Empty Djinn chat threads display one-click starter prompt chips.
+- **Unified Lut Gholein chat composer and live Markdown rendering (`src/v2/web/views.ts`, `client.ts`, `styles.ts`).** Replaced the side-by-side message/branch form with a full-width auto-growing `<textarea>` (`Enter` sends, `Shift+Enter` adds a newline), docked gold `Send` button, and a hidden `+ Branch` toggle below the input. Upgraded live client reply rendering to construct safe DOM nodes for headings, bullet and numbered lists, fenced code blocks, bold, italic, and inline code.
+
+### Fixed
+
+- **Workspace Overview vs Djinns desk layout (`src/v2/web/views.ts`, `styles.ts`).** Moved Task Djinn branch handoff forms off `Overview` and onto the `Djinns` tab right rail, gave the `Djinns` tab a tall (`62dvh`) conversation pane with a thin sandstone scrollbar and distinct Operator vs Master Djinn turns, and replaced the cramped right-rail 5-column Djinn table with a compact vertical Djinn roster.
+
 ## [0.170.3] - 2026-12-15
 
 Rollout: preserve `djinn.reply` event kinds across PostgreSQL restarts.

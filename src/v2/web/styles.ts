@@ -1270,52 +1270,206 @@ dialog.finder-dlg::backdrop { background: var(--scrim); }
 .ws-filter-input { width: min(420px, 100%); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
-/* Master Djinn Conversation Thread */
+.mt-0 { margin-top: 0; }
+.mb-0 { margin-bottom: 0; }
+
+/* Master Djinn Conversation Thread & Chat Composer */
+.dj-head-right { display: inline-flex; align-items: center; gap: 10px; }
+.dj-chat-panel { display: flex; flex-direction: column; gap: 12px; }
 .dj-thread {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  max-height: 460px;
+  gap: 12px;
+  max-height: 440px;
   overflow-y: auto;
-  padding: 4px 0 8px;
+  padding: 6px 4px 10px 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-sand) transparent;
 }
-.dj-thread-empty { padding: 10px 12px; border: 1px dashed var(--color-sand); background: var(--color-deep); }
-.dj-turn {
-  padding: 10px 12px;
+.dj-thread-tall { min-height: 240px; max-height: 62dvh; }
+.dj-thread::-webkit-scrollbar { width: 6px; }
+.dj-thread::-webkit-scrollbar-track { background: transparent; }
+.dj-thread::-webkit-scrollbar-thumb { background: var(--color-sand); }
+.dj-welcome {
+  padding: 14px 16px;
   background: var(--color-deep);
   border: 1px solid var(--color-sand);
-  border-left: 3px solid var(--color-sand-hi);
 }
-.dj-turn-operator { border-left-color: var(--color-gold); }
-.dj-turn-djinn { border-left-color: var(--color-sand-hi); }
-.dj-turn-head {
+.dj-welcome-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  margin-bottom: 8px;
+  color: var(--color-gold-hi);
+  font-size: 14px;
+}
+.dj-turn {
+  padding: 11px 14px;
+  background: var(--color-deep);
+  border: 1px solid var(--color-sand);
+  max-width: min(94%, 72ch);
+}
+.dj-turn-operator {
+  align-self: flex-end;
+  max-width: min(84%, 58ch);
+  background: color-mix(in srgb, var(--color-gold) 9%, var(--color-surface));
+  border-color: color-mix(in srgb, var(--color-gold) 45%, var(--color-sand));
+  border-left: 2px solid var(--color-gold);
+}
+.dj-turn-djinn {
+  align-self: flex-start;
+  width: 100%;
+  border-left: 2px solid var(--color-sand-hi);
+}
+.dj-turn-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   margin-bottom: 6px;
 }
-.dj-turn-role { font-weight: 600; font-size: 13px; color: var(--color-parchment); }
-.dj-turn-zone {
-  padding: 1px 6px;
-  border: 1px solid var(--color-sand);
+.dj-turn-role {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
   color: var(--color-muted);
-  font-size: 11px;
 }
-.dj-turn-time { margin-left: auto; }
+.dj-turn-operator .dj-turn-role { color: var(--color-gold-hi); }
+.dj-turn-time { font-size: 12px; }
 .dj-turn-body {
   white-space: pre-wrap;
   word-break: break-word;
   font-size: 14px;
-  line-height: 1.5;
+  line-height: 1.55;
   color: var(--color-parchment);
 }
 .dj-turn-body-md { white-space: normal; }
 .dj-turn-body-md .md { font-size: 14px; line-height: 1.55; max-width: none; }
 .dj-turn-body-md .md > :first-child { margin-top: 0; }
 .dj-turn-body-md .md > :last-child { margin-bottom: 0; }
-.dj-turn-meta { margin-top: 6px; }
-.dj-thinking { font-style: italic; color: var(--color-gold-hi); }
+.dj-turn-body-md .md ul,
+.dj-turn-body-md .md ol { margin: 6px 0; padding-left: 18px; }
+.dj-turn-body-md .md li { margin: 4px 0; }
+.dj-turn-meta { margin-top: 8px; font-size: 11px; color: var(--color-faint); }
+.dj-thinking {
+  font-style: italic;
+  color: var(--color-gold-hi);
+  border-style: dashed;
+}
+
+/* Unified Chat Composer (no competing branch box beside the input) */
+.dj-composer {
+  display: flex;
+  flex-direction: column;
+  background: var(--color-night);
+  border: 1px solid var(--color-sand);
+}
+.dj-composer:focus-within { border-color: var(--color-gold); }
+.dj-composer-ws {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--color-deep);
+}
+.dj-composer-ws select { width: 100%; border-color: var(--color-sand); }
+.dj-composer-input {
+  width: 100%;
+  min-height: 54px;
+  max-height: 180px;
+  padding: 10px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--color-parchment);
+  resize: none;
+  font-size: 15px;
+  line-height: 1.45;
+}
+.dj-composer-input:focus { outline: none; border: 0; }
+.dj-branch-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--color-deep);
+  color: var(--color-muted);
+}
+.dj-branch-row[hidden] { display: none; }
+.dj-branch-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 4px 6px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+.dj-branch-input:focus { outline: none; border: 0; }
+.dj-composer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--color-deep);
+}
+.dj-composer-tools { display: inline-flex; align-items: center; gap: 10px; }
+.dj-composer-submit { display: inline-flex; align-items: center; gap: 10px; margin-left: auto; }
+.dj-inline-msg { margin-top: 0; }
+.dj-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  background: transparent;
+  color: var(--color-muted);
+  border: 1px solid var(--color-sand);
+  font-size: 12px;
+  cursor: pointer;
+}
+.dj-pill-btn:hover,
+.dj-pill-btn.active { border-color: var(--color-gold); color: var(--color-gold-hi); }
+
+/* Compact right-rail Djinn roster & Overview preview */
+.dj-roster { display: flex; flex-direction: column; gap: 8px; }
+.dj-roster-item {
+  padding: 10px 12px;
+  background: var(--color-deep);
+  border: 1px solid var(--line-soft);
+}
+.dj-roster-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.dj-roster-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+.dj-rail-fold { margin-bottom: 0; border: 0; background: transparent; }
+.dj-rail-fold > summary { padding: 4px 2px; }
+.dj-rail-fold > .fold-body { padding: 12px 0 0; }
+.dj-preview {
+  padding: 11px 14px;
+  background: var(--color-deep);
+  border: 1px solid var(--line-soft);
+  border-left: 2px solid var(--color-sand-hi);
+}
+@media (max-width: 640px) {
+  .dj-thread-tall { min-height: 200px; max-height: 54dvh; }
+  .dj-turn { max-width: 100%; }
+  .dj-turn-operator { max-width: 92%; }
+  .dj-composer-input { font-size: 16px; min-height: 48px; }
+  .dj-branch-input { font-size: 16px; min-height: 36px; }
+}
 
 /* Expandable worker repository list (keeps worker cards compact when dozens of repos are discovered) */
 .repo-fold summary {

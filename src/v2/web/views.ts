@@ -230,6 +230,94 @@ function renderDjinnAttention(djinn: DashboardDjinnSummary, wsSlugMap: ReadonlyM
   });
 }
 
+function resolveDjinnDisplayTitle(
+  d: DashboardDjinnSummary,
+  wsNameMap?: ReadonlyMap<string, string>,
+): string {
+  const wsName = wsNameMap?.get(d.workspaceId);
+  if (d.role === "master" && wsName !== undefined && d.title === `Master Djinn (${d.workspaceId})`) {
+    return `Master Djinn (${wsName})`;
+  }
+  return d.title;
+}
+
+function renderDjinnRosterCompact(
+  djinns: readonly DashboardDjinnSummary[],
+  wsSlug: string,
+  wsNameMap: ReadonlyMap<string, string>,
+): string {
+  if (djinns.length === 0) {
+    return `<div class="dj-roster-empty muted small">
+      <p class="mt-0">No Djinn has woken in this workspace yet. Send a message on the left to wake its Master Djinn.</p>
+      <p class="mono small muted mb-0">Terminal: <code>darius console</code> then <code>/ws ${escapeHtml(wsSlug)}</code></p>
+    </div>`;
+  }
+  const items = djinns
+    .map((d) => {
+      const title = resolveDjinnDisplayTitle(d, wsNameMap);
+      const subParts = [d.role, d.harness];
+      if (d.model !== null && d.model.length > 0) subParts.push(d.model);
+      return `<div class="dj-roster-item">
+        <div class="dj-roster-top">
+          <span class="cell-entity">${renderIcon("djinn", 14, "ico")}<span>${escapeHtml(title)}</span></span>
+          ${renderStateMark(d.status)}
+        </div>
+        <div class="dj-roster-meta mono small muted">
+          <span>${escapeHtml(subParts.join(" · "))}</span>
+          <span>$${d.spendTodayUsd.toFixed(2)} today</span>
+        </div>
+      </div>`;
+    })
+    .join("");
+  return `<div class="dj-roster">${items}</div>`;
+}
+
+function renderDjinnGuideFold(wsSlug: string): string {
+  return `<details class="fold mt-10">
+    <summary><span>${renderIcon("djinn", 14, "ico")} Learn how Djinns work</span></summary>
+    <div class="fold-body small">
+      <p class="mt-0"><strong>Master Djinn:</strong> One durable agent per workspace running on the Control Plane. Ask it about milestones, specs, DuckDB memory, Candles, or online workers.</p>
+      <p><strong>Task Djinns:</strong> Ephemeral sandboxed agents spawned on a <code>darius/...</code> git branch when code edits or tests are needed. They commit outside the sandbox and never merge <code>main</code>.</p>
+      <p class="mb-0"><strong>From terminal:</strong> Run <code>darius console</code>, pick <code>/ws ${escapeHtml(wsSlug)}</code>, and type any message.</p>
+    </div>
+  </details>`;
+}
+
+function renderDjinnComposerHtml(opts: {
+  readonly target: string;
+  readonly textareaId: string;
+  readonly placeholder?: string;
+  readonly showWorkspaceSelect?: boolean;
+  readonly workspaceOptionsHtml?: string;
+}): string {
+  const targetAttr = opts.showWorkspaceSelect === true ? "" : ` data-target="${escapeHtml(opts.target)}"`;
+  const wsPicker =
+    opts.showWorkspaceSelect === true && opts.workspaceOptionsHtml !== undefined
+      ? `<div class="dj-composer-ws"><label class="sr-only" for="dj-target">Workspace</label><select id="dj-target" name="target">${opts.workspaceOptionsHtml}</select></div>`
+      : "";
+  const placeholder = opts.placeholder ?? "Message Master Djinn... (Enter to send, Shift+Enter for new line)";
+  return `<form class="dj-composer" data-djinn-steer-form${targetAttr}>
+    ${wsPicker}
+    <label class="sr-only" for="${escapeHtml(opts.textareaId)}">Message Master Djinn</label>
+    <textarea id="${escapeHtml(opts.textareaId)}" class="dj-composer-input" name="body" rows="2" placeholder="${escapeHtml(placeholder)}"></textarea>
+    <div class="dj-branch-row" data-branch-row hidden>
+      ${renderIcon("branch", 14, "ico")}
+      <input type="text" class="dj-branch-input" name="branchRef" placeholder="Optional branch ref (for example darius/fix-auth)" aria-label="Optional git branch">
+      <button type="button" class="tool-btn" data-clear-branch title="Remove branch" aria-label="Remove branch">${renderIcon("close", 13, "ico")}</button>
+    </div>
+    <div class="dj-composer-bar">
+      <div class="dj-composer-tools">
+        <button type="button" class="dj-pill-btn" data-toggle-branch>${renderIcon("branch", 13, "ico")}<span>Branch</span></button>
+        <span class="dj-composer-hint muted small hide-mobile">Enter to send</span>
+      </div>
+      <div class="dj-composer-submit">
+        <span class="status-msg dj-inline-msg" data-msg></span>
+        <button type="submit" class="act-btn">Send</button>
+      </div>
+    </div>
+  </form>`;
+}
+
 function renderDjinnTable(
   djinns: readonly DashboardDjinnSummary[],
   wsSlugMap: ReadonlyMap<string, string>,
@@ -238,17 +326,13 @@ function renderDjinnTable(
   if (djinns.length === 0) {
     return renderEmptyState(
       "djinn",
-      "No durable Djinns are active yet. Speak to any workspace Master Djinn to wake it.",
+      "No durable Djinns have woken yet. Open any workspace or send a starter message to wake your first Master Djinn.",
     );
   }
   const rows = djinns
     .map((d) => {
       const slug = wsSlugMap.get(d.workspaceId) ?? d.workspaceId;
-      const wsName = wsNameMap?.get(d.workspaceId);
-      const displayTitle =
-        d.role === "master" && wsName !== undefined && d.title === `Master Djinn (${d.workspaceId})`
-          ? `Master Djinn (${wsName})`
-          : d.title;
+      const displayTitle = resolveDjinnDisplayTitle(d, wsNameMap);
       return `<tr>
         <td class="cell-primary">
           <div class="cell-entity">${renderIcon("djinn", 15, "ico")}<a href="/v2/ui/w/${encodeURIComponent(slug)}?tab=djinns">${escapeHtml(displayTitle)}</a></div>
@@ -509,20 +593,41 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
   });
 }
 
-function renderDjinnThreadHtml(items: readonly DjinnThreadItem[] | undefined, target: string): string {
+function renderDjinnThreadHtml(
+  items: readonly DjinnThreadItem[] | undefined,
+  target: string,
+  opts?: { readonly tall?: boolean; readonly workspaceName?: string },
+): string {
   const list = items ?? [];
+  const wsLabel = opts?.workspaceName ?? target;
+  const starters = [
+    "What milestones are open in this workspace?",
+    "Which machine workers are online and ready for this repo?",
+    "Check lit Candles and recent memory events.",
+  ];
+  const emptyHtml = `<div class="dj-welcome">
+    <div class="dj-welcome-head">${renderIcon("djinn", 18, "ico")}<strong>Wake your Master Djinn</strong></div>
+    <p class="muted small mt-0">No conversation in ${escapeHtml(wsLabel)} yet. Send a message below or pick a starter prompt to wake its Master Djinn.</p>
+    <div class="chip-row">
+      ${starters.map((s) => `<button type="button" class="chip" data-chat-starter="${escapeHtml(s)}">${escapeHtml(s)}</button>`).join("")}
+    </div>
+    ${renderDjinnGuideFold(target)}
+  </div>`;
+
   const cards =
     list.length === 0
-      ? `<div class="dj-thread-empty muted small">No messages yet. Ask the Master Djinn about milestones, memory, Candles, or workers.</div>`
+      ? emptyHtml
       : list
           .map((item) => {
-            const roleClass = item.role === "operator" ? "dj-turn-operator" : "dj-turn-djinn";
-            const roleLabel = item.role === "operator" ? "Operator" : item.role === "system" ? "System" : "Master Djinn";
+            const isOp = item.role === "operator";
+            const roleClass = isOp ? "dj-turn-operator" : "dj-turn-djinn";
+            const roleLabel = isOp ? "You" : item.role === "system" ? "System" : "Master Djinn";
             const metaParts: string[] = [];
             if (item.model !== null && item.model.length > 0) metaParts.push(item.model);
-            if (item.costUsd !== null && item.costUsd > 0) metaParts.push(`$${item.costUsd.toFixed(4)}`);
             if (item.toolsUsed.length > 0) metaParts.push(`${String(item.toolsUsed.length)} tool${item.toolsUsed.length === 1 ? "" : "s"}`);
+            if (item.costUsd !== null && item.costUsd > 0) metaParts.push(`$${item.costUsd.toFixed(4)}`);
             if (item.branchRef !== null && item.branchRef.length > 0) metaParts.push(`branch: ${item.branchRef}`);
+            if (!isOp && item.zone.length > 0) metaParts.push(item.zone);
             const metaHtml =
               metaParts.length > 0
                 ? `<div class="dj-turn-meta mono small muted">${escapeHtml(metaParts.join(" · "))}</div>`
@@ -533,8 +638,7 @@ function renderDjinnThreadHtml(items: readonly DjinnThreadItem[] | undefined, ta
                 : `<div class="dj-turn-body">${escapeHtml(item.body)}</div>`;
             return `<article class="dj-turn ${roleClass}">
               <div class="dj-turn-head">
-                <span class="dj-turn-role">${escapeHtml(roleLabel)}</span>
-                <span class="dj-turn-zone mono small">${escapeHtml(item.zone)}</span>
+                <span class="dj-turn-role">${isOp ? "" : renderIcon("djinn", 13, "ico")}${escapeHtml(roleLabel)}</span>
                 <span class="dj-turn-time small muted">${renderRelTime(item.createdAt)}</span>
               </div>
               ${bodyHtml}
@@ -542,7 +646,8 @@ function renderDjinnThreadHtml(items: readonly DjinnThreadItem[] | undefined, ta
             </article>`;
           })
           .join("");
-  return `<div class="dj-thread" data-djinn-thread data-target="${escapeHtml(target)}">${cards}</div>`;
+  const tallCls = opts?.tall === true ? " dj-thread-tall" : "";
+  return `<div class="dj-thread${tallCls}" data-djinn-thread data-target="${escapeHtml(target)}" data-ws-name="${escapeHtml(wsLabel)}">${cards}</div>`;
 }
 
 /** 2. Workspace Desk (`/v2/ui/w/:ws`). */
@@ -588,37 +693,37 @@ export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
         ? ""
         : `${renderSectHead("Needs you", "candle")}<div class="att-list">${attention.join("")}</div>`;
 
-    const speakPanel = `<section class="panel">
-      <div class="panel-head">
-        <h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Speak to Master Djinn</h2>
-        <span class="panel-count">${escapeHtml(ws.slug)}</span>
-      </div>
-      ${renderDjinnThreadHtml((opts.masterThread ?? []).slice(-6), ws.slug)}
-      <form class="form-grid mt-14" data-djinn-steer-form data-target="${escapeHtml(ws.slug)}">
-        <div class="field">
-          <label for="ws-steer-body">Instruction or question</label>
-          <input id="ws-steer-body" type="text" name="body" placeholder="Ask status or steer active work...">
-        </div>
-        <div class="field">
-          <label for="ws-steer-branch">Optional git branch</label>
-          <input id="ws-steer-branch" type="text" name="branchRef" placeholder="darius/my-branch">
-        </div>
-        <button type="submit" class="act-btn">Send to Djinn</button>
-        <div class="status-msg" data-msg></div>
-      </form>
-      <details class="fold mt-14">
-        <summary><span>${renderIcon("branch", 14, "ico")} Hand off a git branch to a new Task Djinn</span></summary>
-        <div class="fold-body">
-          <form class="form-grid" data-handoff-form data-ws="${escapeHtml(ws.slug)}">
-            <div class="field"><label>Task title</label><input type="text" name="title" placeholder="Finish API tests"></div>
-            <div class="field"><label>Branch ref</label><input type="text" name="branchRef" placeholder="darius/api-tests"></div>
-            <div class="field"><label>Note</label><input type="text" name="note" placeholder="Run full check and report back"></div>
-            <button type="submit" class="act-btn">Spawn Task Djinn</button>
-            <div class="status-msg" data-msg></div>
-          </form>
-        </div>
-      </details>
-    </section>`;
+    const masterDjinn = wsDjinns.find((d) => d.role === "master") ?? wsDjinns[0] ?? null;
+    const latestReply = (opts.masterThread ?? []).toReversed().find((m) => m.role === "djinn") ?? null;
+    const djinnTabHref = `/v2/ui/w/${encodeURIComponent(ws.slug)}?tab=djinns`;
+
+    const djinnOverviewPanel =
+      masterDjinn === null
+        ? `<section class="panel">
+            <div class="panel-head">
+              <h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Master Djinn</h2>
+              <span class="panel-count">Not woken yet</span>
+            </div>
+            <p class="small muted mt-0">No Djinn has woken in ${escapeHtml(ws.displayName)} yet. Wake its Master Djinn to inspect milestones, query memory, manage Candles, or hand off branch work.</p>
+            <div class="btn-group">
+              <a class="act-btn" href="${djinnTabHref}">${renderIcon("djinn", 14, "ico")}Create your first Djinn</a>
+            </div>
+            ${renderDjinnGuideFold(ws.slug)}
+          </section>`
+        : `<section class="panel">
+            <div class="panel-head">
+              <h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Master Djinn</h2>
+              <div class="dj-head-right">${renderStateMark(masterDjinn.status)}<a class="act-btn" href="${djinnTabHref}">Open chat</a></div>
+            </div>
+            ${
+              latestReply !== null
+                ? `<div class="dj-preview">
+                    <div class="dj-turn-body dj-turn-body-md">${renderMarkdown(latestReply.body)}</div>
+                    <div class="dj-turn-meta mono small muted">${renderRelTime(latestReply.createdAt)}${latestReply.model !== null ? ` · ${escapeHtml(latestReply.model)}` : ""}</div>
+                  </div>`
+                : `<p class="small muted mt-0 mb-0">Master Djinn is ready. Open chat to ask about milestones, memory, or workers.</p>`
+            }
+          </section>`;
 
     const recentMs = `<section class="panel">
       <div class="panel-head">
@@ -650,10 +755,11 @@ export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
       ${needsHtml}
       <div class="board mt-14">
         <div class="board-col">
-          ${speakPanel}
           ${recentMs}
+          ${masterDjinn !== null ? djinnOverviewPanel : ""}
         </div>
         <div class="board-col">
+          ${masterDjinn === null ? djinnOverviewPanel : ""}
           ${wsFacts}
           ${newestMs}
         </div>
@@ -679,32 +785,40 @@ export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
       </div>
       ${groupedHtml.length > 0 ? groupedHtml : renderEmptyState("milestone", "No milestones imported for this workspace yet.")}`;
   } else if (tab === "djinns") {
+    const wsNameMap = buildWorkspaceNameMap(opts.workspaces);
+    const masterDjinn = wsDjinns.find((d) => d.role === "master") ?? null;
     bodyHtml = `<div class="board">
       <div class="board-col">
-        <section class="panel">
+        <section class="panel dj-chat-panel">
           <div class="panel-head">
-            <h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Master Djinn Thread</h2>
-            <span class="panel-count">${escapeHtml(ws.slug)}</span>
+            <h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Master Djinn</h2>
+            <div class="dj-head-right">${masterDjinn !== null ? renderStateMark(masterDjinn.status) : `<span class="panel-count">Not woken yet</span>`}</div>
           </div>
-          ${renderDjinnThreadHtml(opts.masterThread, ws.slug)}
-          <form class="form-grid mt-14" data-djinn-steer-form data-target="${escapeHtml(ws.slug)}">
-            <div class="field">
-              <label for="ws-dj-steer-body">Instruction or question</label>
-              <input id="ws-dj-steer-body" type="text" name="body" placeholder="Ask status or steer active work...">
-            </div>
-            <div class="field">
-              <label for="ws-dj-steer-branch">Optional git branch</label>
-              <input id="ws-dj-steer-branch" type="text" name="branchRef" placeholder="darius/my-branch">
-            </div>
-            <button type="submit" class="act-btn">Send to Djinn</button>
-            <div class="status-msg" data-msg></div>
-          </form>
+          ${renderDjinnThreadHtml(opts.masterThread, ws.slug, { tall: true, workspaceName: ws.displayName })}
+          ${renderDjinnComposerHtml({ target: ws.slug, textareaId: "ws-dj-steer-body" })}
         </section>
       </div>
       <div class="board-col">
         <section class="panel">
-          <div class="panel-head"><h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Workspace Djinns</h2></div>
-          ${renderDjinnTable(wsDjinns, wsSlugMap, buildWorkspaceNameMap(opts.workspaces))}
+          <div class="panel-head">
+            <h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Workspace Djinns</h2>
+            <span class="panel-count">${String(wsDjinns.length)}</span>
+          </div>
+          ${renderDjinnRosterCompact(wsDjinns, ws.slug, wsNameMap)}
+        </section>
+        <section class="panel">
+          <details class="fold dj-rail-fold">
+            <summary><span>${renderIcon("branch", 14, "ico")} Hand off a git branch to a Task Djinn</span></summary>
+            <div class="fold-body">
+              <form class="form-grid" data-handoff-form data-ws="${escapeHtml(ws.slug)}">
+                <div class="field"><label>Task title</label><input type="text" name="title" placeholder="Finish API tests"></div>
+                <div class="field"><label>Branch ref</label><input type="text" name="branchRef" placeholder="darius/api-tests"></div>
+                <div class="field"><label>Instructions</label><input type="text" name="note" placeholder="Run full check and report back"></div>
+                <button type="submit" class="act-btn">Spawn Task Djinn</button>
+                <div class="status-msg" data-msg></div>
+              </form>
+            </div>
+          </details>
         </section>
       </div>
     </div>`;
@@ -881,7 +995,8 @@ export function renderDjinnsPageHtml(opts: DjinnsPageRenderOptions): string {
   const wsSlugMap = buildWorkspaceSlugMap(opts.workspaces);
   const wsNameMap = buildWorkspaceNameMap(opts.workspaces);
   const sortedWs = opts.workspaces.toSorted((a, b) => a.slug.localeCompare(b.slug));
-  const selectedSlug = opts.selectedThreadWorkspace ?? sortedWs[0]?.slug ?? "";
+  const selectedWs = sortedWs.find((w) => w.slug === opts.selectedThreadWorkspace) ?? sortedWs[0] ?? null;
+  const selectedSlug = selectedWs?.slug ?? "";
   const wsOptions = sortedWs
     .map((w) => {
       const sel = w.slug === selectedSlug ? " selected" : "";
@@ -893,10 +1008,26 @@ export function renderDjinnsPageHtml(opts: DjinnsPageRenderOptions): string {
     ${renderPageHead({
       title: "Djinns",
       iconHtml: renderIcon("djinn", 24, "page-title-ico"),
-      headlineHtml: `${plural(opts.snapshot.djinns.length, "durable Djinn", "durable Djinns")} registered across the fleet. <span class="quiet-tail">Steer any Master Djinn or hand off a git branch at any time.</span>`,
+      headlineHtml:
+        opts.snapshot.djinns.length === 0
+          ? `No durable Djinns have woken yet. <span class="quiet-tail">Pick any workspace below and send a message to wake your first Master Djinn.</span>`
+          : `${plural(opts.snapshot.djinns.length, "durable Djinn", "durable Djinns")} registered across the fleet. <span class="quiet-tail">Chat with any workspace Master Djinn or hand off a git branch.</span>`,
     })}
     <div class="board">
       <div class="board-col">
+        <section class="panel dj-chat-panel">
+          <div class="panel-head">
+            <h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Master Djinn Chat</h2>
+            <span class="panel-count">${escapeHtml(selectedWs?.displayName ?? "Select workspace")}</span>
+          </div>
+          ${renderDjinnThreadHtml(opts.masterThread, selectedSlug, { tall: true, workspaceName: selectedWs?.displayName ?? selectedSlug })}
+          ${renderDjinnComposerHtml({
+            target: selectedSlug,
+            textareaId: "dj-body",
+            showWorkspaceSelect: true,
+            workspaceOptionsHtml: wsOptions,
+          })}
+        </section>
         <section class="panel">
           <div class="panel-head"><h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Active &amp; Idle Djinns</h2></div>
           ${renderDjinnTable(opts.snapshot.djinns, wsSlugMap, wsNameMap)}
@@ -904,18 +1035,8 @@ export function renderDjinnsPageHtml(opts: DjinnsPageRenderOptions): string {
       </div>
       <div class="board-col">
         <section class="panel">
-          <div class="panel-head"><h2 class="panel-title">${renderIcon("waits", 15, "ico")}Steer a Master Djinn</h2></div>
-          ${renderDjinnThreadHtml(opts.masterThread, selectedSlug)}
-          <form class="form-grid mt-14" data-djinn-steer-form>
-            <div class="field"><label for="dj-target">Workspace</label><select id="dj-target" name="target">${wsOptions}</select></div>
-            <div class="field"><label for="dj-body">Message</label><input id="dj-body" type="text" name="body" placeholder="Check milestones or status..."></div>
-            <div class="field"><label for="dj-branch">Optional branch</label><input id="dj-branch" type="text" name="branchRef" placeholder="darius/feature-x"></div>
-            <button type="submit" class="act-btn">Deliver to Mailbox</button>
-            <div class="status-msg" data-msg></div>
-          </form>
-        </section>
-        <section class="panel">
           <div class="panel-head"><h2 class="panel-title">${renderIcon("branch", 15, "ico")}Branch Handoff</h2></div>
+          <p class="small muted mt-0">Spawn an isolated Task Djinn on a non-main <code>darius/...</code> branch on an online machine worker.</p>
           <form class="form-grid" data-handoff-form>
             <div class="field"><label for="ho-ws">Workspace</label><select id="ho-ws" name="workspace">${wsOptions}</select></div>
             <div class="field"><label for="ho-title">Task title</label><input id="ho-title" type="text" name="title" placeholder="Verify migration parity"></div>
@@ -924,6 +1045,10 @@ export function renderDjinnsPageHtml(opts: DjinnsPageRenderOptions): string {
             <button type="submit" class="act-btn">Spawn Task Djinn</button>
             <div class="status-msg" data-msg></div>
           </form>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2 class="panel-title">${renderIcon("djinn", 15, "ico")}How Djinns Work</h2></div>
+          ${renderDjinnGuideFold(selectedSlug || "darius")}
         </section>
       </div>
     </div>

@@ -227,10 +227,10 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
     });
   });
 
-  // Inline Djinn Steering + Live Thread Polling
+  // Inline Djinn Chat Composer + Safe Markdown Renderer + Live Thread Polling
   function appendFormattedInline(parent, text) {
     const str = String(text || "");
-    const pattern = /(\`[^\`]+\`|\\*\\*[^*]+\\*\\*)/g;
+    const pattern = /(\`[^\`]+\`|\\*\\*[^*]+\\*\\*|\\*[^*]+\\*)/g;
     let last = 0;
     let m = pattern.exec(str);
     while (m !== null) {
@@ -244,6 +244,10 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
         const strong = document.createElement("strong");
         strong.textContent = tok.slice(2, -2);
         parent.appendChild(strong);
+      } else if (tok.startsWith("*") && tok.endsWith("*") && tok.length > 2) {
+        const em = document.createElement("em");
+        em.textContent = tok.slice(1, -1);
+        parent.appendChild(em);
       } else {
         parent.appendChild(document.createTextNode(tok));
       }
@@ -253,51 +257,142 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
     if (last < str.length) parent.appendChild(document.createTextNode(str.slice(last)));
   }
 
+  function buildSafeMarkdownDom(text) {
+    const wrap = document.createElement("div");
+    wrap.className = "md";
+    const lines = String(text || "").replaceAll("\\r\\n", "\\n").split("\\n");
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (line.trim() === "") { i += 1; continue; }
+      if (line.trimStart().startsWith("\`\`\`")) {
+        i += 1;
+        const codeLines = [];
+        while (i < lines.length && !lines[i].trimStart().startsWith("\`\`\`")) {
+          codeLines.push(lines[i]);
+          i += 1;
+        }
+        if (i < lines.length) i += 1;
+        const pre = document.createElement("pre");
+        const code = document.createElement("code");
+        code.textContent = codeLines.join("\\n");
+        pre.appendChild(code);
+        wrap.appendChild(pre);
+        continue;
+      }
+      const hMatch = /^(#{1,4})\\s+(.+)$/.exec(line.trim());
+      if (hMatch) {
+        const tag = "h" + Math.min(4, Math.max(2, hMatch[1].length + 1));
+        const h = document.createElement(tag);
+        appendFormattedInline(h, hMatch[2]);
+        wrap.appendChild(h);
+        i += 1;
+        continue;
+      }
+      if (/^[-*]\\s+/.test(line.trim())) {
+        const ul = document.createElement("ul");
+        while (i < lines.length && /^[-*]\\s+/.test(lines[i].trim())) {
+          const li = document.createElement("li");
+          appendFormattedInline(li, lines[i].trim().replace(/^[-*]\\s+/, ""));
+          ul.appendChild(li);
+          i += 1;
+        }
+        wrap.appendChild(ul);
+        continue;
+      }
+      if (/^\\d+\\.\\s+/.test(line.trim())) {
+        const ol = document.createElement("ol");
+        while (i < lines.length && /^\\d+\\.\\s+/.test(lines[i].trim())) {
+          const li = document.createElement("li");
+          appendFormattedInline(li, lines[i].trim().replace(/^\\d+\\.\\s+/, ""));
+          ol.appendChild(li);
+          i += 1;
+        }
+        wrap.appendChild(ol);
+        continue;
+      }
+      const paraLines = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() !== "" &&
+        !lines[i].trimStart().startsWith("\`\`\`") &&
+        !/^(#{1,4})\\s+/.test(lines[i].trim()) &&
+        !/^[-*]\\s+/.test(lines[i].trim()) &&
+        !/^\\d+\\.\\s+/.test(lines[i].trim())
+      ) {
+        paraLines.push(lines[i]);
+        i += 1;
+      }
+      const p = document.createElement("p");
+      for (let j = 0; j < paraLines.length; j += 1) {
+        if (j > 0) p.appendChild(document.createElement("br"));
+        appendFormattedInline(p, paraLines[j]);
+      }
+      wrap.appendChild(p);
+    }
+    return wrap;
+  }
+
+  function renderWelcomeBlock(container) {
+    const wsName = container.getAttribute("data-ws-name") || container.getAttribute("data-target") || "this workspace";
+    const welcome = document.createElement("div");
+    welcome.className = "dj-welcome";
+    const head = document.createElement("div");
+    head.className = "dj-welcome-head";
+    const strong = document.createElement("strong");
+    strong.textContent = "Wake your Master Djinn";
+    head.appendChild(strong);
+    welcome.appendChild(head);
+    const p = document.createElement("p");
+    p.className = "muted small mt-0";
+    p.textContent = "No conversation in " + wsName + " yet. Send a message below or pick a starter prompt.";
+    welcome.appendChild(p);
+    const chipRow = document.createElement("div");
+    chipRow.className = "chip-row";
+    const starters = [
+      "What milestones are open in this workspace?",
+      "Which machine workers are online and ready for this repo?",
+      "Check lit Candles and recent memory events.",
+    ];
+    for (const s of starters) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip";
+      btn.setAttribute("data-chat-starter", s);
+      btn.textContent = s;
+      chipRow.appendChild(btn);
+    }
+    welcome.appendChild(chipRow);
+    container.appendChild(welcome);
+  }
+
   function renderThreadItems(container, items) {
     if (!container) return;
     container.textContent = "";
     if (!items || items.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "dj-thread-empty muted small";
-      empty.textContent = "No messages yet. Ask the Master Djinn about milestones, memory, Candles, or workers.";
-      container.appendChild(empty);
+      renderWelcomeBlock(container);
       return;
     }
     for (const item of items) {
+      const isOp = item.role === "operator";
       const art = document.createElement("article");
-      art.className = "dj-turn " + (item.role === "operator" ? "dj-turn-operator" : "dj-turn-djinn");
+      art.className = "dj-turn " + (isOp ? "dj-turn-operator" : "dj-turn-djinn");
       const head = document.createElement("div");
       head.className = "dj-turn-head";
       const roleEl = document.createElement("span");
       roleEl.className = "dj-turn-role";
-      roleEl.textContent = item.role === "operator" ? "Operator" : item.role === "system" ? "System" : "Master Djinn";
-      const zoneEl = document.createElement("span");
-      zoneEl.className = "dj-turn-zone mono small";
-      zoneEl.textContent = item.zone || "untrusted";
+      roleEl.textContent = isOp ? "You" : item.role === "system" ? "System" : "Master Djinn";
       const timeEl = document.createElement("span");
       timeEl.className = "dj-turn-time small muted";
       timeEl.textContent = item.createdAt ? new Date(item.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
       head.appendChild(roleEl);
-      head.appendChild(zoneEl);
       head.appendChild(timeEl);
       art.appendChild(head);
 
       const bodyDiv = document.createElement("div");
       bodyDiv.className = item.role === "djinn" ? "dj-turn-body dj-turn-body-md" : "dj-turn-body";
       if (item.role === "djinn") {
-        const mdWrap = document.createElement("div");
-        mdWrap.className = "md";
-        const paragraphs = String(item.body || "").split(/\\n\\n+/);
-        for (const para of paragraphs) {
-          const p = document.createElement("p");
-          const lines = para.split("\\n");
-          for (let i = 0; i < lines.length; i += 1) {
-            if (i > 0) p.appendChild(document.createElement("br"));
-            appendFormattedInline(p, lines[i]);
-          }
-          mdWrap.appendChild(p);
-        }
-        bodyDiv.appendChild(mdWrap);
+        bodyDiv.appendChild(buildSafeMarkdownDom(item.body || ""));
       } else {
         bodyDiv.textContent = item.body || "";
       }
@@ -305,11 +400,12 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
 
       const metaParts = [];
       if (item.model) metaParts.push(item.model);
-      if (typeof item.costUsd === "number" && item.costUsd > 0) metaParts.push("$" + item.costUsd.toFixed(4));
       if (Array.isArray(item.toolsUsed) && item.toolsUsed.length > 0) {
         metaParts.push(item.toolsUsed.length + (item.toolsUsed.length === 1 ? " tool" : " tools"));
       }
+      if (typeof item.costUsd === "number" && item.costUsd > 0) metaParts.push("$" + item.costUsd.toFixed(4));
       if (item.branchRef) metaParts.push("branch: " + item.branchRef);
+      if (!isOp && item.zone) metaParts.push(item.zone);
       if (metaParts.length > 0) {
         const metaDiv = document.createElement("div");
         metaDiv.className = "dj-turn-meta mono small muted";
@@ -321,18 +417,74 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
     container.scrollTop = container.scrollHeight;
   }
 
-  // Auto-scroll server-rendered threads to the newest reply and sync when switching workspace target.
+  // Auto-scroll server-rendered threads to the newest reply.
   document.querySelectorAll("[data-djinn-thread]").forEach((el) => {
     el.scrollTop = el.scrollHeight;
   });
+
+  // Optional branch toggle, textarea auto-grow, Enter-to-send, and starter prompt chips.
+  document.querySelectorAll("[data-djinn-steer-form]").forEach((form) => {
+    const bodyEl = form.querySelector("[name=body]");
+    const branchRow = form.querySelector("[data-branch-row]");
+    const branchInput = form.querySelector("[name=branchRef]");
+    const toggleBtn = form.querySelector("[data-toggle-branch]");
+    const clearBtn = form.querySelector("[data-clear-branch]");
+
+    if (toggleBtn && branchRow) {
+      toggleBtn.addEventListener("click", () => {
+        const show = branchRow.hidden;
+        branchRow.hidden = !show;
+        toggleBtn.classList.toggle("active", show);
+        if (show && branchInput) branchInput.focus();
+      });
+    }
+    if (clearBtn && branchRow) {
+      clearBtn.addEventListener("click", () => {
+        if (branchInput) branchInput.value = "";
+        branchRow.hidden = true;
+        if (toggleBtn) toggleBtn.classList.remove("active");
+      });
+    }
+    if (bodyEl && bodyEl.tagName === "TEXTAREA") {
+      const resize = () => {
+        bodyEl.style.height = "auto";
+        bodyEl.style.height = Math.min(180, Math.max(54, bodyEl.scrollHeight)) + "px";
+      };
+      bodyEl.addEventListener("input", resize);
+      bodyEl.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+          e.preventDefault();
+          form.requestSubmit();
+        }
+      });
+    }
+  });
+
+  // Delegate clicks on starter prompt chips (works for both SSR and dynamically switched threads).
+  document.addEventListener("click", (e) => {
+    const chip = e.target && e.target.closest ? e.target.closest("[data-chat-starter]") : null;
+    if (!chip) return;
+    const text = chip.getAttribute("data-chat-starter") || "";
+    const panel = chip.closest(".panel");
+    const form = panel ? panel.querySelector("[data-djinn-steer-form]") : null;
+    const bodyEl = form ? form.querySelector("[name=body]") : null;
+    if (!form || !bodyEl || !text) return;
+    bodyEl.value = text;
+    form.requestSubmit();
+  });
+
   const djTargetSelect = document.getElementById("dj-target");
   if (djTargetSelect) {
     djTargetSelect.addEventListener("change", async () => {
       const panel = djTargetSelect.closest(".panel");
       const threadEl = panel ? panel.querySelector("[data-djinn-thread]") : null;
       const slug = djTargetSelect.value;
+      const optLabel = djTargetSelect.options[djTargetSelect.selectedIndex]?.textContent || slug;
+      const panelCount = panel ? panel.querySelector(".panel-count") : null;
+      if (panelCount) panelCount.textContent = optLabel.split(" (")[0] || slug;
       if (!threadEl || !slug) return;
       threadEl.setAttribute("data-target", slug);
+      threadEl.setAttribute("data-ws-name", optLabel.split(" (")[0] || slug);
       const res = await fetch("/v2/djinns/" + encodeURIComponent(slug) + "/thread?limit=50").catch(() => null);
       if (!res || !res.ok) return;
       const data = await res.json().catch(() => null);
@@ -346,9 +498,13 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
       const target = form.getAttribute("data-target") || (form.querySelector("[name=target]")?.value || "");
       const bodyEl = form.querySelector("[name=body]");
       const branchEl = form.querySelector("[name=branchRef]");
+      const submitBtn = form.querySelector("button[type=submit]");
       const msg = form.querySelector("[data-msg]");
       const body = bodyEl ? bodyEl.value.trim() : "";
-      if (!target || !body) { setMsg(msg, "Select a target and write a message.", "err"); return; }
+      if (!target || !body) { setMsg(msg, "Write a message first.", "err"); return; }
+
+      const branchVal = branchEl && branchEl.value.trim() ? branchEl.value.trim() : null;
+      if (submitBtn) submitBtn.disabled = true;
 
       const panel = form.closest(".panel");
       const threadEl = panel ? panel.querySelector("[data-djinn-thread]") : null;
@@ -360,11 +516,15 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
 
       const out = await apiJson("/v2/djinns/" + encodeURIComponent(target) + "/messages", "POST", {
         body,
-        branchRef: branchEl && branchEl.value.trim() ? branchEl.value.trim() : null,
+        branchRef: branchVal,
       });
+      if (submitBtn) submitBtn.disabled = false;
       if (!out.ok) { setMsg(msg, out.json.error || ("HTTP " + out.status), "err"); return; }
-      if (bodyEl) bodyEl.value = "";
-      setMsg(msg, "Master Djinn is thinking...", "ok");
+      if (bodyEl) {
+        bodyEl.value = "";
+        if (bodyEl.tagName === "TEXTAREA") bodyEl.style.height = "54px";
+      }
+      setMsg(msg, "Thinking...", "ok");
 
       if (threadEl) {
         const optimistic = beforeJson && Array.isArray(beforeJson.messages) ? beforeJson.messages.slice() : [];
@@ -372,7 +532,7 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
           role: "operator",
           zone: "trusted",
           body,
-          branchRef: branchEl && branchEl.value.trim() ? branchEl.value.trim() : null,
+          branchRef: branchVal,
           createdAt: new Date().toISOString(),
         });
         renderThreadItems(threadEl, optimistic);
@@ -394,11 +554,11 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
           const djinnCount = data.messages.filter((m) => m.role === "djinn").length;
           if (djinnCount > prevDjinnCount) {
             if (threadEl) renderThreadItems(threadEl, data.messages);
-            setMsg(msg, "Reply received.", "ok");
+            setMsg(msg, "", "");
             return;
           }
         }
-        setMsg(msg, "Message delivered. Reload to check for delayed replies.", "ok");
+        setMsg(msg, "Delivered. Reload for delayed replies.", "ok");
       };
       void poll();
     });
