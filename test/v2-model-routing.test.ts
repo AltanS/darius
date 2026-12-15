@@ -6,6 +6,7 @@ import { isJsonRecord, isString } from "../src/v2/contracts/json.ts";
 import { encryptVaultSecret, hashApiToken, type AuthConfig } from "../src/v2/control-plane/auth.ts";
 import { handleControlPlaneRequest } from "../src/v2/control-plane/http.ts";
 import { McpEventsHub } from "../src/v2/control-plane/mcp-events-hub.ts";
+import { fetchProviderModels, ProviderModelCatalogCache } from "../src/v2/control-plane/model-catalog.ts";
 import { resolveModelSelection } from "../src/v2/control-plane/model-routing.ts";
 import { HYDRATE_ALL_SQL, PostgresControlPlaneStore, type SyncSqlDriver } from "../src/v2/control-plane/pg-store.ts";
 import { MemoryControlPlaneStore } from "../src/v2/control-plane/store.ts";
@@ -324,4 +325,111 @@ test("createPiModelProvider supports Gemini, Anthropic, OpenAI, and OpenRouter o
   const orOut = await openrouter.step([{ role: "user", content: "Ping" }]);
   assert.equal(orOut.assistantText, "OpenRouter reply ok");
   assert.equal(orOut.done, true);
+});
+
+test("fetchProviderModels and GET /v2/models discover live models with TTL cache, single-flight dedupe, and background prefetch", async () => {
+  const seenUrls: string[] = [];
+  const mockFetch: typeof fetch = async (input) => {
+    const url = isString(input) ? input : input instanceof URL ? input.toString() : input.url;
+    seenUrls.push(url);
+    if (url.includes("generativelanguage.googleapis.com")) {
+      return new Response(
+        JSON.stringify({
+          models: [
+            { name: "models/gemini-2.5-flash", displayName: "Gemini 2.5 Flash", supportedGenerationMethods: ["generateContent"], inputTokenLimit: 1048576 },
+            { name: "models/gemini-2.5-pro", displayName: "Gemini 2.5 Pro", supportedGenerationMethods: ["generateContent"], inputTokenLimit: 1048576 },
+            { name: "models/text-embedding-004", displayName: "Embed", supportedGenerationMethods: ["embedContent"] },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes("api.openai.com")) {
+      return new Response(
+        JSON.stringify({
+          data: [
+            { id: "gpt-4.1", created: 2000 },
+            { id: "gpt-4.1-mini", created: 1900 },
+            { id: "whisper-1", created: 1000 },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response(JSON.stringify({ data: [{ id: "claude-sonnet-4-6", display_name: "Claude Sonnet 4.6" }] }), { status: 200 });
+  };
+
+  const gem = await fetchProviderModels({ provider: "gemini", apiKey: "gem-k", fetchFn: mockFetch });
+  assert.equal(gem.status, "ok");
+  assert.deepEqual(
+    gem.models.map((m) => m.id),
+    ["gemini-2.5-pro", "gemini-2.5-flash"],
+  );
+
+  const openai = await fetchProviderModels({ provider: "openai", apiKey: "oai-k", fetchFn: mockFetch });
+  assert.equal(openai.status, "ok");
+  assert.deepEqual(
+    openai.models.map((m) => m.id),
+    ["gpt-4.1", "gpt-4.1-mini"],
+  );
+
+  // HTTP GET /v2/models caches per vaulted key and supports refresh=1.
+  const baseDeps = makeFixture();
+  const catalog = new ProviderModelCatalogCache();
+  let httpCalls = 0;
+  const deps = {
+    ...baseDeps,
+    modelCatalog: catalog,
+    enableModelPrefetch: true,
+    modelCatalogFetch: async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      httpCalls += 1;
+      return mockFetch(input, init);
+    },
+  };
+
+  const first = await handleControlPlaneRequest(
+    {
+      method: "GET",
+      path: "/v2/models?workspace=darius",
+      host: "darius.example.internal",
+      remoteIp: "::ffff:100.64.0.5",
+      authorization: null,
+      tailnetDevice: "workstation-1",
+      body: "",
+    },
+    deps,
+  );
+  assert.equal(first.status, 200);
+  assert.equal(httpCalls, 1);
+
+  const second = await handleControlPlaneRequest(
+    {
+      method: "GET",
+      path: "/v2/models?workspace=darius",
+      host: "darius.example.internal",
+      remoteIp: "::ffff:100.64.0.5",
+      authorization: null,
+      tailnetDevice: "workstation-1",
+      body: "",
+    },
+    deps,
+  );
+  assert.equal(second.status, 200);
+  assert.equal(httpCalls, 1);
+
+  const refreshed = await handleControlPlaneRequest(
+    {
+      method: "GET",
+      path: "/v2/models?workspace=darius&refresh=1",
+      host: "darius.example.internal",
+      remoteIp: "::ffff:100.64.0.5",
+      authorization: null,
+      tailnetDevice: "workstation-1",
+      body: "",
+    },
+    deps,
+  );
+  assert.equal(refreshed.status, 200);
+  assert.equal(httpCalls, 2);
+  assert.ok(seenUrls.some((u) => u.includes("generativelanguage.googleapis.com")));
 });

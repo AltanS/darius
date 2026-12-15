@@ -147,7 +147,12 @@ export function describeConcreteModel(rawModel: string): ConcreteModelDescriptio
     return { provider: "anthropic", canonicalModel: rawModel.trim(), openRouterModel: `anthropic/${rawModel.trim()}`, tier };
   }
   if (key.startsWith("gemini")) {
-    const tier: ModelTier = key.includes("flash") ? "fast" : "balanced";
+    const tier: ModelTier =
+      key.includes("thinking") || key.includes("ultra")
+        ? "deep"
+        : key.includes("flash") || key.includes("lite")
+          ? "fast"
+          : "balanced";
     return { provider: "gemini", canonicalModel: rawModel.trim(), openRouterModel: `google/${rawModel.trim()}`, tier };
   }
   if (key.startsWith("gpt") || key.startsWith("o1") || key.startsWith("o3") || key.startsWith("o4")) {
@@ -175,14 +180,18 @@ function findApplicableOverride(
   candidate: string,
 ): ModelOverrideRecord | null {
   const norm = candidate.trim().toLowerCase();
-  const wsMatch = overrides.find(
-    (o) => o.workspaceId === workspaceId && o.fromModel.trim().toLowerCase() === norm,
-  );
-  if (wsMatch !== undefined) return wsMatch;
-  const globalMatch = overrides.find(
-    (o) => o.workspaceId === null && o.fromModel.trim().toLowerCase() === norm,
-  );
-  return globalMatch ?? null;
+  const candidates = norm === "default" ? ["default", "balanced"] : [norm];
+  for (const target of candidates) {
+    const wsMatch = overrides.find(
+      (o) => o.workspaceId === workspaceId && o.fromModel.trim().toLowerCase() === target,
+    );
+    if (wsMatch !== undefined) return wsMatch;
+    const globalMatch = overrides.find(
+      (o) => o.workspaceId === null && o.fromModel.trim().toLowerCase() === target,
+    );
+    if (globalMatch !== undefined) return globalMatch;
+  }
+  return null;
 }
 
 function suggestRemaps(

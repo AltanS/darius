@@ -1,5 +1,6 @@
 /**
- * Interactive `darius console` TUI shell (agy-style slash commands + Djinn chat).
+ * Interactive `darius console` TUI shell (agy-style slash commands, searchable
+ * arrow-key pickers, live provider model discovery, and Djinn chat).
  * Pure command execution sits in `executeConsoleLine` so every flow is testable
  * without a real TTY; `runConsole` owns terminal raw-mode prompts and cleanup.
  */
@@ -27,17 +28,42 @@ import {
   createHttpConsoleBackend,
   type ConsoleBackend,
   type RemoteKeySummary,
+  type RemoteModelOverrideSummary,
+  type RemoteWorkspaceSummary,
 } from "./http-backend.ts";
+import {
+  pickAuthKeyTarget,
+  runInteractiveCandlesMenu,
+  runInteractiveModelMenu,
+  runInteractiveModelSelect,
+  runInteractiveWorkspaceSwitcher,
+  runPostKeyModelWizard,
+  type InteractiveFlowContext,
+} from "./interactive.ts";
+import {
+  createAnsiStyle,
+  formatTokenCount,
+  promptSelectOnTty,
+  promptTextOnTty,
+  renderBoxCard,
+  withTtySpinner,
+  type BannerRow,
+  type PromptSelectOptions,
+} from "./tui-ui.ts";
 
 export { createHttpConsoleBackend } from "./http-backend.ts";
 export type {
   ConsoleBackend,
   DeleteRemoteModelOverrideInput,
   DeleteRemoteModelOverrideOutput,
+  FetchAvailableModelsInput,
+  FetchAvailableModelsOutput,
+  RemoteDiscoveredModel,
   RemoteKeySummary,
   RemoteModelOverrideSummary,
   RemoteModelResolveInput,
   RemoteModelResolveOutput,
+  RemoteProviderModelCatalog,
   RemoteSuggestedRemap,
   RemoteWorkspaceSummary,
   SaveRemoteKeyInput,
@@ -45,10 +71,25 @@ export type {
   SaveRemoteModelOverrideInput,
   SaveRemoteModelOverrideOutput,
 } from "./http-backend.ts";
+export {
+  createSelectMenuState,
+  getFilteredOptions,
+  renderBoxCard,
+  renderSelectMenuFrame,
+  stepSelectMenu,
+  stripAnsi,
+  type PromptSelectOptions,
+  type SelectMenuState,
+  type SelectOption,
+} from "./tui-ui.ts";
 
 export interface ConsoleSessionContext {
   config: ConsoleConfig;
   readonly promptSecret: (label: string) => Promise<string | null>;
+  readonly promptSelect?: (opts: PromptSelectOptions) => Promise<string | null>;
+  readonly promptText?: (label: string, defaultValue?: string) => Promise<string | null>;
+  readonly withSpinner?: <T>(message: string, work: () => Promise<T>) => Promise<T>;
+  readonly interactive?: boolean;
   readonly saveConfig: (cfg: ConsoleConfig) => { readonly ok: boolean; readonly error?: string };
   readonly saveSecret: (slot: string, secret: string) => void;
   readonly removeSecret: (slot: string) => boolean;
@@ -122,6 +163,27 @@ export function processMaskedInputChunk(state: MaskedInputState, text: string): 
   }
 }
 
+function toInteractiveFlow(ctx: ConsoleSessionContext): InteractiveFlowContext | null {
+  if (ctx.promptSelect === undefined) return null;
+  const promptSelect = ctx.promptSelect;
+  const promptText = ctx.promptText ?? (async () => null);
+  const withSpinner = ctx.withSpinner ?? (async <T>(_msg: string, work: () => Promise<T>): Promise<T> => work());
+  return {
+    get config() {
+      return ctx.config;
+    },
+    set config(next: ConsoleConfig) {
+      ctx.config = next;
+    },
+    backend: ctx.backend,
+    promptSecret: ctx.promptSecret,
+    promptSelect,
+    promptText,
+    withSpinner,
+    saveConfig: ctx.saveConfig,
+  };
+}
+
 function formatKeyLine(key: RemoteKeySummary): string {
   const scope = key.workspaceId ?? "global";
   const budget = key.monthlyBudgetUsd === null ? "" : `  budget=$${String(key.monthlyBudgetUsd)}/mo`;
@@ -132,7 +194,57 @@ function formatStatus(
   cfg: ConsoleConfig,
   dash: DashboardSnapshot | null,
   remoteKeys: readonly RemoteKeySummary[] | null,
+  workspaces: readonly RemoteWorkspaceSummary[] | null,
+  overrides: readonly RemoteModelOverrideSummary[] | null,
+  interactive: boolean,
 ): readonly string[] {
+  const providerSet = new Set<string>(cfg.auth.providersConfigured);
+  if (remoteKeys !== null) {
+    for (const key of remoteKeys) providerSet.add(key.provider);
+  }
+  const providers = providerSet.size === 0 ? "none" : [...providerSet].toSorted().join(", ");
+
+  if (interactive) {
+    const style = createAnsiStyle();
+    const targetUrl =
+      cfg.mode === "remote"
+        ? (cfg.db.remoteUrl ?? "unset")
+        : (cfg.db.localPostgresUrl ?? cfg.db.localDataDir ?? "local");
+    const onlineBadge = dash !== null ? style.green("● online") : style.yellow("○ offline");
+    const wsCountText = workspaces !== null ? `${String(workspaces.length)} workspaces · ` : "";
+    const fleetLine =
+      dash === null
+        ? style.dim("standalone or offline (/db remote <url>)")
+        : `${String(dash.onlineWorkers)} worker(s) · ${wsCountText}${String(dash.djinns.length)} djinns · ${String(dash.litCandles.length)} candles`;
+    const keyLine =
+      providerSet.size === 0
+        ? style.yellow("none  (run /auth to add a provider key)")
+        : style.green(providers);
+    const modelLine =
+      overrides !== null && overrides.length > 0
+        ? overrides.slice(0, 3).map((o) => `${o.fromModel} -> ${o.toModel}`).join(", ") +
+          (overrides.length > 3 ? ` (+${String(overrides.length - 3)} more)` : "")
+        : style.dim("neutral tiers auto-route (run /model to pick live models)");
+    const wsLine =
+      cfg.activeWorkspace === null
+        ? style.dim("none attached (run /ws to pick)")
+        : style.cyan(cfg.activeWorkspace);
+    const backupLine =
+      cfg.backup.bucket === null
+        ? style.dim("not configured (/backup set <bucket>)")
+        : `s3://${cfg.backup.bucket}/${cfg.backup.prefix}`;
+
+    const rows: BannerRow[] = [
+      { label: "Control Plane", value: `${targetUrl}  ${onlineBadge}` },
+      { label: "Fleet", value: fleetLine },
+      { label: "Keys", value: keyLine },
+      { label: "Models", value: modelLine },
+      { label: "Workspace", value: wsLine },
+      { label: "Backups", value: backupLine },
+    ];
+    return renderBoxCard(`darius console v${VERSION}`, rows, style);
+  }
+
   const target =
     cfg.mode === "remote"
       ? `remote (${cfg.db.remoteUrl ?? "unset"})`
@@ -141,12 +253,6 @@ function formatStatus(
     cfg.backup.bucket === null
       ? "not configured (run /backup set <bucket>)"
       : `s3://${cfg.backup.bucket}/${cfg.backup.prefix} (parquet: ${cfg.backup.parquetPrefix}, remote_prune: ${cfg.backup.remotePrune ? "on" : "off"})`;
-
-  const providerSet = new Set<string>(cfg.auth.providersConfigured);
-  if (remoteKeys !== null) {
-    for (const key of remoteKeys) providerSet.add(key.provider);
-  }
-  const providers = providerSet.size === 0 ? "none" : [...providerSet].toSorted().join(", ");
 
   const lines: string[] = [
     `darius console ${VERSION}`,
@@ -173,7 +279,7 @@ function formatHelp(): readonly string[] {
   for (const item of CONSOLE_SLASH_COMMANDS) {
     lines.push(`  ${item.usage.padEnd(56)} ${item.summary}`);
   }
-  lines.push("Type plain text (without /) to message the active workspace Master Djinn.");
+  lines.push("Type / for the interactive palette, or plain text (without /) to message the active Master Djinn.");
   return lines;
 }
 
@@ -336,30 +442,130 @@ function parseAuthKeyArgs(args: readonly string[], activeWorkspace: string | nul
   return { ok: true, provider, label, workspaceId, monthlyBudgetUsd, localOnly };
 }
 
-async function handleAuthCommand(args: readonly string[], ctx: ConsoleSessionContext): Promise<readonly string[]> {
-  const sub = args[0]?.toLowerCase() ?? "status";
-  if (sub === "status") {
-    const localProviders =
-      ctx.config.auth.providersConfigured.length === 0 ? "none" : ctx.config.auth.providersConfigured.join(", ");
-    const lines = [
-      `auth mode:     ${ctx.config.auth.mode}`,
-      `token:         ${ctx.config.auth.tokenLabel ?? "(none)"}`,
-      `local vault:   ${localProviders}`,
-    ];
-    if (ctx.config.mode === "remote" && ctx.backend.listRemoteKeys !== undefined) {
-      const remoteKeys = await ctx.backend.listRemoteKeys(ctx.config);
-      if (remoteKeys === null) {
-        lines.push("remote vault:  unreachable");
-      } else if (remoteKeys.length === 0) {
-        lines.push("remote vault:  none");
-      } else {
-        lines.push(`remote vault:  ${String(remoteKeys.length)} key(s)`);
-        for (const key of remoteKeys) lines.push(formatKeyLine(key));
-      }
+async function saveAndUploadProviderKey(
+  ctx: ConsoleSessionContext,
+  opts: {
+    readonly provider: string;
+    readonly label: string;
+    readonly workspaceId: string | null;
+    readonly monthlyBudgetUsd: number | null;
+    readonly localOnly: boolean;
+  },
+): Promise<readonly string[]> {
+  const scopeLabel = opts.workspaceId ?? "global";
+  const secret = await ctx.promptSecret(`Enter API key for ${opts.provider} (${scopeLabel}, input masked): `);
+  if (secret === null || secret.trim().length === 0) return ["Cancelled. No key saved."];
+
+  ctx.saveSecret(`provider:${opts.provider}`, secret);
+  const providers = new Set(ctx.config.auth.providersConfigured);
+  providers.add(opts.provider);
+  const next: ConsoleConfig = {
+    ...ctx.config,
+    auth: { ...ctx.config.auth, providersConfigured: [...providers].toSorted() },
+  };
+  const saved = ctx.saveConfig(next);
+  if (!saved.ok) return [`error: ${saved.error ?? "invalid auth config"}`];
+  ctx.config = next;
+
+  const lines: string[] = [];
+  if (ctx.config.mode === "remote" && !opts.localOnly && ctx.backend.saveRemoteKey !== undefined) {
+    const saveRemote = ctx.backend.saveRemoteKey;
+    const runUpload = async () =>
+      saveRemote(ctx.config, {
+        workspaceId: opts.workspaceId,
+        provider: opts.provider,
+        label: opts.label,
+        secret: secret.trim(),
+        monthlyBudgetUsd: opts.monthlyBudgetUsd,
+      });
+    const uploaded =
+      ctx.withSpinner !== undefined
+        ? await ctx.withSpinner(`Encrypting and storing ${opts.provider} key on Control Plane...`, runUpload)
+        : await runUpload();
+    if (!uploaded.ok) {
+      lines.push(`Saved ${opts.provider} API key in local 0o600 vault.`);
+      lines.push(`Warning: failed to upload key to remote Control Plane (${uploaded.error ?? "unknown error"}).`);
+      return lines;
     }
-    lines.push("Use '/auth key <gemini|anthropic|openai|openrouter> [label] [--workspace <ws>] [--budget <usd>]' (masked input).");
+    const remoteScope = uploaded.workspaceId ?? "global";
+    const idText = uploaded.id === undefined ? "" : ` id=${uploaded.id}`;
+    lines.push(
+      `Saved ${opts.provider} API key (label=${opts.label}, scope=${remoteScope}${idText}) in local 0o600 vault and remote Control Plane vault.`,
+    );
+    if (uploaded.closedCandles !== undefined && uploaded.closedCandles.length > 0) {
+      lines.push(`Answered open Candles: ${uploaded.closedCandles.join(", ")}`);
+    }
+
+    // In interactive TTY mode, immediately query live provider models and let the operator pick!
+    const flow = toInteractiveFlow(ctx);
+    if (flow !== null && ctx.backend.fetchAvailableModels !== undefined) {
+      const wizardLines = await runPostKeyModelWizard(flow, {
+        provider: opts.provider,
+        workspaceId: opts.workspaceId,
+      });
+      lines.push(...wizardLines);
+    }
     return lines;
   }
+
+  return [`Saved ${opts.provider} API key in local 0o600 vault.`];
+}
+
+async function formatAuthStatus(ctx: ConsoleSessionContext): Promise<readonly string[]> {
+  const localProviders =
+    ctx.config.auth.providersConfigured.length === 0 ? "none" : ctx.config.auth.providersConfigured.join(", ");
+  const lines = [
+    `auth mode:     ${ctx.config.auth.mode}`,
+    `token:         ${ctx.config.auth.tokenLabel ?? "(none)"}`,
+    `local vault:   ${localProviders}`,
+  ];
+  if (ctx.config.mode === "remote" && ctx.backend.listRemoteKeys !== undefined) {
+    const remoteKeys = await ctx.backend.listRemoteKeys(ctx.config);
+    if (remoteKeys === null) {
+      lines.push("remote vault:  unreachable");
+    } else if (remoteKeys.length === 0) {
+      lines.push("remote vault:  none");
+    } else {
+      lines.push(`remote vault:  ${String(remoteKeys.length)} key(s)`);
+      for (const key of remoteKeys) lines.push(formatKeyLine(key));
+    }
+  }
+  lines.push("Use '/auth key <gemini|anthropic|openai|openrouter> [label] [--workspace <ws>] [--budget <usd>]' (masked input).");
+  return lines;
+}
+
+async function handleAuthCommand(args: readonly string[], ctx: ConsoleSessionContext): Promise<readonly string[]> {
+  const flow = toInteractiveFlow(ctx);
+  if (args.length === 0 && flow !== null) {
+    const action = await flow.promptSelect({
+      title: "Authentication & provider API keys",
+      options: [
+        { value: "key", label: "Add or update a provider API key", hint: "Store in Bay vault and pick live models" },
+        { value: "status", label: "View vaulted keys and auth status" },
+        { value: "login_tailnet", label: "Use Tailscale identity auth (tailnet)" },
+        { value: "login_token", label: "Save a scoped Bearer token (token)" },
+      ],
+      filterable: false,
+    });
+    if (action === null) return [];
+    if (action === "key") {
+      const target = await pickAuthKeyTarget(flow);
+      if (target === null) return [];
+      return saveAndUploadProviderKey(ctx, {
+        provider: target.provider,
+        label: `default-${target.provider}`,
+        workspaceId: target.workspaceId,
+        monthlyBudgetUsd: null,
+        localOnly: false,
+      });
+    }
+    if (action === "status") return formatAuthStatus(ctx);
+    if (action === "login_tailnet") return handleAuthCommand(["login", "tailnet"], ctx);
+    if (action === "login_token") return handleAuthCommand(["login", "token"], ctx);
+  }
+
+  const sub = args[0]?.toLowerCase() ?? "status";
+  if (sub === "status") return formatAuthStatus(ctx);
 
   if (sub === "keys" || sub === "list") {
     if (ctx.config.mode === "remote" && ctx.backend.listRemoteKeys !== undefined) {
@@ -403,47 +609,20 @@ async function handleAuthCommand(args: readonly string[], ctx: ConsoleSessionCon
   }
 
   if (sub === "key") {
+    if (args[1] === undefined && flow !== null) {
+      const target = await pickAuthKeyTarget(flow);
+      if (target === null) return [];
+      return saveAndUploadProviderKey(ctx, {
+        provider: target.provider,
+        label: `default-${target.provider}`,
+        workspaceId: target.workspaceId,
+        monthlyBudgetUsd: null,
+        localOnly: false,
+      });
+    }
     const parsed = parseAuthKeyArgs(args, ctx.config.activeWorkspace);
     if (!parsed.ok) return [parsed.error];
-    const scopeLabel = parsed.workspaceId ?? "global";
-    const secret = await ctx.promptSecret(`Enter API key for ${parsed.provider} (${scopeLabel}, input masked): `);
-    if (secret === null || secret.trim().length === 0) return ["Cancelled. No key saved."];
-
-    ctx.saveSecret(`provider:${parsed.provider}`, secret);
-    const providers = new Set(ctx.config.auth.providersConfigured);
-    providers.add(parsed.provider);
-    const next: ConsoleConfig = {
-      ...ctx.config,
-      auth: { ...ctx.config.auth, providersConfigured: [...providers].toSorted() },
-    };
-    const saved = ctx.saveConfig(next);
-    if (!saved.ok) return [`error: ${saved.error ?? "invalid auth config"}`];
-    ctx.config = next;
-
-    const lines: string[] = [];
-    if (ctx.config.mode === "remote" && !parsed.localOnly && ctx.backend.saveRemoteKey !== undefined) {
-      const uploaded = await ctx.backend.saveRemoteKey(ctx.config, {
-        workspaceId: parsed.workspaceId,
-        provider: parsed.provider,
-        label: parsed.label,
-        secret: secret.trim(),
-        monthlyBudgetUsd: parsed.monthlyBudgetUsd,
-      });
-      if (!uploaded.ok) {
-        lines.push(`Saved ${parsed.provider} API key in local 0o600 vault.`);
-        lines.push(`Warning: failed to upload key to remote Control Plane (${uploaded.error ?? "unknown error"}).`);
-        return lines;
-      }
-      const remoteScope = uploaded.workspaceId ?? "global";
-      const idText = uploaded.id === undefined ? "" : ` id=${uploaded.id}`;
-      lines.push(`Saved ${parsed.provider} API key (label=${parsed.label}, scope=${remoteScope}${idText}) in local 0o600 vault and remote Control Plane vault.`);
-      if (uploaded.closedCandles !== undefined && uploaded.closedCandles.length > 0) {
-        lines.push(`Answered open Candles: ${uploaded.closedCandles.join(", ")}`);
-      }
-      return lines;
-    }
-
-    return [`Saved ${parsed.provider} API key in local 0o600 vault.`];
+    return saveAndUploadProviderKey(ctx, parsed);
   }
 
   if (sub === "logout") {
@@ -457,7 +636,7 @@ async function handleAuthCommand(args: readonly string[], ctx: ConsoleSessionCon
     return ["Cleared saved Control Plane token."];
   }
 
-  return ["usage: /auth [status | keys | login <tailnet|token> | key <provider> [label] [--workspace <ws>] | logout]"];
+  return ["usage: /auth [status | keys | login <tailnet|token> | key [provider] [label] [--workspace <ws>] | logout]"];
 }
 
 interface ParsedModelScope {
@@ -466,6 +645,7 @@ interface ParsedModelScope {
   readonly scope: "workspace" | "global";
   readonly workspace: string | null;
   readonly lightCandle: boolean;
+  readonly refresh: boolean;
 }
 
 interface ParsedModelScopeError {
@@ -478,6 +658,7 @@ function parseModelFlags(args: readonly string[], activeWorkspace: string | null
   let scope: "workspace" | "global" = "workspace";
   let workspace: string | null = activeWorkspace;
   let lightCandle = false;
+  let refresh = false;
 
   for (let i = 1; i < args.length; i += 1) {
     const token = args[i] ?? "";
@@ -488,6 +669,10 @@ function parseModelFlags(args: readonly string[], activeWorkspace: string | null
     }
     if (token === "--light-candle") {
       lightCandle = true;
+      continue;
+    }
+    if (token === "--refresh") {
+      refresh = true;
       continue;
     }
     if (token === "--workspace" || token === "--ws") {
@@ -506,11 +691,85 @@ function parseModelFlags(args: readonly string[], activeWorkspace: string | null
     positional.push(token);
   }
 
-  return { ok: true, positional, scope, workspace, lightCandle };
+  return { ok: true, positional, scope, workspace, lightCandle, refresh };
 }
 
 async function handleModelCommand(args: readonly string[], ctx: ConsoleSessionContext): Promise<readonly string[]> {
+  const flow = toInteractiveFlow(ctx);
+  if (args.length === 0 && flow !== null) {
+    return runInteractiveModelMenu(flow);
+  }
+
   const sub = args[0]?.toLowerCase() ?? "list";
+
+  if (sub === "available" || sub === "catalog" || sub === "browse" || sub === "models") {
+    const fetchModels = ctx.backend.fetchAvailableModels;
+    if (ctx.config.mode !== "remote" || fetchModels === undefined) {
+      return ["Live model discovery requires a connected remote Control Plane (/db remote <url>)."];
+    }
+    const parsed = parseModelFlags(args, ctx.config.activeWorkspace);
+    if (!parsed.ok) return [parsed.error];
+    const providerArg = parsed.positional[0] ?? null;
+    const providerFilter = providerArg === null ? null : parseModelProvider(providerArg);
+    if (providerArg !== null && providerFilter === null) {
+      return [`unsupported provider '${providerArg}'. Use gemini, anthropic, openai, or openrouter.`];
+    }
+
+    const runFetch = () =>
+      fetchModels(ctx.config, {
+        provider: providerFilter,
+        workspace: parsed.scope === "global" ? null : parsed.workspace,
+        refresh: parsed.refresh,
+      });
+    const out =
+      ctx.withSpinner !== undefined
+        ? await ctx.withSpinner(`Querying ${providerFilter ?? "configured providers"} for available models...`, runFetch)
+        : await runFetch();
+
+    if (!out.ok) return [`error: ${out.error ?? "failed to query available models"}`];
+    if (out.providers.length === 0) {
+      return ["No provider API keys are vaulted on the Control Plane yet. Run /auth key gemini to add one."];
+    }
+
+    const lines: string[] = [];
+    for (const entry of out.providers) {
+      if (entry.status === "error") {
+        lines.push(`${entry.provider}: error (${entry.error ?? "unknown"})`);
+        continue;
+      }
+      lines.push(`${entry.provider} (${String(entry.models.length)} available):`);
+      for (const m of entry.models) {
+        const ctxText = formatTokenCount(m.inputTokenLimit);
+        const detail = ctxText.length > 0 ? `  ${ctxText}` : "";
+        const display = m.displayName !== m.id ? `  ${m.displayName}` : "";
+        lines.push(`  ${m.id.padEnd(32)} [${m.tier.padEnd(8)}]${detail}${display}`);
+      }
+    }
+    return lines;
+  }
+
+  if (sub === "select" || sub === "pick") {
+    if (flow === null) {
+      return ["Interactive selection needs a TTY. Use '/model available' and '/model remap <from> <to> [--global]'."];
+    }
+    const parsed = parseModelFlags(args, ctx.config.activeWorkspace);
+    if (!parsed.ok) return [parsed.error];
+    const fromModel = parsed.positional[0] ?? "balanced";
+    const providerArg = parsed.positional[1] ?? null;
+    const providerFilter = providerArg === null ? null : parseModelProvider(providerArg);
+    if (providerArg !== null && providerFilter === null) {
+      return [`unsupported provider '${providerArg}'. Use gemini, anthropic, openai, or openrouter.`];
+    }
+    const scope: "workspace" | "global" =
+      parsed.scope === "global" || parsed.workspace === null || parsed.workspace === "_global" ? "global" : "workspace";
+    return runInteractiveModelSelect(flow, {
+      fromModel,
+      providerFilter,
+      scope,
+      workspace: parsed.workspace ?? "_global",
+      refresh: parsed.refresh,
+    });
+  }
 
   if (sub === "list" || sub === "status") {
     if (ctx.config.mode !== "remote" || ctx.backend.listModelOverrides === undefined) {
@@ -530,7 +789,7 @@ async function handleModelCommand(args: readonly string[], ctx: ConsoleSessionCo
     }
     if (overrides.length === 0) {
       lines.push(`No trusted model overrides for ${ws === "_global" ? "global scope" : `workspace '${ws}'`}.`);
-      lines.push("Use '/model resolve <sonnet|balanced>' to test routing or '/model remap <from> <to> [--global]' to approve a remap.");
+      lines.push("Use '/model available' to inspect live provider models, '/model select' to pick interactively, or '/model remap <from> <to> [--global]'.");
       return lines;
     }
     lines.push(`Trusted model overrides (${ws === "_global" ? "global" : ws}):`);
@@ -578,7 +837,7 @@ async function handleModelCommand(args: readonly string[], ctx: ConsoleSessionCo
         : "none";
     const lines: string[] = [
       out.reason === "no_providers_configured"
-        ? `Blocked: no model API keys are configured on the Control Plane.`
+        ? "Blocked: no model API keys are configured on the Control Plane."
         : `Blocked: '${out.requested ?? requestedRaw}' requires '${out.missingProvider ?? "?"}' (configured: ${available}).`,
     ];
     if (out.candleKey !== undefined && out.candleKey !== null) {
@@ -650,7 +909,7 @@ async function handleModelCommand(args: readonly string[], ctx: ConsoleSessionCo
     return [`Removed model override '${fromModel}' [${scopeText}].`];
   }
 
-  return ["usage: /model [list [ws] | resolve <model|tier> [ws] [--light-candle] | remap <from> <to> [--global] | clear <from> [--global]]"];
+  return ["usage: /model [available [provider] | select [tier|pin] | list [ws] | resolve <m> | remap <from> <to> | clear <from>]"];
 }
 
 async function handleDjinnCommand(args: readonly string[], ctx: ConsoleSessionContext): Promise<readonly string[]> {
@@ -684,14 +943,16 @@ async function handleDjinnCommand(args: readonly string[], ctx: ConsoleSessionCo
 }
 
 async function handleCandlesCommand(args: readonly string[], ctx: ConsoleSessionContext): Promise<readonly string[]> {
+  const flow = toInteractiveFlow(ctx);
+  if (args.length === 0 && flow !== null) {
+    return runInteractiveCandlesMenu(flow);
+  }
   const sub = args[0]?.toLowerCase() ?? "list";
   if (sub === "list") {
     const dash = await ctx.backend.fetchDashboard(ctx.config);
     if (dash === null) return ["Control Plane unreachable."];
     if (dash.litCandles.length === 0) return ["No lit Candles."];
-    return dash.litCandles.map(
-      (c) => `  [${c.severity}] ${c.workspaceId} ${c.key}  ${c.title}`,
-    );
+    return dash.litCandles.map((c) => `  [${c.severity}] ${c.workspaceId} ${c.key}  ${c.title}`);
   }
   if (sub === "answer" || sub === "accept" || sub === "out") {
     const ws = args[1];
@@ -731,7 +992,21 @@ async function handleMemoryCommand(args: readonly string[], ctx: ConsoleSessionC
   return ctx.backend.queryMemory(ctx.config, ws, sql);
 }
 
-async function handleWorkspacesCommand(ctx: ConsoleSessionContext): Promise<readonly string[]> {
+async function handleWorkspacesCommand(args: readonly string[], ctx: ConsoleSessionContext): Promise<readonly string[]> {
+  const directWs = args[0]?.trim();
+  if (directWs !== undefined && directWs.length > 0) {
+    const next: ConsoleConfig = { ...ctx.config, activeWorkspace: directWs };
+    const saved = ctx.saveConfig(next);
+    if (!saved.ok) return [`error: ${saved.error ?? "invalid config"}`];
+    ctx.config = next;
+    return [`Attached console to workspace '${directWs}'. Type plain text to talk to its Master Djinn.`];
+  }
+
+  const flow = toInteractiveFlow(ctx);
+  if (flow !== null && ctx.backend.listWorkspaces !== undefined) {
+    return runInteractiveWorkspaceSwitcher(flow);
+  }
+
   if (ctx.backend.listWorkspaces !== undefined) {
     const workspaces = await ctx.backend.listWorkspaces(ctx.config);
     if (workspaces !== null) {
@@ -750,32 +1025,65 @@ async function handleWorkspacesCommand(ctx: ConsoleSessionContext): Promise<read
   return names.length === 0 ? ["No workspaces yet."] : names.map((w) => `  ${w}`);
 }
 
+async function handleMenuCommand(ctx: ConsoleSessionContext): Promise<ConsoleCommandResult> {
+  const flow = toInteractiveFlow(ctx);
+  if (flow === null) return { lines: formatHelp(), exit: false };
+
+  const choice = await flow.promptSelect({
+    title: "darius console actions",
+    subtitle: "Pick an action or press Esc to return to the prompt",
+    options: [
+      { value: "/ws", label: "Switch active workspace", hint: "Attach console to a workspace Master Djinn" },
+      { value: "/auth", label: "Manage API keys & authentication", hint: "Add Gemini, Anthropic, OpenAI, or OpenRouter keys" },
+      { value: "/model", label: "Select & remap live models", hint: "Query configured providers and pick defaults" },
+      { value: "/candles", label: "Inspect & resolve lit Candles", hint: "Answer, accept, or put out operator requests" },
+      { value: "/djinn", label: "List active Djinns", hint: "See running Master and Task Djinns" },
+      { value: "/status", label: "Refresh fleet status card" },
+      { value: "/help", label: "Show all slash commands" },
+      { value: "/quit", label: "Exit darius console" },
+    ],
+    filterable: false,
+  });
+  if (choice === null) return { lines: [], exit: false };
+  return executeConsoleLine(choice, ctx);
+}
+
 /** Execute one line inside `darius console`. Pure over injected context and backend. */
 export async function executeConsoleLine(line: string, ctx: ConsoleSessionContext): Promise<ConsoleCommandResult> {
   const parsed = parseSlashInput(line);
   if (parsed.kind === "empty") return { lines: [], exit: false };
   if (parsed.kind === "unknown_slash") {
-    return { lines: [`Unknown command ${parsed.rawCommand}. Type /help to list commands.`], exit: false };
+    return { lines: [`Unknown command ${parsed.rawCommand}. Type / for the menu or /help to list commands.`], exit: false };
   }
   if (parsed.kind === "chat") {
     if (ctx.config.activeWorkspace === null) {
-      return { lines: ["No workspace attached. Run /djinn use <workspace> first, or type /help."], exit: false };
+      return { lines: ["No workspace attached. Run /ws (or /djinn use <workspace>) first, or type / for the menu."], exit: false };
     }
     const reply = await ctx.backend.sendDjinnMessage(ctx.config, ctx.config.activeWorkspace, parsed.text);
     return { lines: [reply], exit: false };
   }
 
   switch (parsed.command) {
+    case "palette":
+      return handleMenuCommand(ctx);
     case "help":
       return { lines: formatHelp(), exit: false };
     case "quit":
       return { lines: ["Goodbye."], exit: true };
     case "status": {
-      const [dash, remoteKeys] = await Promise.all([
+      const wsScope = ctx.config.activeWorkspace ?? "_global";
+      const [dash, remoteKeys, workspaces, overrides] = await Promise.all([
         ctx.backend.fetchDashboard(ctx.config),
         ctx.backend.listRemoteKeys === undefined ? Promise.resolve(null) : ctx.backend.listRemoteKeys(ctx.config),
+        ctx.backend.listWorkspaces === undefined ? Promise.resolve(null) : ctx.backend.listWorkspaces(ctx.config),
+        ctx.backend.listModelOverrides === undefined
+          ? Promise.resolve(null)
+          : ctx.backend.listModelOverrides(ctx.config, wsScope),
       ]);
-      return { lines: formatStatus(ctx.config, dash, remoteKeys), exit: false };
+      return {
+        lines: formatStatus(ctx.config, dash, remoteKeys, workspaces, overrides, ctx.interactive === true),
+        exit: false,
+      };
     }
     case "db":
       return { lines: await handleDbCommand(parsed.args, ctx), exit: false };
@@ -792,7 +1100,7 @@ export async function executeConsoleLine(line: string, ctx: ConsoleSessionContex
     case "memory":
       return { lines: await handleMemoryCommand(parsed.args, ctx), exit: false };
     case "workspaces":
-      return { lines: await handleWorkspacesCommand(ctx), exit: false };
+      return { lines: await handleWorkspacesCommand(parsed.args, ctx), exit: false };
     case "workers": {
       const dash = await ctx.backend.fetchDashboard(ctx.config);
       if (dash === null) return { lines: ["Control Plane unreachable."], exit: false };
@@ -868,14 +1176,27 @@ function createConsoleReadline(): ReadlineInterface {
   });
 }
 
-/** Run the interactive `darius console` terminal loop with tab completion and clean signal teardown. */
+/** Run the interactive `darius console` terminal loop with pickers, tab completion, and clean teardown. */
 export async function runConsole(ctx: ConsoleSessionContext = createDefaultConsoleContext()): Promise<number> {
-  const initial = await executeConsoleLine("/status", ctx);
-  for (const line of initial.lines) console.log(line);
-  console.log("Type /help for commands, Tab to complete, /quit to exit.\n");
+  const isTty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  const style = createAnsiStyle(isTty);
 
   let rl = createConsoleReadline();
-  let closingForSecret = false;
+  let closingForWidget = false;
+
+  const runOutsideReadline = async <T>(work: () => Promise<T>): Promise<T> => {
+    closingForWidget = true;
+    rl.close();
+    try {
+      return await work();
+    } finally {
+      closingForWidget = false;
+      rl = createConsoleReadline();
+    }
+  };
+
+  const baseSelect = ctx.promptSelect ?? (isTty ? promptSelectOnTty : undefined);
+  const baseText = ctx.promptText ?? (isTty ? promptTextOnTty : undefined);
 
   const sessionCtx: ConsoleSessionContext = {
     get config() {
@@ -884,25 +1205,26 @@ export async function runConsole(ctx: ConsoleSessionContext = createDefaultConso
     set config(next: ConsoleConfig) {
       ctx.config = next;
     },
+    interactive: ctx.interactive ?? isTty,
     saveConfig: ctx.saveConfig,
     saveSecret: ctx.saveSecret,
     removeSecret: ctx.removeSecret,
     backend: ctx.backend,
-    async promptSecret(label: string): Promise<string | null> {
-      // Detach readline while reading a masked secret so readline never echoes or buffers keystrokes.
-      closingForSecret = true;
-      rl.close();
-      try {
-        return await ctx.promptSecret(label);
-      } finally {
-        closingForSecret = false;
-        rl = createConsoleReadline();
-      }
-    },
+    withSpinner: ctx.withSpinner ?? (isTty ? withTtySpinner : undefined),
+    promptSecret: (label) => runOutsideReadline(() => ctx.promptSecret(label)),
+    promptSelect: baseSelect === undefined ? undefined : (opts) => runOutsideReadline(() => baseSelect(opts)),
+    promptText: baseText === undefined ? undefined : (label, def) => runOutsideReadline(() => baseText(label, def)),
   };
 
-  const promptLabel = (): string =>
-    sessionCtx.config.activeWorkspace === null ? "darius> " : `darius(${sessionCtx.config.activeWorkspace})> `;
+  const initial = await executeConsoleLine("/status", sessionCtx);
+  for (const line of initial.lines) console.log(line);
+  console.log(style.dim("Type / for interactive menu · Tab to complete · /model to pick live models · /quit to exit.\n"));
+
+  const promptLabel = (): string => {
+    const ws = sessionCtx.config.activeWorkspace;
+    if (ws === null) return `${style.cyan("darius")}${style.dim(">")} `;
+    return `${style.cyan("darius")}${style.dim("(")}${style.bold(ws)}${style.dim(")>")} `;
+  };
 
   const onSignal = (): void => {
     rl.close();
@@ -915,7 +1237,7 @@ export async function runConsole(ctx: ConsoleSessionContext = createDefaultConso
       const line = await new Promise<string | null>((resolve) => {
         let settled = false;
         const onClose = (): void => {
-          if (settled || closingForSecret) return;
+          if (settled || closingForWidget) return;
           settled = true;
           resolve(null);
         };

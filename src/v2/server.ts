@@ -16,6 +16,7 @@ import { isString } from "./contracts/json.ts";
 import { authenticateRequest, type AuthConfig } from "./control-plane/auth.ts";
 import { createControlPlaneNodeHandler } from "./control-plane/http.ts";
 import { McpEventsHub } from "./control-plane/mcp-events-hub.ts";
+import { ProviderModelCatalogCache } from "./control-plane/model-catalog.ts";
 import { tickDueJobs } from "./control-plane/scheduler.ts";
 import { MemoryControlPlaneStore, type ControlPlaneStore } from "./control-plane/store.ts";
 import { WorkerHub, type WorkerSocket } from "./control-plane/worker-hub.ts";
@@ -138,12 +139,15 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
   const store = opts.store ?? new MemoryControlPlaneStore();
   const eventsHub = new McpEventsHub();
   const workerHub = new WorkerHub(store, eventsHub);
+  const modelCatalog = new ProviderModelCatalogCache();
   workerHub.pruneStaleWorkers(Date.now(), 0);
 
   const handler = createControlPlaneNodeHandler({
     store,
     authConfig: opts.authConfig,
     eventsHub,
+    modelCatalog,
+    enableModelPrefetch: true,
     onDjinnMessage: (msg) => {
       workerHub.deliverMailboxToRunningDjinn(msg);
     },

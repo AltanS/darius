@@ -23,14 +23,20 @@ import {
 import {
   createHttpConsoleBackend,
   createMaskedInputState,
+  createSelectMenuState,
   executeConsoleLine,
+  getFilteredOptions,
   processMaskedInputChunk,
+  renderSelectMenuFrame,
+  stepSelectMenu,
+  stripAnsi,
   type ConsoleBackend,
   type ConsoleSessionContext,
 } from "../src/v2/console/app.ts";
 import { decryptVaultSecret, type AuthConfig } from "../src/v2/control-plane/auth.ts";
-import { handleControlPlaneRequest } from "../src/v2/control-plane/http.ts";
+import { handleControlPlaneRequest, type ControlPlaneDeps } from "../src/v2/control-plane/http.ts";
 import { McpEventsHub } from "../src/v2/control-plane/mcp-events-hub.ts";
+import { ProviderModelCatalogCache } from "../src/v2/control-plane/model-catalog.ts";
 import { MemoryControlPlaneStore } from "../src/v2/control-plane/store.ts";
 import { isString } from "../src/v2/contracts/json.ts";
 
@@ -72,7 +78,41 @@ test("parseSlashInput and completeSlashCommand handle slash commands, aliases, a
   assert.deepEqual(completeSlashCommand("/st"), ["/status"]);
   assert.deepEqual(completeSlashCommand("/mo"), ["/model"]);
   assert.deepEqual(completeSlashCommand("/w"), ["/workspaces", "/workers"]);
+  assert.deepEqual(completeSlashCommand("/auth key g"), ["/auth key gemini"]);
+  assert.deepEqual(completeSlashCommand("/model av"), ["/model available"]);
+  assert.deepEqual(parseSlashInput("/"), { kind: "slash", command: "palette", args: [] });
+  assert.deepEqual(parseSlashInput("/ws darius"), { kind: "slash", command: "workspaces", args: ["darius"] });
   assert.deepEqual(completeSlashCommand("hello"), []);
+});
+
+test("select menu widget supports arrow navigation, live search filtering, quick keys, and Esc cancel", () => {
+  const opts = {
+    title: "Select Gemini model",
+    options: [
+      { value: "gemini-2.5-pro", label: "gemini-2.5-pro", badge: "balanced", hint: "Gemini 2.5 Pro · 1M ctx" },
+      { value: "gemini-2.5-flash", label: "gemini-2.5-flash", badge: "fast", hint: "Gemini 2.5 Flash · 1M ctx" },
+      { value: "gemini-2.5-flash-lite", label: "gemini-2.5-flash-lite", badge: "fast", hint: "Lite" },
+    ],
+    filterable: true,
+  };
+  const state = createSelectMenuState(opts);
+  stepSelectMenu(state, "flash");
+  assert.equal(getFilteredOptions(state).length, 2);
+  stepSelectMenu(state, "\u001b[B");
+  const frame = renderSelectMenuFrame(opts, state);
+  assert.match(frame.join("\n"), /gemini-2\.5-flash-lite/);
+  stepSelectMenu(state, "\r");
+  assert.equal(state.done, true);
+  assert.equal(state.cancelled, false);
+  assert.equal(state.selectedValue, "gemini-2.5-flash-lite");
+
+  const quickState = createSelectMenuState({ ...opts, filterable: false });
+  stepSelectMenu(quickState, "2");
+  assert.equal(quickState.selectedValue, "gemini-2.5-flash");
+
+  const escState = createSelectMenuState(opts);
+  stepSelectMenu(escState, "\u001b");
+  assert.equal(escState.cancelled, true);
 });
 
 test("processMaskedInputChunk strips bracketed paste, ANSI escapes, and handles backspace/cancel", () => {
@@ -311,4 +351,148 @@ test("console /auth and /model sync end-to-end with real Control Plane HTTP rout
   assert.match(addAnt.lines.join("\n"), /Answered open Candles: ws_darius\/missing-key:anthropic/);
   const directSonnet = await executeConsoleLine("/model resolve sonnet", ctx);
   assert.match(directSonnet.lines[0] ?? "", /Resolved 'sonnet' -> anthropic\/claude-sonnet-4-6.*direct/);
+});
+
+test("interactive /auth key gemini queries live Gemini models, lets operator pick defaults, and supports /ws and / palette", async () => {
+  const masterKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const store = new MemoryControlPlaneStore();
+  store.upsertWorkspace({
+    id: "ws_darius",
+    slug: "darius",
+    displayName: "Darius",
+    defaultIsolation: "container",
+    iconKind: null,
+    iconValue: null,
+    dailySpendCap: 25,
+    createdAt: "2026-12-15T08:00:00Z",
+  });
+  const authConfig: AuthConfig = {
+    proxyIps: ["100.64.0.5"],
+    allowedHosts: ["darius.example.internal"],
+    allowedDevices: ["workstation-1"],
+    vaultMasterKeyHex: masterKey,
+  };
+
+  let upstreamCalls = 0;
+  const mockProviderFetch: typeof fetch = async () => {
+    upstreamCalls += 1;
+    return new Response(
+      JSON.stringify({
+        models: [
+          {
+            name: "models/gemini-2.5-pro",
+            displayName: "Gemini 2.5 Pro",
+            supportedGenerationMethods: ["generateContent"],
+            inputTokenLimit: 1048576,
+            outputTokenLimit: 65536,
+          },
+          {
+            name: "models/gemini-2.5-flash",
+            displayName: "Gemini 2.5 Flash",
+            supportedGenerationMethods: ["generateContent"],
+            inputTokenLimit: 1048576,
+            outputTokenLimit: 65536,
+          },
+          {
+            name: "models/text-embedding-004",
+            displayName: "Embedding",
+            supportedGenerationMethods: ["embedContent"],
+          },
+        ],
+      }),
+      { status: 200 },
+    );
+  };
+
+  const deps: ControlPlaneDeps = {
+    store,
+    authConfig,
+    eventsHub: new McpEventsHub(),
+    modelCatalog: new ProviderModelCatalogCache(),
+    modelCatalogFetch: mockProviderFetch,
+  };
+
+  const fetchFn: typeof fetch = async (input, init) => {
+    const rawUrl = isString(input) ? input : input instanceof URL ? input.toString() : input.url;
+    const parsed = new URL(rawUrl);
+    const hdrs = new Headers(init?.headers);
+    const body = isString(init?.body) ? init.body : "";
+    const out = await handleControlPlaneRequest(
+      {
+        method: init?.method ?? "GET",
+        path: `${parsed.pathname}${parsed.search}`,
+        host: parsed.host,
+        remoteIp: "::ffff:100.64.0.5",
+        authorization: hdrs.get("authorization"),
+        tailnetDevice: "workstation-1",
+        body,
+      },
+      deps,
+    );
+    const resBody = out.rawBody ?? JSON.stringify(out.body);
+    return new Response(resBody, {
+      status: out.status,
+      headers: { "content-type": out.contentType ?? "application/json" },
+    });
+  };
+
+  // Scripted interactive picks:
+  // 1) Pick gemini-2.5-pro for balanced
+  // 2) Follow-up: remap sonnet
+  // 3) Pick gemini-2.5-flash for sonnet
+  // 4) /ws picker: pick darius
+  // 5) / palette: pick /status
+  const pickQueue = ["gemini-2.5-pro", "sonnet", "gemini-2.5-flash", "darius", "/status"];
+  const seenTitles: string[] = [];
+
+  const ctx: ConsoleSessionContext = {
+    config: {
+      ...defaultConsoleConfig(),
+      mode: "remote",
+      db: { ...defaultConsoleConfig().db, remoteUrl: "https://darius.example.internal" },
+    },
+    interactive: true,
+    promptSecret: async () => "live-gemini-key-test",
+    promptSelect: async (opts) => {
+      seenTitles.push(opts.title);
+      return pickQueue.shift() ?? null;
+    },
+    promptText: async () => null,
+    withSpinner: async (_msg, work) => work(),
+    saveConfig: saveConsoleConfig,
+    saveSecret: saveConsoleSecret,
+    removeSecret: removeConsoleSecret,
+    backend: createHttpConsoleBackend({ fetchFn }),
+  };
+
+  const addOut = await executeConsoleLine("/auth key gemini", ctx);
+  assert.match(addOut.lines.join("\n"), /Discovered 2 live gemini model\(s\)/);
+  assert.match(addOut.lines.join("\n"), /Approved trusted model mapping \[global\]: balanced -> gemini-2\.5-pro/);
+  assert.match(addOut.lines.join("\n"), /Approved trusted model mapping \[global\]: sonnet -> gemini-2\.5-flash/);
+  assert.equal(upstreamCalls, 1);
+
+  // /model available uses cached catalog (still 1 upstream call!) and excludes embedding models.
+  const availOut = await executeConsoleLine("/model available", ctx);
+  assert.match(availOut.lines.join("\n"), /gemini-2\.5-pro/);
+  assert.match(availOut.lines.join("\n"), /gemini-2\.5-flash/);
+  assert.doesNotMatch(availOut.lines.join("\n"), /text-embedding-004/);
+  assert.equal(upstreamCalls, 1);
+
+  // default inherits balanced override, sonnet uses its trusted override!
+  const resDefault = await executeConsoleLine("/model resolve default", ctx);
+  assert.match(resDefault.lines[0] ?? "", /Resolved 'default' -> gemini\/gemini-2\.5-pro.*trusted_override/);
+  const resSonnet = await executeConsoleLine("/model resolve sonnet", ctx);
+  assert.match(resSonnet.lines[0] ?? "", /Resolved 'sonnet' -> gemini\/gemini-2\.5-flash.*trusted_override/);
+
+  // Interactive /ws attaches workspace 'darius'.
+  const wsOut = await executeConsoleLine("/ws", ctx);
+  assert.match(wsOut.lines[0] ?? "", /Attached console to workspace 'darius'/);
+  assert.equal(ctx.config.activeWorkspace, "darius");
+
+  // Bare `/` palette opens actions and runs /status rendering the rounded Unicode box card.
+  const paletteOut = await executeConsoleLine("/", ctx);
+  const plainCard = stripAnsi(paletteOut.lines.join("\n"));
+  assert.match(plainCard, /╭─ darius console/);
+  assert.match(plainCard, /balanced -> gemini-2\.5-pro/);
+  assert.ok(seenTitles.some((t) => t.includes("Select default (balanced) model for gemini")));
 });

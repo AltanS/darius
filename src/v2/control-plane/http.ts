@@ -36,6 +36,7 @@ import {
 import { applyCandleAction, lightCandle } from "./candles.ts";
 import { enqueueDjinnMessage, ensureWorkspaceMasterDjinn, spawnTaskDjinn } from "./djinn-engine.ts";
 import type { McpEventsHub } from "./mcp-events-hub.ts";
+import { ProviderModelCatalogCache } from "./model-catalog.ts";
 import {
   collectAvailableProviders,
   parseModelProvider,
@@ -99,6 +100,21 @@ export interface ControlPlaneDeps {
   readonly eventsHub: McpEventsHub;
   readonly memoryBackend?: DuckDbSqlBackend;
   readonly onDjinnMessage?: (msg: DjinnMessageRecord) => void;
+  readonly modelCatalog?: ProviderModelCatalogCache;
+  readonly enableModelPrefetch?: boolean;
+  readonly modelCatalogFetch?: typeof fetch;
+}
+
+const FALLBACK_CATALOGS = new WeakMap<ControlPlaneStore, ProviderModelCatalogCache>();
+
+function getModelCatalog(deps: ControlPlaneDeps): ProviderModelCatalogCache {
+  if (deps.modelCatalog !== undefined) return deps.modelCatalog;
+  let existing = FALLBACK_CATALOGS.get(deps.store);
+  if (existing === undefined) {
+    existing = new ProviderModelCatalogCache();
+    FALLBACK_CATALOGS.set(deps.store, existing);
+  }
+  return existing;
 }
 
 function jsonError(status: number, error: string): HttpResponseOutput {
@@ -468,6 +484,15 @@ export async function handleControlPlaneRequest(
       closedCandles.push(`${candle.workspaceId}/${candle.key}`);
     }
 
+    // Warm live provider model discovery in the background when enabled on the Control Plane server.
+    if (deps.enableModelPrefetch === true) {
+      getModelCatalog(deps).prefetchForKeyRecord({
+        record: saved,
+        vaultMasterKeyHex: deps.authConfig.vaultMasterKeyHex,
+        fetchFn: deps.modelCatalogFetch,
+      });
+    }
+
     return {
       status: 201,
       body: {
@@ -479,6 +504,67 @@ export async function handleControlPlaneRequest(
         monthlyBudgetUsd: saved.monthlyBudgetUsd,
         updatedAt: saved.updatedAt,
         closedCandles,
+      },
+    };
+  }
+
+  // GET /v2/models (live provider model discovery using server-side vaulted keys; metadata only)
+  if (req.method === "GET" && path === "/v2/models") {
+    const rawWs = getQueryParam(req.path, "workspace").trim();
+    const wsId = rawWs.length === 0 || rawWs === "_global" ? null : resolveWorkspaceId(deps.store, rawWs);
+    const denied = requireAuth(principal, "fleet.read", wsId);
+    if (denied !== null) return denied;
+
+    const rawProvider = getQueryParam(req.path, "provider").trim();
+    const providerFilter = rawProvider.length === 0 ? null : parseModelProvider(rawProvider);
+    if (rawProvider.length > 0 && providerFilter === null) {
+      return jsonError(400, `unsupported provider '${rawProvider}'`);
+    }
+    const refresh = getQueryParam(req.path, "refresh") === "1" || getQueryParam(req.path, "refresh") === "true";
+
+    const providers = await getModelCatalog(deps).discoverForWorkspace({
+      store: deps.store,
+      vaultMasterKeyHex: deps.authConfig.vaultMasterKeyHex,
+      workspaceId: wsId,
+      providerFilter,
+      refresh,
+      fetchFn: deps.modelCatalogFetch,
+    });
+
+    const overrides = [
+      ...(wsId === null ? [] : deps.store.listModelOverrides(wsId)),
+      ...deps.store.listModelOverrides(null),
+    ].map((o) => ({
+      id: o.id,
+      workspaceId: o.workspaceId,
+      fromModel: o.fromModel,
+      toModel: o.toModel,
+      approvedBy: o.approvedBy,
+      trustedEventId: o.trustedEventId,
+      updatedAt: o.updatedAt,
+    }));
+
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        workspaceId: wsId,
+        providers: providers.map((entry) => ({
+          provider: entry.provider,
+          status: entry.status,
+          fetchedAt: entry.fetchedAt,
+          error: entry.error,
+          models: entry.models.map((m) => ({
+            id: m.id,
+            provider: m.provider,
+            displayName: m.displayName,
+            tier: m.tier,
+            inputTokenLimit: m.inputTokenLimit,
+            outputTokenLimit: m.outputTokenLimit,
+            description: m.description,
+          })),
+        })),
+        overrides,
       },
     };
   }

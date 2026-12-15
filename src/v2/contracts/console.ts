@@ -40,6 +40,7 @@ export interface ConsoleConfig {
 }
 
 export type ConsoleSlashCommandName =
+  | "palette"
   | "status"
   | "auth"
   | "model"
@@ -60,15 +61,16 @@ export interface ConsoleSlashSpec {
 }
 
 export const CONSOLE_SLASH_COMMANDS: readonly ConsoleSlashSpec[] = [
+  { name: "palette", usage: "/ (or /menu)", summary: "Open interactive quick-action palette" },
   { name: "status", usage: "/status", summary: "Show mode, DB target, backups, workers, Djinns, and Candles" },
-  { name: "auth", usage: "/auth [status|keys|login|key <provider>|logout]", summary: "Authenticate to Control Plane or store provider API keys (masked)" },
-  { name: "model", usage: "/model [list|resolve <m>|remap <from> <to>|clear <from>]", summary: "Inspect routing, test models, or approve trusted remaps" },
+  { name: "auth", usage: "/auth [status|keys|login|key [provider]|logout]", summary: "Authenticate or store provider API keys and pick live models" },
+  { name: "model", usage: "/model [available|select|list|resolve|remap|clear]", summary: "Browse live provider models, pick defaults, or remap pins" },
   { name: "db", usage: "/db [status|local <dsn>|remote <url>]", summary: "Switch between local Postgres and remote Control Plane" },
   { name: "backup", usage: "/backup [status|set <bucket> [endpoint]|prune on|off]", summary: "Configure S3 backup and Parquet event-log destinations" },
   { name: "djinn", usage: "/djinn [list|use <workspace>|steer <id> <text>]", summary: "List Djinns, attach to a workspace Djinn, or steer a run" },
   { name: "candles", usage: "/candles [list|answer|accept|out]", summary: "Inspect and act on lit Candles" },
   { name: "memory", usage: "/memory [rulings|candles|findings|vigils|<SQL>]", summary: "Query workspace DuckDB memory and trusted rulings" },
-  { name: "workspaces", usage: "/workspaces", summary: "List workspaces, icons, and default isolation" },
+  { name: "workspaces", usage: "/workspaces (or /ws)", summary: "Browse or interactively switch active workspace" },
   { name: "workers", usage: "/workers", summary: "List connected machine workers, drivers, and heartbeats" },
   { name: "help", usage: "/help", summary: "Show all console slash commands" },
   { name: "quit", usage: "/quit", summary: "Exit darius console" },
@@ -233,19 +235,53 @@ export function parseSlashInput(line: string): ParsedConsoleLine {
 
   const tokens = trimmed.slice(1).split(/\s+/u).filter((t) => t.length > 0);
   const first = tokens[0]?.toLowerCase() ?? "";
+  if (first.length === 0 || first === "menu") return { kind: "slash", command: "palette", args: [] };
   if (first === "exit" || first === "q") return { kind: "slash", command: "quit", args: [] };
   if (first === "?") return { kind: "slash", command: "help", args: [] };
+  if (first === "ws") return { kind: "slash", command: "workspaces", args: tokens.slice(1) };
   if (!isSlashCommandName(first)) return { kind: "unknown_slash", rawCommand: `/${first}` };
   return { kind: "slash", command: first, args: tokens.slice(1) };
 }
 
-/** Return matching `/command` completions for tab completion in `darius console`. */
+const SUBCOMMAND_COMPLETIONS = new Map<string, readonly string[]>([
+  ["auth", ["status", "keys", "key", "login", "logout"]],
+  ["auth key", ["gemini", "anthropic", "openai", "openrouter"]],
+  ["auth login", ["tailnet", "token"]],
+  ["model", ["available", "select", "list", "resolve", "remap", "clear"]],
+  ["model available", ["gemini", "anthropic", "openai", "openrouter"]],
+  ["db", ["status", "remote", "local"]],
+  ["backup", ["status", "set", "prune"]],
+  ["djinn", ["list", "use", "steer"]],
+  ["candles", ["list", "answer", "accept", "out"]],
+  ["memory", ["rulings", "candles", "findings", "vigils"]],
+]);
+
+/** Return matching `/command` and subcommand completions for tab completion in `darius console`. */
 export function completeSlashCommand(prefix: string): readonly string[] {
   const trimmed = prefix.trimStart();
   if (!trimmed.startsWith("/")) return [];
-  const lower = trimmed.slice(1).toLowerCase();
-  if (lower.includes(" ")) return [];
-  return CONSOLE_SLASH_COMMANDS.map((item) => item.name)
-    .filter((name) => name.startsWith(lower))
-    .map((name) => `/${name}`);
+  const raw = trimmed.slice(1);
+  if (!raw.includes(" ")) {
+    const lower = raw.toLowerCase();
+    return CONSOLE_SLASH_COMMANDS.map((item) => item.name)
+      .filter((name) => name.startsWith(lower))
+      .map((name) => `/${name}`);
+  }
+
+  const trailingSpace = /\s$/u.test(raw);
+  const parts = raw.trim().split(/\s+/u).filter((p) => p.length > 0);
+  const head = parts.map((p) => p.toLowerCase());
+
+  if (trailingSpace) {
+    const key = head.join(" ");
+    const subs = SUBCOMMAND_COMPLETIONS.get(key);
+    if (subs === undefined) return [];
+    return subs.map((s) => `/${key} ${s}`);
+  }
+
+  const parent = head.slice(0, -1).join(" ");
+  const partial = head[head.length - 1] ?? "";
+  const subs = SUBCOMMAND_COMPLETIONS.get(parent);
+  if (subs === undefined) return [];
+  return subs.filter((s) => s.startsWith(partial)).map((s) => `/${parent} ${s}`);
 }

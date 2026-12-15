@@ -2,6 +2,15 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.167.0] - 2026-12-15
+
+Rollout: additive Control Plane model catalog discovery and interactive `darius console` TUI upgrade. No database migrations required.
+
+### Added
+
+- **Live provider model discovery (`src/v2/control-plane/model-catalog.ts`, `src/v2/control-plane/http.ts`, `src/v2/server.ts`).** Added `GET /v2/models` (supporting `?provider=`, `?workspace=`, and `?refresh=1`) backed by an in-memory TTL and single-flight cache that queries Gemini, Anthropic, OpenAI, and OpenRouter `/models` endpoints using vaulted keys strictly server-side. Saving a key via `POST /v2/keys` warms the catalog in the background, and `default` rituals now inherit trusted `balanced` overrides automatically.
+- **Interactive TTY experience in `darius console` (`src/v2/console/tui-ui.ts`, `src/v2/console/interactive.ts`, `src/v2/console/app.ts`).** Added zero-dependency searchable arrow-key pickers, inline spinners, rounded Unicode status cards, subcommand tab completion, bare `/` quick-action palette, interactive `/ws` workspace switcher, interactive `/candles` triage, and a live post-key model picker right after `/auth key <provider>` (plus `/model`, `/model available`, and `/model select`). Non-TTY and `--exec` agent usage remains plain, deterministic, and ANSI-free.
+
 ## [0.166.0] - 2026-12-15
 
 Rollout: additive console and Control Plane update. No database migrations required.

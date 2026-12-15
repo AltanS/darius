@@ -61,6 +61,37 @@ export interface RemoteModelOverrideSummary {
   readonly updatedAt: string;
 }
 
+export interface RemoteDiscoveredModel {
+  readonly id: string;
+  readonly provider: string;
+  readonly displayName: string;
+  readonly tier: string;
+  readonly inputTokenLimit: number | null;
+  readonly outputTokenLimit: number | null;
+  readonly description: string | null;
+}
+
+export interface RemoteProviderModelCatalog {
+  readonly provider: string;
+  readonly status: "ok" | "error";
+  readonly fetchedAt: string;
+  readonly error: string | null;
+  readonly models: readonly RemoteDiscoveredModel[];
+}
+
+export interface FetchAvailableModelsInput {
+  readonly workspace?: string | null;
+  readonly provider?: string | null;
+  readonly refresh?: boolean;
+}
+
+export interface FetchAvailableModelsOutput {
+  readonly ok: boolean;
+  readonly providers: readonly RemoteProviderModelCatalog[];
+  readonly overrides: readonly RemoteModelOverrideSummary[];
+  readonly error?: string;
+}
+
 export interface RemoteSuggestedRemap {
   readonly provider: string;
   readonly targetModel: string;
@@ -134,6 +165,7 @@ export interface ConsoleBackend {
   listRemoteKeys?(cfg: ConsoleConfig): Promise<readonly RemoteKeySummary[] | null>;
   saveRemoteKey?(cfg: ConsoleConfig, input: SaveRemoteKeyInput): Promise<SaveRemoteKeyOutput>;
   listModelOverrides?(cfg: ConsoleConfig, workspace: string): Promise<readonly RemoteModelOverrideSummary[] | null>;
+  fetchAvailableModels?(cfg: ConsoleConfig, input?: FetchAvailableModelsInput): Promise<FetchAvailableModelsOutput>;
   resolveModel?(cfg: ConsoleConfig, input: RemoteModelResolveInput): Promise<RemoteModelResolveOutput>;
   saveModelOverride?(cfg: ConsoleConfig, input: SaveRemoteModelOverrideInput): Promise<SaveRemoteModelOverrideOutput>;
   deleteModelOverride?(cfg: ConsoleConfig, input: DeleteRemoteModelOverrideInput): Promise<DeleteRemoteModelOverrideOutput>;
@@ -360,6 +392,71 @@ export function createHttpConsoleBackend(opts?: { readonly fetchFn?: typeof fetc
         return out;
       } catch {
         return null;
+      }
+    },
+
+    async fetchAvailableModels(cfg, input) {
+      const base = remoteBase(cfg);
+      if (base === null) {
+        return { ok: false, providers: [], overrides: [], error: "not in remote mode (/db remote <url>)" };
+      }
+      try {
+        const params = new URLSearchParams();
+        if (input?.workspace !== undefined && input.workspace !== null && input.workspace.length > 0) {
+          params.set("workspace", input.workspace);
+        }
+        if (input?.provider !== undefined && input.provider !== null && input.provider.length > 0) {
+          params.set("provider", input.provider);
+        }
+        if (input?.refresh === true) params.set("refresh", "1");
+        const qs = params.toString();
+        const url = qs.length === 0 ? `${base}/v2/models` : `${base}/v2/models?${qs}`;
+        const res = await doFetch(url, { headers: buildHeaders(cfg) });
+        const text = await res.text();
+        if (!res.ok) return { ok: false, providers: [], overrides: [], error: extractApiError(text, res.status) };
+        const parsed = parseJsonRecord(text);
+        if (!parsed.ok) return { ok: false, providers: [], overrides: [], error: "invalid JSON from Control Plane" };
+
+        const providers: RemoteProviderModelCatalog[] = [];
+        if (Array.isArray(parsed.value.providers)) {
+          for (const rawProv of parsed.value.providers) {
+            if (!isJsonRecord(rawProv) || !isString(rawProv.provider) || !isString(rawProv.fetchedAt)) continue;
+            const status = rawProv.status === "ok" ? "ok" : "error";
+            const models: RemoteDiscoveredModel[] = [];
+            if (Array.isArray(rawProv.models)) {
+              for (const rawModel of rawProv.models) {
+                if (!isJsonRecord(rawModel) || !isString(rawModel.id) || !isString(rawModel.displayName)) continue;
+                models.push({
+                  id: rawModel.id,
+                  provider: isString(rawModel.provider) ? rawModel.provider : rawProv.provider,
+                  displayName: rawModel.displayName,
+                  tier: isString(rawModel.tier) ? rawModel.tier : "balanced",
+                  inputTokenLimit: isFiniteNumber(rawModel.inputTokenLimit) ? rawModel.inputTokenLimit : null,
+                  outputTokenLimit: isFiniteNumber(rawModel.outputTokenLimit) ? rawModel.outputTokenLimit : null,
+                  description: isString(rawModel.description) ? rawModel.description : null,
+                });
+              }
+            }
+            providers.push({
+              provider: rawProv.provider,
+              status,
+              fetchedAt: rawProv.fetchedAt,
+              error: isString(rawProv.error) ? rawProv.error : null,
+              models,
+            });
+          }
+        }
+
+        const overrides: RemoteModelOverrideSummary[] = [];
+        if (Array.isArray(parsed.value.overrides)) {
+          for (const item of parsed.value.overrides) {
+            const parsedItem = parseOverrideSummary(item);
+            if (parsedItem !== null) overrides.push(parsedItem);
+          }
+        }
+        return { ok: true, providers, overrides };
+      } catch (cause) {
+        return { ok: false, providers: [], overrides: [], error: errorMessage(cause) };
       }
     },
 
