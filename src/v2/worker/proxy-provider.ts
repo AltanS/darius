@@ -17,7 +17,7 @@ import type {
 
 export interface ControlPlaneProxyProviderOptions {
   readonly httpBaseUrl: string;
-  readonly authToken: string;
+  readonly authToken?: string | null;
   readonly runId: string;
   readonly workspaceId: string;
   readonly requestedModel?: string;
@@ -68,7 +68,9 @@ export function createControlPlaneProxyProvider(opts: ControlPlaneProxyProviderO
     async step(messages: readonly PiTurnMessage[], tools?: readonly PiToolDefinition[]): Promise<PiTurnOutput> {
       const headers = new Headers();
       headers.set("content-type", "application/json");
-      headers.set("authorization", `Bearer ${opts.authToken}`);
+      if (opts.authToken !== undefined && opts.authToken !== null && opts.authToken.trim().length > 0) {
+        headers.set("authorization", `Bearer ${opts.authToken.trim()}`);
+      }
 
       const formattedMessages: ProxyStepMessage[] = messages.map((m) => {
         const entry: ProxyStepMessage = {

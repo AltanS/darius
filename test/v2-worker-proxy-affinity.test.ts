@@ -140,6 +140,28 @@ describe("v2 Control Plane LLM proxy and repo-affinity worker routing", () => {
     assert.equal(out.costUsd, 0.05);
     assert.equal(store.getRun("run_1")?.costUsd, 0.05);
 
+    // Tailnet-identity workers omit Authorization when authToken is null.
+    let sawAuthHeader: string | null = "unset";
+    const tailnetProxy = createControlPlaneProxyProvider({
+      httpBaseUrl: "https://control.example.test",
+      authToken: null,
+      runId: "run_1",
+      workspaceId: "ws_app",
+      fetchFn: async (_url, init) => {
+        sawAuthHeader = new Headers(init?.headers).get("authorization");
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            output: { assistantText: "Tailnet ok", toolCalls: [], done: true, costUsd: 0.01, inputTokens: 10, outputTokens: 5 },
+          }),
+          { status: 200 },
+        );
+      },
+    });
+    const tailnetOut = await tailnetProxy.step([{ role: "user", content: "ping" }]);
+    assert.equal(tailnetOut.assistantText, "Tailnet ok");
+    assert.equal(sawAuthHeader, null);
+
     // Completed runs are rejected with 409.
     store.updateRun("run_1", { status: "succeeded" });
     await assert.rejects(() => proxy.step([{ role: "user", content: "again" }]), /409/u);

@@ -115,17 +115,14 @@ async function runWorkerMain(): Promise<void> {
       repos: discoveredRepos.slugs,
       sandboxDriver,
       provider: createNoopProvider(),
-      providerFactory:
-        cfg.authToken !== null
-          ? ({ runId, workspaceId, requestedModel }) =>
-              createControlPlaneProxyProvider({
-                httpBaseUrl,
-                authToken: cfg.authToken ?? "",
-                runId,
-                workspaceId,
-                requestedModel: requestedModel ?? undefined,
-              })
-          : undefined,
+      providerFactory: ({ runId, workspaceId, requestedModel }) =>
+        createControlPlaneProxyProvider({
+          httpBaseUrl,
+          authToken: cfg.authToken,
+          runId,
+          workspaceId,
+          requestedModel: requestedModel ?? undefined,
+        }),
       resolveJobPlan: (opts): WorkerJobPlan => {
         const slugCandidate = opts.repoSlug ?? opts.workspaceId;
         const directPath = discoveredRepos.bySlug.get(slugCandidate) ?? discoveredRepos.bySlug.get(opts.workspaceId);

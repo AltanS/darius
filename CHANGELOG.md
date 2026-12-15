@@ -2,6 +2,14 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.172.1] - 2026-12-16
+
+Rollout: enable Control Plane LLM proxy on tailnet-authenticated workers without a Bearer token.
+
+### Fixed
+
+- **Tailnet-authenticated worker LLM proxy (`src/v2/worker/main.ts`, `src/v2/worker/proxy-provider.ts`).** Always attaches `createControlPlaneProxyProvider` in `worker/main.ts` and omits the `Authorization` header when `DARIUS_WORKER_TOKEN` is unset so workers authenticated via tailnet identity routing proxy every LLM turn through `/v2/worker/llm-step`.
+
 ## [0.172.0] - 2026-12-16
 
 Rollout: end-to-end sandboxed Task Djinn branch execution over the Control Plane LLM proxy and rootless OCI worker runtime.
