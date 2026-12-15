@@ -1,0 +1,1131 @@
+/**
+ * Lut Gholein v2 Control Plane views:
+ * - Fleet Overview (`/v2/ui`)
+ * - Workspace Desk (`/v2/ui/w/:ws` with horizontal Overview/Milestones/Djinns/Candles/Memory tabs)
+ * - Milestone Detail (`/v2/ui/w/:ws/milestones/:slug`)
+ * - Djinns Desk (`/v2/ui/djinns`)
+ * - Workers & Jobs (`/v2/ui/workers`)
+ * - Models & Keys (`/v2/ui/settings/models`)
+ * - DuckDB Memory Explorer (`/v2/ui/memory`)
+ */
+
+import type { DashboardCandleSummary, DashboardDjinnSummary, DashboardSnapshot, MilestoneFinderItem } from "../contracts/api.ts";
+import type {
+  ApprovalRecord,
+  EncryptedWorkspaceKeyRecord,
+  JobRecord,
+  MilestoneRecord,
+  ModelOverrideRecord,
+  SpecCheckRecord,
+  SpecRecord,
+  WorkerRecord,
+  WorklogEntryRecord,
+  WorklogThreadRecord,
+  WorkspaceRecord,
+} from "../control-plane/store.ts";
+import type { MilestoneFinderResult } from "../tracker/finder.ts";
+import {
+  escapeHtml,
+  renderAttentionCard,
+  renderEmptyState,
+  renderFactsTable,
+  renderMarkdown,
+  renderPageHead,
+  renderProgressBar,
+  renderRelTime,
+  renderSectHead,
+  renderStateBadge,
+  renderStateMark,
+  renderWorkspaceBadge,
+} from "./atoms.ts";
+import { renderIcon } from "./glyphs.ts";
+import {
+  renderShell,
+  toFinderEntries,
+  type FinderPayloadEntry,
+  type ShellFinderPayload,
+  type UiDensity,
+  type UiTheme,
+} from "./shell.ts";
+
+export interface UiPrefs {
+  readonly theme?: UiTheme;
+  readonly density?: UiDensity;
+}
+
+export interface WorkspaceStatsRow {
+  readonly workspace: WorkspaceRecord;
+  readonly totalMilestones: number;
+  readonly openMilestones: number;
+  readonly litCandles: number;
+  readonly activeDjinns: number;
+}
+
+export interface FleetDashboardRenderOptions extends UiPrefs {
+  readonly snapshot: DashboardSnapshot;
+  readonly workspaces: readonly WorkspaceRecord[];
+  readonly jobs: readonly JobRecord[];
+  readonly workers: readonly WorkerRecord[];
+  readonly approvals: readonly ApprovalRecord[];
+  readonly keys?: readonly EncryptedWorkspaceKeyRecord[];
+  readonly overrides?: readonly ModelOverrideRecord[];
+  readonly workspaceStats?: readonly WorkspaceStatsRow[];
+  readonly finder?: ShellFinderPayload;
+}
+
+export type WorkspaceTab = "overview" | "milestones" | "djinns" | "candles" | "memory";
+
+export interface WorkspacePageRenderOptions extends UiPrefs {
+  readonly workspace: WorkspaceRecord;
+  readonly workspaces: readonly WorkspaceRecord[];
+  readonly snapshot: DashboardSnapshot;
+  readonly finder: MilestoneFinderResult;
+  readonly tab?: WorkspaceTab;
+  readonly approvals?: readonly ApprovalRecord[];
+  readonly milestones?: readonly MilestoneRecord[];
+  readonly milestoneProgress?: ReadonlyMap<string, { readonly verified: number; readonly total: number }>;
+}
+
+export interface MilestoneSpecDetail {
+  readonly spec: SpecRecord;
+  readonly checks: readonly SpecCheckRecord[];
+}
+
+export interface MilestoneWorklogDetail {
+  readonly thread: WorklogThreadRecord;
+  readonly entries: readonly WorklogEntryRecord[];
+}
+
+export interface MilestoneDetailRenderOptions extends UiPrefs {
+  readonly workspace: WorkspaceRecord;
+  readonly workspaces: readonly WorkspaceRecord[];
+  readonly snapshot?: DashboardSnapshot;
+  readonly milestone: MilestoneRecord;
+  readonly finder: MilestoneFinderResult;
+  readonly specs: readonly MilestoneSpecDetail[];
+  readonly worklogs: readonly MilestoneWorklogDetail[];
+}
+
+export interface DjinnsPageRenderOptions extends UiPrefs {
+  readonly snapshot: DashboardSnapshot;
+  readonly workspaces: readonly WorkspaceRecord[];
+  readonly finder: ShellFinderPayload;
+}
+
+export interface WorkersPageRenderOptions extends UiPrefs {
+  readonly snapshot: DashboardSnapshot;
+  readonly workspaces: readonly WorkspaceRecord[];
+  readonly workers: readonly WorkerRecord[];
+  readonly jobs: readonly JobRecord[];
+  readonly finder: ShellFinderPayload;
+}
+
+export interface ModelsKeysPageRenderOptions extends UiPrefs {
+  readonly snapshot: DashboardSnapshot;
+  readonly workspaces: readonly WorkspaceRecord[];
+  readonly keys: readonly EncryptedWorkspaceKeyRecord[];
+  readonly overrides: readonly ModelOverrideRecord[];
+  readonly finder: ShellFinderPayload;
+}
+
+export interface MemoryPageRenderOptions extends UiPrefs {
+  readonly snapshot: DashboardSnapshot;
+  readonly workspaces: readonly WorkspaceRecord[];
+  readonly finder: ShellFinderPayload;
+  readonly defaultWorkspaceId?: string | null;
+}
+
+const EMPTY_FINDER: ShellFinderPayload = {
+  scopeLabel: "All workspaces",
+  lastWorkedOn: [],
+  newest: [],
+  all: [],
+};
+
+const EMPTY_SNAPSHOT: DashboardSnapshot = {
+  generatedAt: "",
+  djinns: [],
+  litCandles: [],
+  pendingApprovals: 0,
+  dueJobs: 0,
+  failingVigils: 0,
+  onlineWorkers: 0,
+};
+
+function plural(count: number, one: string, many: string): string {
+  return `${String(count)} ${count === 1 ? one : many}`;
+}
+
+function renderCandleAttention(candle: DashboardCandleSummary, wsSlugMap: ReadonlyMap<string, string>): string {
+  const slug = wsSlugMap.get(candle.workspaceId) ?? candle.workspaceId;
+  const footHtml = `<div class="att-form" data-candle-box data-ws="${escapeHtml(candle.workspaceId)}" data-key="${escapeHtml(candle.key)}">
+    <input type="text" name="note" placeholder="Write a trusted operator ruling..." aria-label="Ruling note">
+    <button type="button" class="act-btn" data-candle-action="answer">Answer</button>
+    <button type="button" class="act-btn-quiet" data-candle-action="accept">Accept</button>
+    <button type="button" class="act-btn-quiet" data-candle-action="out">Put out</button>
+    <div class="status-msg" data-msg></div>
+  </div>`;
+  return renderAttentionCard({
+    tone: candle.severity === "high" ? "bad" : "wait",
+    stateHtml: renderStateMark("lit"),
+    subLabel: `${slug} · ${candle.key}`,
+    title: candle.title,
+    note: `Severity: ${candle.severity}`,
+    actionHtml: `<a class="act-btn-quiet" href="/v2/ui/w/${encodeURIComponent(slug)}?tab=candles">Workspace</a>`,
+    footSummary: "Decide (answer, accept, or put out)",
+    footBodyHtml: footHtml,
+  });
+}
+
+function renderApprovalAttention(approval: ApprovalRecord, wsSlugMap: ReadonlyMap<string, string>): string {
+  const slug = wsSlugMap.get(approval.workspaceId) ?? approval.workspaceId;
+  const footHtml = `<div class="att-form" data-approval-box data-id="${escapeHtml(approval.id)}">
+    <input type="text" name="note" placeholder="Optional note for this decision..." aria-label="Approval note">
+    <button type="button" class="act-btn" data-approval-decision="approved">Approve</button>
+    <button type="button" class="act-btn-danger" data-approval-decision="denied">Deny</button>
+    <div class="status-msg" data-msg></div>
+  </div>`;
+  return renderAttentionCard({
+    tone: "wait",
+    stateHtml: renderStateMark("pending", "Approval"),
+    subLabel: `${slug} · ${approval.capability}`,
+    title: approval.summary,
+    note: `Run ${approval.runId} · Djinn ${approval.djinnId}`,
+    footSummary: "Approve or deny capability",
+    footBodyHtml: footHtml,
+  });
+}
+
+function renderDjinnAttention(djinn: DashboardDjinnSummary, wsSlugMap: ReadonlyMap<string, string>): string {
+  const slug = wsSlugMap.get(djinn.workspaceId) ?? djinn.workspaceId;
+  const footHtml = `<form class="att-form" data-djinn-steer-form data-target="${escapeHtml(djinn.id)}">
+    <input type="text" name="body" placeholder="Send steering instruction to ${escapeHtml(djinn.title)}..." aria-label="Steering message">
+    <button type="submit" class="act-btn">Steer Djinn</button>
+    <div class="status-msg" data-msg></div>
+  </form>`;
+  return renderAttentionCard({
+    tone: djinn.status === "blocked" ? "bad" : "wait",
+    stateHtml: renderStateMark(djinn.status),
+    subLabel: `${slug} · ${djinn.role}`,
+    title: djinn.title,
+    note: `Harness ${djinn.harness}${djinn.model === null ? "" : ` (${djinn.model})`} · ${plural(djinn.pendingMessages, "pending message", "pending messages")}`,
+    footSummary: "Steer this Djinn",
+    footBodyHtml: footHtml,
+  });
+}
+
+function renderDjinnTable(
+  djinns: readonly DashboardDjinnSummary[],
+  wsSlugMap: ReadonlyMap<string, string>,
+): string {
+  if (djinns.length === 0) {
+    return renderEmptyState(
+      "djinn",
+      "No durable Djinns are active yet. Speak to any workspace Master Djinn to wake it.",
+    );
+  }
+  const rows = djinns
+    .map((d) => {
+      const slug = wsSlugMap.get(d.workspaceId) ?? d.workspaceId;
+      return `<tr>
+        <td>
+          <div class="cell-entity">${renderIcon("djinn", 15, "ico")}<a href="/v2/ui/w/${encodeURIComponent(slug)}?tab=djinns">${escapeHtml(d.title)}</a></div>
+          <div class="mono muted small">${escapeHtml(d.role)} · ${escapeHtml(slug)}</div>
+        </td>
+        <td>${renderStateMark(d.status)}</td>
+        <td class="mono small">${escapeHtml(d.harness)}${d.model === null ? "" : ` / ${escapeHtml(d.model)}`}</td>
+        <td class="mono small">${String(d.pendingMessages)}</td>
+        <td class="mono small">$${d.spendTodayUsd.toFixed(2)}</td>
+      </tr>`;
+    })
+    .join("");
+  return `<div class="tbl-wrap"><table class="tbl">
+    <thead><tr><th>Djinn</th><th>State</th><th>Runtime</th><th>Mailbox</th><th>Today</th></tr></thead>
+    <tbody>${rows}</tbody>
+  </table></div>`;
+}
+
+function renderMilestoneListRows(
+  wsSlug: string,
+  items: readonly MilestoneFinderItem[],
+  progress?: ReadonlyMap<string, { readonly verified: number; readonly total: number }>,
+): string {
+  if (items.length === 0) {
+    return renderEmptyState("milestone", "No milestones in this view yet.");
+  }
+  const rows = items
+    .map((m) => {
+      const p = progress?.get(m.id);
+      const right = p !== undefined && p.total > 0 ? renderProgressBar(p.verified, p.total) : renderStateMark(m.status);
+      const hay = `M${String(m.number)} ${m.slug} ${m.title} ${m.summary} ${m.status}`;
+      return `<a class="ms-row" data-ms-row data-ms-hay="${escapeHtml(hay)}" href="/v2/ui/w/${encodeURIComponent(wsSlug)}/milestones/${encodeURIComponent(m.slug)}">
+        <span class="ms-num">M${String(m.number)}</span>
+        <span>
+          <span class="ms-title block">${escapeHtml(m.title)}</span>
+          <span class="ms-sum block">${escapeHtml(m.summary)}</span>
+        </span>
+        <span>${right}</span>
+      </a>`;
+    })
+    .join("");
+  return `<div class="ms-list">${rows}</div>`;
+}
+
+function buildWorkspaceSlugMap(workspaces: readonly WorkspaceRecord[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const ws of workspaces) {
+    map.set(ws.id, ws.slug);
+    map.set(ws.slug, ws.slug);
+  }
+  return map;
+}
+
+function buildFleetHeadline(opts: {
+  readonly litCandles: number;
+  readonly pendingApprovals: number;
+  readonly waitingDjinns: number;
+  readonly onlineWorkers: number;
+  readonly workspaceCount: number;
+}): string {
+  const urgent: string[] = [];
+  if (opts.litCandles > 0) urgent.push(`<a href="#needs-you">${plural(opts.litCandles, "lit candle", "lit candles")}</a>`);
+  if (opts.pendingApprovals > 0) urgent.push(`<a href="#needs-you">${plural(opts.pendingApprovals, "pending approval", "pending approvals")}</a>`);
+  if (opts.waitingDjinns > 0) urgent.push(`<a href="#needs-you">${plural(opts.waitingDjinns, "waiting Djinn", "waiting Djinns")}</a>`);
+
+  const fleetNote = `${plural(opts.onlineWorkers, "worker", "workers")} online across ${plural(opts.workspaceCount, "synced workspace", "synced workspaces")}.`;
+  if (urgent.length === 0) {
+    return `Nothing needs you. <span class="quiet-tail">${escapeHtml(fleetNote)} Everything else is quiet.</span>`;
+  }
+  const joined =
+    urgent.length === 1
+      ? (urgent[0] ?? "")
+      : `${urgent.slice(0, -1).join(", ")} and ${urgent[urgent.length - 1] ?? ""}`;
+  return `${joined} need you. <span class="quiet-tail">${escapeHtml(fleetNote)}</span>`;
+}
+
+/** 1. Fleet Overview (`/v2/ui`). */
+export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): string {
+  const wsSlugMap = buildWorkspaceSlugMap(opts.workspaces);
+  const pendingApprovals = opts.approvals.filter((a) => a.status === "pending");
+  const waitingDjinns = opts.snapshot.djinns.filter((d) => d.status === "waiting_human" || d.status === "blocked");
+
+  const headlineHtml = buildFleetHeadline({
+    litCandles: opts.snapshot.litCandles.length,
+    pendingApprovals: pendingApprovals.length,
+    waitingDjinns: waitingDjinns.length,
+    onlineWorkers: opts.snapshot.onlineWorkers,
+    workspaceCount: opts.workspaces.length,
+  });
+
+  const attentionCards: string[] = [
+    ...opts.snapshot.litCandles.map((c) => renderCandleAttention(c, wsSlugMap)),
+    ...pendingApprovals.map((a) => renderApprovalAttention(a, wsSlugMap)),
+    ...waitingDjinns.map((d) => renderDjinnAttention(d, wsSlugMap)),
+  ];
+
+  const needsYouSection =
+    attentionCards.length === 0
+      ? ""
+      : `${renderSectHead("Needs you", "candle", "needs-you")}<div class="att-list">${attentionCards.join("")}</div>`;
+
+  // Workspaces overview table
+  const statsById = new Map<string, WorkspaceStatsRow>();
+  for (const row of opts.workspaceStats ?? []) {
+    statsById.set(row.workspace.id, row);
+  }
+  const wsTableRows = opts.workspaces
+    .toSorted((a, b) => a.slug.localeCompare(b.slug))
+    .map((ws) => {
+      const stat = statsById.get(ws.id);
+      const candles = stat?.litCandles ?? opts.snapshot.litCandles.filter((c) => c.workspaceId === ws.id).length;
+      const djinns = stat?.activeDjinns ?? opts.snapshot.djinns.filter((d) => d.workspaceId === ws.id && d.status !== "idle").length;
+      const stateHtml =
+        candles > 0
+          ? renderStateMark("lit", plural(candles, "lit candle", "lit candles"))
+          : djinns > 0
+            ? renderStateMark("running", plural(djinns, "active Djinn", "active Djinns"))
+            : renderStateMark("quiet");
+      const msCell =
+        stat === undefined
+          ? `<span class="muted small">View</span>`
+          : `<span class="mono small">${String(stat.openMilestones)} open / ${String(stat.totalMilestones)}</span>`;
+      return `<tr>
+        <td>
+          <div class="cell-entity">${renderWorkspaceBadge(ws)}<a href="/v2/ui/w/${encodeURIComponent(ws.slug)}">${escapeHtml(ws.displayName)}</a></div>
+          <div class="mono muted small">${escapeHtml(ws.slug)}</div>
+        </td>
+        <td>${stateHtml}</td>
+        <td>${msCell}</td>
+        <td class="mono small muted">${escapeHtml(ws.defaultIsolation)}</td>
+      </tr>`;
+    })
+    .join("");
+
+  const workspacesPanel = `<section class="panel">
+    <div class="panel-head">
+      <h2 class="panel-title">${renderIcon("workspace", 15, "ico")}Workspaces</h2>
+      <span class="panel-count">${String(opts.workspaces.length)} synced</span>
+    </div>
+    ${
+      wsTableRows.length > 0
+        ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Workspace</th><th>Health</th><th>Milestones</th><th>Isolation</th></tr></thead><tbody>${wsTableRows}</tbody></table></div>`
+        : renderEmptyState("workspace", "No workspaces synced to the Control Plane yet.")
+    }
+  </section>`;
+
+  const djinnsPanel = `<section class="panel">
+    <div class="panel-head">
+      <h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Djinns</h2>
+      <a class="act-btn-quiet" href="/v2/ui/djinns">Open desk</a>
+    </div>
+    ${renderDjinnTable(opts.snapshot.djinns, wsSlugMap)}
+  </section>`;
+
+  // Rail: Workers, Global State & Models, Schedules
+  const workerRows =
+    opts.workers.length === 0
+      ? renderEmptyState("machine", "No machine workers connected yet.")
+      : `<div class="tbl-wrap"><table class="tbl"><tbody>${opts.workers
+          .map(
+            (w) => `<tr>
+              <td><div class="cell-entity">${renderIcon("machine", 14, "ico")}${escapeHtml(w.name)}</div><div class="mono muted small">${escapeHtml(w.drivers.join(", "))}</div></td>
+              <td>${renderStateMark(w.status)}</td>
+              <td>${renderRelTime(w.lastHeartbeatAt)}</td>
+            </tr>`,
+          )
+          .join("")}</tbody></table></div>`;
+
+  const workersRail = `<section class="panel">
+    <div class="panel-head">
+      <h2 class="panel-title">${renderIcon("machine", 15, "ico")}Machine Workers</h2>
+      <a class="act-btn-quiet" href="/v2/ui/workers">All</a>
+    </div>
+    ${workerRows}
+  </section>`;
+
+  const keysList = opts.keys ?? [];
+  const overridesList = opts.overrides ?? [];
+  const providers = [...new Set(keysList.map((k) => k.provider))].toSorted();
+  const globalFacts = renderFactsTable([
+    { label: "State scope", valueHtml: "Global on Control Plane (shared across all allowed devices)" },
+    { label: "Scheduler", valueHtml: `Central single-dispatch (${String(opts.jobs.length)} v2 jobs, no double-runs)` },
+    {
+      label: "Vaulted keys",
+      valueHtml:
+        providers.length === 0
+          ? `<span class="muted">none</span>`
+          : `<span class="mono">${escapeHtml(providers.join(", "))}</span>`,
+    },
+    {
+      label: "Model maps",
+      valueHtml:
+        overridesList.length === 0
+          ? `<span class="muted">neutral tiers auto-route</span>`
+          : overridesList
+              .slice(0, 3)
+              .map((o) => `<span class="mono block">${escapeHtml(o.fromModel)} -&gt; ${escapeHtml(o.toModel)}</span>`)
+              .join(""),
+    },
+  ]);
+
+  const modelsRail = `<section class="panel">
+    <div class="panel-head">
+      <h2 class="panel-title">${renderIcon("model", 15, "ico")}Fleet State &amp; Models</h2>
+      <a class="act-btn" href="/v2/ui/settings/models">Configure</a>
+    </div>
+    ${globalFacts}
+  </section>`;
+
+  const mainHtml = `
+    ${renderPageHead({
+      title: "Overview",
+      iconHtml: renderIcon("overview", 24, "page-title-ico"),
+      metaHtml: `<span>Global Control Plane</span><span>Central scheduler</span>`,
+      headlineHtml,
+      actionHtml: `<button type="button" class="act-btn" data-open-finder>${renderIcon("search", 14, "ico")}Find milestone</button>`,
+    })}
+    ${needsYouSection}
+    ${renderSectHead("Fleet", "workspace")}
+    <div class="board">
+      <div class="board-col">
+        ${workspacesPanel}
+        ${djinnsPanel}
+      </div>
+      <div class="board-col">
+        ${workersRail}
+        ${modelsRail}
+      </div>
+    </div>
+  `;
+
+  return renderShell({
+    title: "Overview",
+    activeSection: "overview",
+    workspaces: opts.workspaces,
+    snapshot: opts.snapshot,
+    finder: opts.finder ?? EMPTY_FINDER,
+    theme: opts.theme,
+    density: opts.density,
+    mainHtml,
+  });
+}
+
+/** 2. Workspace Desk (`/v2/ui/w/:ws`). */
+export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
+  const ws = opts.workspace;
+  const tab: WorkspaceTab = opts.tab ?? "overview";
+  const wsSlugMap = buildWorkspaceSlugMap(opts.workspaces);
+  const wsCandles = opts.snapshot.litCandles.filter((c) => c.workspaceId === ws.id || c.workspaceId === ws.slug);
+  const wsDjinns = opts.snapshot.djinns.filter((d) => d.workspaceId === ws.id || d.workspaceId === ws.slug);
+  const wsApprovals = (opts.approvals ?? []).filter(
+    (a) => a.status === "pending" && (a.workspaceId === ws.id || a.workspaceId === ws.slug),
+  );
+  const waitingDjinns = wsDjinns.filter((d) => d.status === "waiting_human" || d.status === "blocked");
+
+  const headlineHtml =
+    wsCandles.length + wsApprovals.length + waitingDjinns.length === 0
+      ? `Nothing needs you in ${escapeHtml(ws.displayName)}. <span class="quiet-tail">${plural(opts.finder.total, "milestone", "milestones")} tracked. Everything else is quiet.</span>`
+      : `${plural(wsCandles.length + wsApprovals.length + waitingDjinns.length, "item needs", "items need")} you in ${escapeHtml(ws.displayName)}.`;
+
+  const tabLink = (id: WorkspaceTab, label: string, badgeHtml = ""): string => {
+    const on = tab === id ? " on" : "";
+    const href = id === "overview" ? `/v2/ui/w/${encodeURIComponent(ws.slug)}` : `/v2/ui/w/${encodeURIComponent(ws.slug)}?tab=${id}`;
+    return `<a class="st-tab${on}" href="${href}">${escapeHtml(label)}${badgeHtml}</a>`;
+  };
+
+  const tabsHtml = `<nav class="st-tabs" aria-label="Workspace views">
+    ${tabLink("overview", "Overview")}
+    ${tabLink("milestones", `Milestones (${String(opts.finder.total)})`)}
+    ${tabLink("djinns", `Djinns (${String(wsDjinns.length)})`)}
+    ${tabLink("candles", "Candles", renderStateBadge("lit", wsCandles.length))}
+    ${tabLink("memory", "Memory")}
+  </nav>`;
+
+  let bodyHtml = "";
+  if (tab === "overview") {
+    const attention = [
+      ...wsCandles.map((c) => renderCandleAttention(c, wsSlugMap)),
+      ...wsApprovals.map((a) => renderApprovalAttention(a, wsSlugMap)),
+      ...waitingDjinns.map((d) => renderDjinnAttention(d, wsSlugMap)),
+    ];
+    const needsHtml =
+      attention.length === 0
+        ? ""
+        : `${renderSectHead("Needs you", "candle")}<div class="att-list">${attention.join("")}</div>`;
+
+    const speakPanel = `<section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Speak to Master Djinn</h2>
+        <span class="panel-count">${escapeHtml(ws.slug)}</span>
+      </div>
+      <form class="form-grid" data-djinn-steer-form data-target="${escapeHtml(ws.slug)}">
+        <div class="field">
+          <label for="ws-steer-body">Instruction or question</label>
+          <input id="ws-steer-body" type="text" name="body" placeholder="Ask status, steer active work, or queue an ad-hoc check...">
+        </div>
+        <div class="field">
+          <label for="ws-steer-branch">Optional git branch</label>
+          <input id="ws-steer-branch" type="text" name="branchRef" placeholder="darius/my-branch">
+        </div>
+        <button type="submit" class="act-btn">Send to Djinn</button>
+        <div class="status-msg" data-msg></div>
+      </form>
+      <details class="fold mt-14">
+        <summary><span>${renderIcon("branch", 14, "ico")} Hand off a git branch to a new Task Djinn</span></summary>
+        <div class="fold-body">
+          <form class="form-grid" data-handoff-form data-ws="${escapeHtml(ws.slug)}">
+            <div class="field"><label>Task title</label><input type="text" name="title" placeholder="Finish API tests"></div>
+            <div class="field"><label>Branch ref</label><input type="text" name="branchRef" placeholder="darius/api-tests"></div>
+            <div class="field"><label>Note</label><input type="text" name="note" placeholder="Run full check and report back"></div>
+            <button type="submit" class="act-btn">Spawn Task Djinn</button>
+            <div class="status-msg" data-msg></div>
+          </form>
+        </div>
+      </details>
+    </section>`;
+
+    const recentMs = `<section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">${renderIcon("milestone", 15, "ico")}Last worked on</h2>
+        <a class="act-btn-quiet" href="/v2/ui/w/${encodeURIComponent(ws.slug)}?tab=milestones">All ${String(opts.finder.total)}</a>
+      </div>
+      ${renderMilestoneListRows(ws.slug, opts.finder.lastWorkedOn, opts.milestoneProgress)}
+    </section>`;
+
+    const newestMs = `<section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">${renderIcon("milestone", 15, "ico")}Newest</h2>
+        <button type="button" class="act-btn-quiet" data-open-finder>Search (/)</button>
+      </div>
+      ${renderMilestoneListRows(ws.slug, opts.finder.newest, opts.milestoneProgress)}
+    </section>`;
+
+    const wsFacts = `<section class="panel">
+      <div class="panel-head"><h2 class="panel-title">${renderIcon("workspace", 15, "ico")}Workspace Facts</h2></div>
+      ${renderFactsTable([
+        { label: "Slug", valueHtml: `<span class="mono">${escapeHtml(ws.slug)}</span>` },
+        { label: "Default isolation", valueHtml: `<span class="mono">${escapeHtml(ws.defaultIsolation)}</span>` },
+        { label: "Daily spend cap", valueHtml: ws.dailySpendCap === null ? `<span class="muted">unset</span>` : `<span class="mono">$${ws.dailySpendCap.toFixed(2)}</span>` },
+        { label: "Milestones", valueHtml: `<span class="mono">${String(opts.finder.total)}</span>` },
+      ])}
+    </section>`;
+
+    bodyHtml = `
+      ${needsHtml}
+      <div class="board mt-14">
+        <div class="board-col">
+          ${speakPanel}
+          ${recentMs}
+        </div>
+        <div class="board-col">
+          ${wsFacts}
+          ${newestMs}
+        </div>
+      </div>`;
+  } else if (tab === "milestones") {
+    const groups: readonly { readonly key: string; readonly label: string; readonly statuses: readonly string[] }[] = [
+      { key: "progress", label: "In progress & blocked", statuses: ["in_progress", "blocked"] },
+      { key: "notstarted", label: "Not started", statuses: ["not_started", "deferred"] },
+      { key: "complete", label: "Complete", statuses: ["complete"] },
+      { key: "closed", label: "Archived & closed", statuses: ["archived", "closed"] },
+    ];
+    const allItems = opts.finder.matches;
+    const groupedHtml = groups
+      .map((g) => {
+        const subset = allItems.filter((m) => g.statuses.includes(m.status));
+        if (subset.length === 0) return "";
+        return `${renderSectHead(`${g.label} (${String(subset.length)})`, "milestone")}<section class="panel">${renderMilestoneListRows(ws.slug, subset, opts.milestoneProgress)}</section>`;
+      })
+      .join("");
+    bodyHtml = `
+      <div class="ws-filter-bar">
+        <input id="ws-ms-filter" class="ws-filter-input" type="search" placeholder="Filter ${String(opts.finder.total)} milestones in ${escapeHtml(ws.displayName)}..." aria-label="Filter milestones">
+      </div>
+      ${groupedHtml.length > 0 ? groupedHtml : renderEmptyState("milestone", "No milestones imported for this workspace yet.")}`;
+  } else if (tab === "djinns") {
+    bodyHtml = `<section class="panel">
+      <div class="panel-head"><h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Workspace Djinns</h2></div>
+      ${renderDjinnTable(wsDjinns, wsSlugMap)}
+    </section>`;
+  } else if (tab === "candles") {
+    bodyHtml =
+      wsCandles.length === 0
+        ? renderEmptyState("candle", "No lit Candles in this workspace. Everything is quiet.")
+        : `<div class="att-list">${wsCandles.map((c) => renderCandleAttention(c, wsSlugMap)).join("")}</div>`;
+  } else {
+    bodyHtml = renderMemoryExplorerPanel(opts.workspaces, ws.id);
+  }
+
+  const shellFinder: ShellFinderPayload = {
+    scopeLabel: ws.displayName,
+    lastWorkedOn: toFinderEntries(ws, opts.finder.lastWorkedOn),
+    newest: toFinderEntries(ws, opts.finder.newest),
+    all: toFinderEntries(ws, opts.finder.matches),
+  };
+
+  const mainHtml = `
+    ${renderPageHead({
+      title: ws.displayName,
+      iconHtml: renderWorkspaceBadge(ws),
+      metaHtml: `<span class="mono">${escapeHtml(ws.slug)}</span><span>Isolation: ${escapeHtml(ws.defaultIsolation)}</span>`,
+      headlineHtml,
+      actionHtml: `<button type="button" class="act-btn" data-open-finder>${renderIcon("search", 14, "ico")}Find milestone (/)</button>`,
+    })}
+    ${tabsHtml}
+    ${bodyHtml}
+  `;
+
+  return renderShell({
+    title: ws.displayName,
+    activeSection: "workspace",
+    activeWorkspaceSlug: ws.slug,
+    workspaces: opts.workspaces,
+    snapshot: opts.snapshot,
+    finder: shellFinder,
+    theme: opts.theme,
+    density: opts.density,
+    mainHtml,
+  });
+}
+
+/** 3. Milestone Detail (`/v2/ui/w/:ws/milestones/:slug`). */
+export function renderMilestoneDetailHtml(opts: MilestoneDetailRenderOptions): string {
+  const ws = opts.workspace;
+  const ms = opts.milestone;
+  let verified = 0;
+  let total = 0;
+  for (const item of opts.specs) {
+    for (const c of item.checks) {
+      total += 1;
+      if (c.status === "verified") verified += 1;
+    }
+  }
+
+  const summaryCard = `<section class="ms-summary" data-testid="milestone-summary">
+    <div class="ms-summary-head">
+      <span class="ms-num">M${String(ms.number)}</span>
+      ${renderStateMark(ms.status)}
+      ${renderProgressBar(verified, total)}
+      ${ms.owner === null ? "" : `<span class="muted small">Owner: ${escapeHtml(ms.owner)}</span>`}
+      ${ms.targetDate === null ? "" : `<span class="muted small">Target: ${escapeHtml(ms.targetDate)}</span>`}
+      <span class="muted small">Updated ${renderRelTime(ms.lastWorkAt ?? ms.updatedAt)}</span>
+    </div>
+    <p class="ms-summary-text">${escapeHtml(ms.summary)}</p>
+  </section>`;
+
+  const specsHtml =
+    opts.specs.length === 0
+      ? renderEmptyState("milestone", "No specs recorded under this milestone.")
+      : opts.specs
+          .map((item) => {
+            const specDone = item.checks.filter((c) => c.status === "verified").length;
+            const checksHtml =
+              item.checks.length === 0
+                ? `<div class="muted small">No verification checks listed.</div>`
+                : `<ul class="check-list">${item.checks
+                    .map(
+                      (c) => `<li class="check-row">
+                        ${renderStateMark(c.status === "verified" ? "verified" : c.status === "failed" ? "failed" : "checks-open", "")}
+                        <div>
+                          <div>${escapeHtml(c.description)}</div>
+                          ${c.command.trim().length > 0 ? `<pre class="check-cmd"><code>${escapeHtml(c.command)}</code></pre>` : ""}
+                        </div>
+                      </li>`,
+                    )
+                    .join("")}</ul>`;
+            const bodyMdHtml = item.spec.bodyMd.trim().length > 0 ? `<div class="mt-14">${renderMarkdown(item.spec.bodyMd)}</div>` : "";
+            const depsHtml =
+              item.spec.dependsOn.length > 0
+                ? `<div class="muted small mt-10">Depends on: <span class="mono">${escapeHtml(item.spec.dependsOn.join(", "))}</span></div>`
+                : "";
+            return `<details class="fold">
+              <summary>
+                <span class="cell-entity">${renderStateMark(item.spec.status, "")}<span>${escapeHtml(item.spec.title)}</span></span>
+                ${renderProgressBar(specDone, item.checks.length)}
+              </summary>
+              <div class="fold-body">${checksHtml}${depsHtml}${bodyMdHtml}</div>
+            </details>`;
+          })
+          .join("");
+
+  const readmeHtml =
+    ms.readmeMd.trim().length === 0
+      ? ""
+      : `${renderSectHead("Milestone README", "overview")}<details class="fold" open>
+          <summary><span>README.md</span><span class="muted small">Safe AST Markdown</span></summary>
+          <div class="fold-body">${renderMarkdown(ms.readmeMd)}</div>
+        </details>`;
+
+  const worklogsHtml =
+    opts.worklogs.length === 0
+      ? ""
+      : `${renderSectHead(`Worklog threads (${String(opts.worklogs.length)})`, "activity")}${opts.worklogs
+          .map(
+            (w) => `<details class="fold">
+              <summary><span>${escapeHtml(w.thread.title)}</span>${renderStateMark(w.thread.stage)}</summary>
+              <div class="fold-body">${w.entries
+                .map(
+                  (e) => `<div class="mt-10"><div class="mono muted small">${escapeHtml(e.kind)} · ${renderRelTime(e.createdAt)}</div>${renderMarkdown(e.body)}</div>`,
+                )
+                .join("")}</div>
+            </details>`,
+          )
+          .join("")}`;
+
+  const shellFinder: ShellFinderPayload = {
+    scopeLabel: ws.displayName,
+    lastWorkedOn: toFinderEntries(ws, opts.finder.lastWorkedOn),
+    newest: toFinderEntries(ws, opts.finder.newest),
+    all: toFinderEntries(ws, opts.finder.matches),
+  };
+
+  const mainHtml = `
+    <header class="page-head">
+      <div class="crumbs">
+        <a href="/v2/ui/w/${encodeURIComponent(ws.slug)}">${escapeHtml(ws.displayName)}</a>
+        <span>/</span>
+        <a href="/v2/ui/w/${encodeURIComponent(ws.slug)}?tab=milestones">Milestones</a>
+        <span>/</span>
+        <span class="mono">M${String(ms.number)}</span>
+      </div>
+      <div class="page-head-row">
+        <div class="page-title-wrap">${renderIcon("milestone", 24, "page-title-ico")}<h1 class="page-title">${escapeHtml(ms.title)}</h1></div>
+        <button type="button" class="act-btn" data-open-finder>${renderIcon("search", 14, "ico")}Switch milestone (/)</button>
+      </div>
+    </header>
+    ${summaryCard}
+    ${renderSectHead(`Specs & checks (${String(opts.specs.length)})`, "milestone")}
+    ${specsHtml}
+    ${readmeHtml}
+    ${worklogsHtml}
+  `;
+
+  return renderShell({
+    title: `M${String(ms.number)} ${ms.title}`,
+    activeSection: "workspace",
+    activeWorkspaceSlug: ws.slug,
+    workspaces: opts.workspaces,
+    snapshot: opts.snapshot ?? EMPTY_SNAPSHOT,
+    finder: shellFinder,
+    theme: opts.theme,
+    density: opts.density,
+    mainHtml,
+  });
+}
+
+/** 4. Djinns Desk (`/v2/ui/djinns`). */
+export function renderDjinnsPageHtml(opts: DjinnsPageRenderOptions): string {
+  const wsSlugMap = buildWorkspaceSlugMap(opts.workspaces);
+  const wsOptions = opts.workspaces
+    .toSorted((a, b) => a.slug.localeCompare(b.slug))
+    .map((w) => `<option value="${escapeHtml(w.slug)}">${escapeHtml(w.displayName)} (${escapeHtml(w.slug)})</option>`)
+    .join("");
+
+  const mainHtml = `
+    ${renderPageHead({
+      title: "Djinns",
+      iconHtml: renderIcon("djinn", 24, "page-title-ico"),
+      headlineHtml: `${plural(opts.snapshot.djinns.length, "durable Djinn", "durable Djinns")} registered across the fleet. <span class="quiet-tail">Steer any Master Djinn or hand off a git branch at any time.</span>`,
+    })}
+    <div class="board">
+      <div class="board-col">
+        <section class="panel">
+          <div class="panel-head"><h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Active &amp; Idle Djinns</h2></div>
+          ${renderDjinnTable(opts.snapshot.djinns, wsSlugMap)}
+        </section>
+      </div>
+      <div class="board-col">
+        <section class="panel">
+          <div class="panel-head"><h2 class="panel-title">${renderIcon("waits", 15, "ico")}Steer a Master Djinn</h2></div>
+          <form class="form-grid" data-djinn-steer-form>
+            <div class="field"><label for="dj-target">Workspace</label><select id="dj-target" name="target">${wsOptions}</select></div>
+            <div class="field"><label for="dj-body">Message</label><input id="dj-body" type="text" name="body" placeholder="Check open milestones or summarize status..."></div>
+            <div class="field"><label for="dj-branch">Optional branch</label><input id="dj-branch" type="text" name="branchRef" placeholder="darius/feature-x"></div>
+            <button type="submit" class="act-btn">Deliver to Mailbox</button>
+            <div class="status-msg" data-msg></div>
+          </form>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2 class="panel-title">${renderIcon("branch", 15, "ico")}Branch Handoff</h2></div>
+          <form class="form-grid" data-handoff-form>
+            <div class="field"><label for="ho-ws">Workspace</label><select id="ho-ws" name="workspace">${wsOptions}</select></div>
+            <div class="field"><label for="ho-title">Task title</label><input id="ho-title" type="text" name="title" placeholder="Verify migration parity"></div>
+            <div class="field"><label for="ho-branch">Branch ref</label><input id="ho-branch" type="text" name="branchRef" placeholder="darius/verify-parity"></div>
+            <div class="field"><label for="ho-note">Instructions</label><input id="ho-note" type="text" name="note" placeholder="Run tests and open Candle if blocked"></div>
+            <button type="submit" class="act-btn">Spawn Task Djinn</button>
+            <div class="status-msg" data-msg></div>
+          </form>
+        </section>
+      </div>
+    </div>
+  `;
+
+  return renderShell({
+    title: "Djinns",
+    activeSection: "djinns",
+    workspaces: opts.workspaces,
+    snapshot: opts.snapshot,
+    finder: opts.finder,
+    theme: opts.theme,
+    density: opts.density,
+    mainHtml,
+  });
+}
+
+/** 5. Workers & Jobs (`/v2/ui/workers`). */
+export function renderWorkersPageHtml(opts: WorkersPageRenderOptions): string {
+  const wsSlugMap = buildWorkspaceSlugMap(opts.workspaces);
+  const onlineCount = opts.workers.filter((w) => w.status === "online").length;
+  const activeJobs = opts.jobs.filter((j) => !j.paused && j.blockedReason === null).length;
+
+  const workersTable =
+    opts.workers.length === 0
+      ? renderEmptyState("machine", "No machine workers connected. Run darius-v2-worker on any Linux or NixOS host.")
+      : `<div class="tbl-wrap"><table class="tbl">
+          <thead><tr><th>Worker</th><th>Status</th><th>Sandbox Drivers</th><th>Protocol</th><th>Last Heartbeat</th></tr></thead>
+          <tbody>${opts.workers
+            .map(
+              (w) => `<tr>
+                <td class="cell-entity">${renderIcon("machine", 15, "ico")}${escapeHtml(w.name)}</td>
+                <td>${renderStateMark(w.status)}</td>
+                <td class="mono small">${escapeHtml(w.drivers.join(", "))}</td>
+                <td class="mono small">v${String(w.protocolVersion)}</td>
+                <td>${renderRelTime(w.lastHeartbeatAt)}</td>
+              </tr>`,
+            )
+            .join("")}</tbody>
+        </table></div>`;
+
+  const jobsTable =
+    opts.jobs.length === 0
+      ? renderEmptyState("schedule", "0 scheduled v2 jobs. Legacy v1 timers remain untouched during coexistence.")
+      : `<div class="tbl-wrap"><table class="tbl">
+          <thead><tr><th>Job</th><th>Workspace</th><th>State</th><th>Schedule</th><th>Failures</th><th>Next due</th></tr></thead>
+          <tbody>${opts.jobs
+            .map((j) => {
+              const slug = wsSlugMap.get(j.workspaceId) ?? j.workspaceId;
+              const st = j.blockedReason !== null ? "blocked" : j.paused ? "paused" : "schedule";
+              return `<tr>
+                <td><div class="ms-title">${escapeHtml(j.title)}</div><div class="mono muted small">${escapeHtml(j.slug)} · ${escapeHtml(j.triggerKind)}</div></td>
+                <td class="mono small">${escapeHtml(slug)}</td>
+                <td>${renderStateMark(st)}</td>
+                <td class="mono small">${escapeHtml(j.scheduleCron ?? j.triggerKind)}</td>
+                <td class="mono small">${String(j.consecutiveSameFailures)}</td>
+                <td>${renderRelTime(j.nextDueAt)}</td>
+              </tr>`;
+            })
+            .join("")}</tbody>
+        </table></div>`;
+
+  const mainHtml = `
+    ${renderPageHead({
+      title: "Workers & Jobs",
+      iconHtml: renderIcon("machine", 24, "page-title-ico"),
+      headlineHtml: `${plural(onlineCount, "machine worker", "machine workers")} online. <span class="quiet-tail">Central single-dispatch scheduler holds ${String(activeJobs)}/${String(opts.jobs.length)} v2 jobs with idempotent per-slot deduplication.</span>`,
+    })}
+    ${renderSectHead("Machine Workers", "machine")}
+    <section class="panel">${workersTable}</section>
+    ${renderSectHead("Central Scheduler & Jobs", "schedule")}
+    <section class="panel">${jobsTable}</section>
+  `;
+
+  return renderShell({
+    title: "Workers & Jobs",
+    activeSection: "workers",
+    workspaces: opts.workspaces,
+    snapshot: opts.snapshot,
+    finder: opts.finder,
+    theme: opts.theme,
+    density: opts.density,
+    mainHtml,
+  });
+}
+
+/** 6. Models & Keys (`/v2/ui/settings/models`). */
+export function renderModelsKeysPageHtml(opts: ModelsKeysPageRenderOptions): string {
+  const wsSlugMap = buildWorkspaceSlugMap(opts.workspaces);
+  const wsOptions =
+    `<option value="__global__">Global (all workspaces)</option>` +
+    opts.workspaces
+      .toSorted((a, b) => a.slug.localeCompare(b.slug))
+      .map((w) => `<option value="${escapeHtml(w.slug)}">${escapeHtml(w.displayName)} (${escapeHtml(w.slug)})</option>`)
+      .join("");
+
+  const keysTable =
+    opts.keys.length === 0
+      ? renderEmptyState("key", "No API keys vaulted yet. Store a provider key to enable Djinn runs and live model discovery.")
+      : `<div class="tbl-wrap"><table class="tbl">
+          <thead><tr><th>Provider</th><th>Label</th><th>Scope</th><th>Budget</th><th>Updated</th></tr></thead>
+          <tbody>${opts.keys
+            .map(
+              (k) => `<tr>
+                <td class="mono">${escapeHtml(k.provider)}</td>
+                <td>${escapeHtml(k.label)}</td>
+                <td class="mono small">${escapeHtml(k.workspaceId === null ? "global" : (wsSlugMap.get(k.workspaceId) ?? k.workspaceId))}</td>
+                <td class="mono small">${k.monthlyBudgetUsd === null ? "unset" : `$${String(k.monthlyBudgetUsd)}/mo`}</td>
+                <td>${renderRelTime(k.updatedAt)}</td>
+              </tr>`,
+            )
+            .join("")}</tbody>
+        </table></div>`;
+
+  const overridesTable =
+    opts.overrides.length === 0
+      ? renderEmptyState("model", "No trusted model overrides configured. Neutral tiers auto-route to your vaulted providers.")
+      : `<div class="tbl-wrap"><table class="tbl">
+          <thead><tr><th>Requested</th><th>Target Model</th><th>Scope</th><th>Approved by</th><th></th></tr></thead>
+          <tbody>${opts.overrides
+            .map((o) => {
+              const scope = o.workspaceId === null ? "global" : "workspace";
+              const wsSlug = o.workspaceId === null ? "_global" : (wsSlugMap.get(o.workspaceId) ?? o.workspaceId);
+              return `<tr>
+                <td class="mono">${escapeHtml(o.fromModel)}</td>
+                <td class="mono">${escapeHtml(o.toModel)}</td>
+                <td class="mono small">${escapeHtml(o.workspaceId === null ? "global" : wsSlug)}</td>
+                <td class="mono small muted">${escapeHtml(o.approvedBy)}</td>
+                <td><button type="button" class="act-btn-danger" data-delete-override data-from="${escapeHtml(o.fromModel)}" data-ws="${escapeHtml(wsSlug)}" data-scope="${scope}">Remove</button></td>
+              </tr>`;
+            })
+            .join("")}</tbody>
+        </table></div>`;
+
+  const mainHtml = `
+    ${renderPageHead({
+      title: "Models & Keys",
+      iconHtml: renderIcon("model", 24, "page-title-ico"),
+      headlineHtml: `${plural(opts.keys.length, "encrypted provider key", "encrypted provider keys")} and ${plural(opts.overrides.length, "trusted model override", "trusted model overrides")} stored globally on Bay. <span class="quiet-tail">Secrets never leave the server vault.</span>`,
+    })}
+    <div class="board">
+      <div class="board-col">
+        <section class="panel">
+          <div class="panel-head"><h2 class="panel-title">${renderIcon("model", 15, "ico")}Trusted Model Overrides</h2></div>
+          ${overridesTable}
+          <form id="override-form" class="form-grid mt-14">
+            <div class="field"><label for="ov-from">From model or tier</label><input id="ov-from" type="text" placeholder="balanced, fast, deep, sonnet"></div>
+            <div class="field"><label for="ov-to">Target live model</label><input id="ov-to" type="text" placeholder="gemini-4-hydrogen"></div>
+            <div class="field"><label for="ov-scope">Scope</label><select id="ov-scope">${wsOptions}</select></div>
+            <button type="submit" class="act-btn">Approve Override</button>
+          </form>
+          <div class="status-msg" id="ov-msg"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">${renderIcon("refresh", 15, "ico")}Live Provider Catalog</h2>
+            <button type="button" class="act-btn-quiet" id="refresh-models-btn">${renderIcon("refresh", 13, "ico")}Refresh live</button>
+          </div>
+          <div id="live-models-box"><div class="muted small">Loading live models from configured provider APIs...</div></div>
+        </section>
+      </div>
+
+      <div class="board-col">
+        <section class="panel">
+          <div class="panel-head"><h2 class="panel-title">${renderIcon("key", 15, "ico")}Vaulted API Keys</h2></div>
+          ${keysTable}
+          <div class="form-grid mt-14">
+            <div class="field">
+              <label for="key-provider">Provider</label>
+              <select id="key-provider">
+                <option value="gemini">gemini</option>
+                <option value="anthropic">anthropic</option>
+                <option value="openai">openai</option>
+                <option value="openrouter">openrouter</option>
+              </select>
+            </div>
+            <div class="field"><label for="key-label">Label</label><input id="key-label" type="text" placeholder="default-gemini"></div>
+            <div class="field"><label for="key-ws">Scope</label><select id="key-ws">${wsOptions}</select></div>
+            <div class="field"><label for="key-budget">Monthly USD cap</label><input id="key-budget" type="number" min="1" step="1" placeholder="optional"></div>
+            <div class="field"><label for="key-secret">API key (write-only)</label><input id="key-secret" type="password" autocomplete="off" placeholder="Paste key (cleared on save)"></div>
+            <button type="button" class="act-btn" id="save-key-btn">Store Encrypted Key</button>
+          </div>
+          <div class="status-msg" id="key-msg"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head"><h2 class="panel-title">${renderIcon("search", 15, "ico")}Test Model Resolution</h2></div>
+          <form id="resolve-form" class="form-grid">
+            <div class="field"><label for="res-requested">Requested model or tier</label><input id="res-requested" type="text" value="sonnet" placeholder="sonnet, balanced, fast"></div>
+            <div class="field"><label for="res-ws">Workspace</label><select id="res-ws">${wsOptions}</select></div>
+            <button type="submit" class="act-btn-quiet">Test (dry-run)</button>
+          </form>
+          <div class="status-msg" id="res-msg"></div>
+        </section>
+      </div>
+    </div>
+  `;
+
+  return renderShell({
+    title: "Models & Keys",
+    activeSection: "models",
+    workspaces: opts.workspaces,
+    snapshot: opts.snapshot,
+    finder: opts.finder,
+    theme: opts.theme,
+    density: opts.density,
+    mainHtml,
+  });
+}
+
+function renderMemoryExplorerPanel(
+  workspaces: readonly WorkspaceRecord[],
+  defaultWorkspaceId: string | null,
+): string {
+  const sorted = workspaces.toSorted((a, b) => a.slug.localeCompare(b.slug));
+  const selectedId = defaultWorkspaceId ?? sorted[0]?.id ?? "";
+  const options = sorted
+    .map((w) => {
+      const sel = w.id === selectedId || w.slug === selectedId ? " selected" : "";
+      return `<option value="${escapeHtml(w.id)}"${sel}>${escapeHtml(w.displayName)} (${escapeHtml(w.slug)})</option>`;
+    })
+    .join("");
+
+  return `<section class="panel">
+    <div class="panel-head">
+      <h2 class="panel-title">${renderIcon("memory", 15, "ico")}Read-Only Workspace SQL Explorer</h2>
+      <span class="panel-count">Two-zone provenance enforced</span>
+    </div>
+    <div class="chip-row">
+      <button type="button" class="chip" data-sql-preset="SELECT * FROM v_trusted_rulings LIMIT 20">Trusted rulings</button>
+      <button type="button" class="chip" data-sql-preset="SELECT * FROM v_lit_candles LIMIT 20">Lit candles</button>
+      <button type="button" class="chip" data-sql-preset="SELECT * FROM v_recent_findings LIMIT 20">Recent findings</button>
+      <button type="button" class="chip" data-sql-preset="SELECT * FROM v_vigil_latest LIMIT 20">Latest vigils</button>
+      <button type="button" class="chip" data-sql-preset="SELECT * FROM v_workspace_events LIMIT 25">All events</button>
+    </div>
+    <form id="memory-form">
+      <div class="form-grid">
+        <div class="field"><label for="memory-ws">Workspace</label><select id="memory-ws">${options}</select></div>
+        <button type="submit" class="act-btn">Run Read-Only Query</button>
+      </div>
+      <div class="field mt-10">
+        <label for="memory-sql">SQL (SELECT / WITH only)</label>
+        <textarea id="memory-sql" class="sql-box">SELECT * FROM v_trusted_rulings LIMIT 20</textarea>
+      </div>
+    </form>
+    <div class="status-msg" id="memory-msg"></div>
+    <div class="prov-bar mt-10" id="memory-prov"><span>Select a preset or run a query to inspect two-zone provenance.</span></div>
+    <div id="memory-results"></div>
+  </section>`;
+}
+
+/** 7. DuckDB Memory Explorer (`/v2/ui/memory`). */
+export function renderMemoryPageHtml(opts: MemoryPageRenderOptions): string {
+  const mainHtml = `
+    ${renderPageHead({
+      title: "Memory",
+      iconHtml: renderIcon("memory", 24, "page-title-ico"),
+      headlineHtml: `Query workspace event history with read-only SQL. <span class="quiet-tail">Every returned row carries a trusted or untrusted provenance tag.</span>`,
+    })}
+    ${renderMemoryExplorerPanel(opts.workspaces, opts.defaultWorkspaceId ?? null)}
+  `;
+
+  return renderShell({
+    title: "Memory",
+    activeSection: "memory",
+    workspaces: opts.workspaces,
+    snapshot: opts.snapshot,
+    finder: opts.finder,
+    theme: opts.theme,
+    density: opts.density,
+    mainHtml,
+  });
+}
+
+/** Build a fleet-wide Milestone Finder payload across all workspaces (sorted by recency). */
+export function buildFleetFinderPayload(
+  workspaces: readonly WorkspaceRecord[],
+  milestones: readonly MilestoneRecord[],
+): ShellFinderPayload {
+  const wsById = new Map<string, WorkspaceRecord>();
+  for (const ws of workspaces) wsById.set(ws.id, ws);
+
+  const entries: FinderPayloadEntry[] = [];
+  for (const m of milestones) {
+    const ws = wsById.get(m.workspaceId);
+    if (ws === undefined) continue;
+    entries.push({
+      wsSlug: ws.slug,
+      wsName: ws.displayName,
+      number: m.number,
+      slug: m.slug,
+      title: m.title,
+      summary: m.summary,
+      status: m.status,
+      lastWorkAt: m.lastWorkAt,
+      createdAt: m.createdAt,
+    });
+  }
+
+  const lastWorkedOn = entries
+    .toSorted((a, b) => (b.lastWorkAt ?? b.createdAt).localeCompare(a.lastWorkAt ?? a.createdAt))
+    .slice(0, 8);
+  const newest = entries
+    .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, 8);
+
+  return {
+    scopeLabel: "All workspaces",
+    lastWorkedOn,
+    newest,
+    all: entries.toSorted((a, b) => (b.lastWorkAt ?? b.createdAt).localeCompare(a.lastWorkAt ?? a.createdAt)),
+  };
+}

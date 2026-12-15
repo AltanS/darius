@@ -1,6 +1,6 @@
 # skills/
 
-Static text of the Claude Code procedure skills that darius installs.
+Static text of the Claude Code procedure skills that darius installs for the v1 CLI and tracker workflow. These skills stay active during the transition to the v2 Control Plane (see [`docs/v2/architecture.md`](../docs/v2/architecture.md) and [`docs/v2/cutover.md`](../docs/v2/cutover.md)).
 
 - `<name>.md` is the procedure skill `darius-<name>` (12 files: work, work-plan, work-verify, commit, sync, archive, wrap-up, enrich, dream, worklog, structural-review, candle). `candle` is not a tracker skill: it holds the candle recipes and how to choose between a candle, a finding, a vigil and a ritual (0.113.0).
 

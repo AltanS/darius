@@ -579,6 +579,47 @@ cent, and mutes a plan figure. A ritual page shows **Cost, last 30 days**: the s
 costs of its runs, when any exist. **Login** is "key a1b2c3d4e5f6" (the key's fingerprint) or
 "Claude plan".
 
+## v2 Control Plane terms
+
+These terms apply to the darius v2 platform (`src/v2/`, `sql/v2/`, [`docs/v2/architecture.md`](v2/architecture.md)).
+
+**Control Plane.** The central PostgreSQL 17 HTTP, WebSocket, and MCP server (`src/v2/main.ts`,
+`src/v2/server.ts`). It owns global fleet state (workspaces, vaulted keys, trusted model overrides,
+Djinns, jobs, runs, Candles, and tracker tables), runs the central single-dispatch scheduler
+(`idempotencyKey = job:<id>:<nextDueAt>`), discovers live provider models (`GET /v2/models`), and
+serves the Automation Dashboard (`/v2/ui`).
+
+**Master Djinn.** One durable Djinn per workspace (`role = "master"`). It sleeps at zero cost when
+idle, wakes on schedules, failed checks, inbound events, or operator messages, stays speakable in
+`darius console` and Collie v2, and spawns Task Djinns for heavy work.
+
+**Task Djinn.** A sandboxed Djinn (`role = "task"`) spawned by a Master Djinn or a branch handoff
+(`POST /v2/djinns/:workspace/handoff`). It runs work on a plain `darius/...` git branch and commits
+edits outside the sandbox.
+
+**Machine Worker.** A thin daemon (`src/v2/worker/main.ts`, `src/v2/worker/daemon.ts`) on a machine
+that probes local isolation drivers (`container`, `microvm`), connects outbound to `/v2/ws/worker`
+with 25-second heartbeats, and executes runs dispatched by the Control Plane. Workers never
+self-schedule. Inspect them via `GET /v2/workers` or `/workers`.
+
+**Capability Proxy.** The host-side HTTP proxy (`src/v2/worker/capability-proxy.ts`) running
+outside a v2 sandbox. It enforces domain and method allowlists, blocks SSRF to private and metadata
+IPs, blocks mutating HTTP methods when a job reads untrusted external input, and injects scoped
+auth headers so raw secrets never enter the sandbox.
+
+**Trusted Override.** A human-approved model remap stored in `workspace_model_overrides`
+(`sql/v2/003_model_routing.sql`). It maps a concrete model pin or neutral tier (such as `sonnet` or
+`balanced`) to a chosen model without editing `.darius.toml`. Managed via `/model` or
+`GET`/`POST`/`DELETE /v2/workspaces/:ws/model-overrides`; saving one logs a `trusted`
+`operator.ruling` event and marks matching `missing-key:<provider>` Candles as `answered`.
+
+**`darius console`.** The interactive terminal console (`src/cli/console.ts`, `src/v2/console/`)
+for operating a v2 Control Plane. It provides slash commands (`/`, `/status`, `/auth`, `/model`,
+`/db`, `/backup`, `/djinn`, `/candles`, `/memory`, `/workspaces` or `/ws`, `/workers`, `/help`,
+`/quit`), masked TTY secret paste, live provider model pickers, plain-text Master Djinn chat, and
+an ANSI-free `--exec` mode for scripts and agents. Each machine keeps only a local pointer in
+`v2-console.json` and local secrets in `0o600` `v2-secrets.json`.
+
 ## Words with more than one meaning
 
 - **held.** A run is held when it asks you. A vigil closes with the verdict "held" when its check

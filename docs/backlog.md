@@ -1,78 +1,107 @@
-# Backlog: future features
+# Backlog: shipped v2 milestones and open items
 
-Ideas that are agreed but deferred. Nothing here is being built now: until the migration is done,
-work goes into the migration phases or into fixes from real use (docs/concept.md, "Migration
-plan" > "Scope rule"). When an item is picked up, it moves into the concept with a decision, and
-out of this file.
+This file tracks ideas originally deferred during the v1 migration (`docs/concept.md`), marks what
+has now shipped in the **darius v2** Control Plane (`v0.156.0` through `v0.168.0`), and lists what
+remains open. See [`docs/v2/architecture.md`](v2/architecture.md) and
+[`docs/v2/cutover.md`](v2/cutover.md) for current v2 design and cutover gates.
 
-## Spend caps
+## Shipped in v2
 
-Partly built in 0.146.0 (see "Keys and cost" in the concept and `docs/keys.md`): cost is a
-`run.cost` line per harness exit, a key has a monthly budget (an alert at 80 percent, a block at
-100 percent), and a profile's `max_usd` caps one run. What is left:
+The major architectural items formerly deferred here now live in `src/v2/` and `sql/v2/`:
 
-- **A cap per project and day,** for plan runs too: `daily_usd` in the repo's `.darius.toml`, next
-  to `max_mode`, because decision 9 lets the repo hold limits. Off by default (`0`). Before a run,
-  add up today's `run.cost` lines of the project; at or over the cap, skip with a new reason.
-- **A cap per ritual,** from the design's "Limits and backoff": a default USD limit per run,
-  checked before each model request. `max_usd` does this only for Claude Code's headless runs.
-- **Backoff:** three failed runs in a row with the same reason block the ritual, with one candle.
-- **Notional spend on the plan:** a plan run's `cost_source` is `notional`. A cap on it would limit
-  how much of the shared usage window unattended runs may take.
+- **Central server and single-dispatch scheduler:** PostgreSQL 17 Control Plane (`src/v2/main.ts`,
+  `src/v2/server.ts`, `sql/v2/001_initial.sql`..`003_model_routing.sql`) with one central
+  idempotent scheduler (`job:<id>:<nextDueAt>`), outbound Machine Workers (`/v2/ws/worker`,
+  `GET /v2/workers`), and the zero-CDN Automation Dashboard (`/v2/ui`).
+- **Spend caps and three-strike backoff:** per-workspace daily spend caps (`workspaces.daily_spend_cap`),
+  per-key monthly budgets (`workspace_keys.monthly_budget_usd`), `spend_ledger`, per-run turn and
+  USD caps (`PiRunConfig.maxTurns`, `maxSpendUsd`), and three-strike job auto-blocking lighting
+  `job-blocked:<slug>` (`src/v2/control-plane/scheduler.ts`).
+- **Multi-provider adapters and deterministic-first checks:** Pi multi-provider runtime
+  (`src/v2/worker/pi-runtime.ts`, `src/v2/worker/providers.ts`) for Anthropic, Gemini, OpenAI, and
+  OpenRouter, plus zero-model `checkCommand` execution, fail-closed model routing, trusted human
+  overrides (`workspace_model_overrides`), and live `/v2/models` provider discovery.
+- **Interactive `darius console`:** slash-command TUI (`src/cli/console.ts`, `src/v2/console/`) with
+  `/`, `/status`, `/auth`, `/model`, `/ws`, `/candles`, `/workers`, `/memory`, `/djinn`, masked
+  TTY secret paste, live model pickers, and ANSI-free `--exec` mode.
+- **Sandbox isolation and capability approvals:** rootless OCI (`container`) and opt-in NixOS
+  `microvm.nix` (`microvm`) `SandboxDriver` implementations, host-side Capability Proxy
+  (`src/v2/worker/capability-proxy.ts`), outside-sandbox worktree commits, and mid-run human
+  capability approvals (`approval.requested` / `approval.resolved`).
+- **DuckDB memory and SEP-3415 MCP Events:** lossless Hive-partitioned Parquet/NDJSON event sink,
+  workspace-scoped read-only SQL (`POST /v2/memory/query`, `query_memory` tool) with two-zone
+  (`trusted` / `untrusted`) provenance, outbound MCP Events (`list`, `poll`, `subscribe`, SSE
+  `stream`), human-approved cross-workspace routing (`mcp_event_edges`), and Collie Wire v2 bridge.
 
-## Harnesses and surfaces
+## Next for v2 (pre-cutover)
 
-- Codex, opencode and pi adapters (concept, "Harnesses, profiles and surfaces", research done).
-- `darius harness check`, a canary that proves the gate per harness version; run-due would refuse
-  `harness-unchecked`.
-- The TUI profile screen and herdr plugin actions ("run this ritual now in a pane", "due list").
-- Plain-command rituals: a ritual that runs a shell command, with no model.
-- Approve a held command: an answer that lets the resumed run execute exactly the held command
-  once. Today the gate holds it again, and the model hands it to the operator in the findings.
-- The full policy guard: `policy-check` compares `policy.json` with the `policy_sha` of the run's
-  start line for every run, not only for a run with grants (0.47.1). Needs an answer for runs
-  started before 0.47.1, which have no sha.
+Items still needed before retiring legacy v1 scheduled timers per [`docs/v2/cutover.md`](v2/cutover.md):
 
-## Candles: cut from the first version
+- **Live vaulted Pi provider credential wiring in `src/v2/worker/main.ts`:** replace the
+  deterministic-only noop provider in the standalone worker entrypoint with decrypted per-run
+  provider adapters outside the sandbox.
+- **Per-worker repo-affinity routing:** advertise available local repositories from each worker so
+  the central scheduler dispatches workspace jobs only to workers that hold that repo.
 
-The candle design note (2026-11-01) left these out on purpose. Candles shipped in 0.106.0 to 0.113.0.
+## Remaining v1 and deferred items
 
-- Model-free command rituals: a ritual that runs a shell command with no model. This is the real cost fix for a simple check; today a check of this kind costs a model run, or a vigil.
+Legacy v1 features that remain unbuilt (mostly superseded by v2 once cutover completes):
+
+### Spend caps (v1)
+
+Partly built in 0.146.0 (see "Keys and cost" in `docs/concept.md` and `docs/keys.md`): v1 writes a
+`run.cost` line per harness exit, enforces monthly budgets per key, caps single runs with
+`max_usd`, and blocks rituals after three equal failures (0.150.0). Still unbuilt in v1:
+
+- **Per-project daily cap for v1 plan runs:** `daily_usd` in `.darius.toml` (v2 covers daily
+  workspace spend caps in `workspaces.daily_spend_cap`).
+- **Notional spend cap on v1 plan logins:** limiting how much of a shared subscription usage window
+  unattended v1 runs may take.
+
+### Harnesses and surfaces (v1)
+
+- Codex and opencode v1 harness adapters (v2 ships the multi-provider Pi runtime instead).
+- v1 TUI profile screen and herdr plugin actions ("run this ritual now in a pane", "due list").
+- v1 plain-command rituals without a model (shipped in v2 as deterministic-first `checkCommand`).
+- v1 one-shot approval of a held shell command inside the regex gate (superseded in v2 by typed
+  `approval.requested` / `approval.resolved` capability gates).
+- v1 full `policy_sha` verification for runs started before 0.47.1.
+
+### Candles: cut from the first v1 version
+
+The v1 candle design note (2026-11-01) left these out on purpose (Candles shipped in 0.106.0 to
+0.113.0):
+
 - Reminders: nothing alerts again for a candle that stays open.
-- Delivery by severity: the channels depend on the candle's severity. Today the channel list is per ritual, vigil or call.
-- SMTP: the email channel is HTTP JSON only. SMTP would go behind the same `sendEmail` function.
-- Tokens for callers outside the tailnet: `POST /api/candle/light` takes a tailnet identity only.
-- TUI rows: the Due screen lists lit candles, with answer and accept keys.
-- Address filters: status, ritual and severity in the address of the Candles place.
-- The list of open candles on the ritual page.
-- A test button for email in Settings, Notifications (`POST /api/email/test`). `darius email test` is the CLI path.
-- A relight API: `candle relight` and `candle blow-out` are CLI only.
-- Follow-up for a candle from outside: `answer --follow-up` needs a newest report from a run. A candle from a script or a vigil has no parent run.
+- Delivery by severity: choosing channels per severity rather than per ritual, vigil, or call.
+- SMTP: the v1 email channel is HTTP JSON only.
+- Tokens for v1 callers outside the tailnet (`POST /api/candle/light` takes tailnet identity only;
+  v2 supports scoped Bearer tokens in `api_tokens`).
+- v1 Due-screen TUI rows with answer/accept keys (v2 `darius console` ships `/candles` triage).
+- v1 web address filters (status, ritual, severity) and open-candle lists on the ritual page.
+- v1 web test button for email (`POST /api/email/test`; CLI `darius email test` exists).
+- v1 HTTP relight API (`candle relight` and `candle blow-out` are CLI only).
+- Follow-up for a candle from outside a run (no parent run exists).
 
-## Run isolation
+### Run isolation (v1 box)
 
-What the gate and the mask cannot do (concept, "What the gate does not stop").
+What the v1 bubblewrap box does not cover (v2 addresses sandbox isolation via rootless OCI
+containers, NixOS microVMs, and the outside-sandbox Capability Proxy):
 
-- A full boundary for runs: a separate Unix user for runs, and a broker that writes the store for them. This is a design decision for the operator, not a feature to pick up by default. It costs a second user on every host, a new daemon that every write verb goes through, a second login for the harness, and every checkout readable and writable by that user. It is the only thing that stops a hostile run. A token in the web page does not help, because a run can fetch the page.
-- Vigil sweep Commands in the box. A vigil checks private hosts, so a sweep in the box needs its own `reach`. Today the sweep runs outside the box.
-- Git commits from a boxed run. `.git` is read-only in the box, so a run cannot commit. The options are a broker verb that commits for the run after a check of the diff, or an opt-in per ritual that leaves `.git` writable. Either one weakens the `.git` guard, so it needs its own decision.
-- A separate Unix user for runs stays a note. The box blocks writes, sockets and the network without it. The user would still add a real identity boundary, at the cost named above.
-- Harness adapters beyond Claude Code (Codex, opencode, pi) need three fields before they run in the box: `boxWritable` (the login and session paths that persist), `boxScratch` (the per-run folders that must be empty) and `boxHosts` (the API hosts for every `net` mode). `boxCopies` and `boxEnv` too. Without them a ritual that names such a harness cannot be boxed.
-- S3 bucket versioning, as protection against a run that deletes data. A delete keeps the older version, so the bucket survives what the mask does not stop.
-- A Tailscale ACL as the cross-host step: a run host reaches only the ports it needs on other hosts, so a run on one host cannot call the web API of another.
+- Separate Unix user for v1 runs.
+- Running v1 vigil sweep Commands inside the box.
+- Git commits from a boxed v1 run (v2 commits outside the sandbox on `darius/...` branches).
+- S3 bucket versioning for v1 sync buckets.
+- Cross-host Tailscale ACL hardening for v1 web APIs.
 
-## Marker v3 follow-ups
+### Marker v3 follow-ups
 
-Left out of the v3 design on purpose (design section 14).
+Left out of the v1 marker v3 design on purpose:
 
-- `dir` on a ritual (a working directory inside the checkout).
-- Weekday lists (`days = [...]`). `cadence = "1w"` with `from` on a Monday gives a weekly Monday ritual.
-- More than one `at` per ritual: use two rituals.
-- A due window that expires a missed occurrence. Today nothing expires.
-- Store policies and a policy library across repos.
+- `dir` on a ritual (working directory inside the checkout).
+- Weekday lists (`days = [...]`).
+- More than one `at` per ritual.
+- Due-window expiration for missed occurrences.
+- Shared store policies and a cross-repo policy library.
 - `.mcp.json` forwarding and phase 3 vigils.
-- The web shows the policy name of a repo ritual. The store keeps only the resolved policy, so this needs the name mirrored by reconcile.
-
-## Architecture
-
-- The central server, with a service per host and the rituals (paused discussion).
+- Showing the source policy name on the v1 web ritual page.

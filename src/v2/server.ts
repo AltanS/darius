@@ -151,6 +151,9 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
     onDjinnMessage: (msg) => {
       workerHub.deliverMailboxToRunningDjinn(msg);
     },
+    onApprovalResolved: (resolved) => {
+      workerHub.notifyApprovalResolved(resolved);
+    },
   });
 
   const server = createServer(handler);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { type AuthConfig } from "../src/v2/control-plane/auth.ts";
+import { hashApiToken, type AuthConfig } from "../src/v2/control-plane/auth.ts";
 import { handleControlPlaneRequest } from "../src/v2/control-plane/http.ts";
 import { McpEventsHub } from "../src/v2/control-plane/mcp-events-hub.ts";
 import { MemoryControlPlaneStore } from "../src/v2/control-plane/store.ts";
@@ -19,6 +19,15 @@ function makeUiFixture() {
     dailySpendCap: 25,
     createdAt: "2026-12-14T00:00:00Z",
   });
+  store.addApiToken({
+    id: "tok_order",
+    label: "agent-order",
+    tokenHash: hashApiToken("order-token-secret"),
+    scope: "order",
+    isHuman: false,
+    workspaceId: "ws_1",
+    revokedAt: null,
+  });
   store.createDjinn({
     id: "dj_master_1",
     workspaceId: "ws_1",
@@ -27,7 +36,7 @@ function makeUiFixture() {
     title: "Master <img src=x onerror=alert(2)>",
     status: "idle",
     harness: "pi",
-    model: "claude-sonnet",
+    model: "gemini-4-hydrogen",
     isolation: "container",
     branchRef: null,
     baseCommitSha: null,
@@ -49,10 +58,25 @@ function makeUiFixture() {
     litAt: "2026-12-14T10:00:00Z",
     updatedAt: "2026-12-14T10:00:00Z",
   });
+  store.createApproval({
+    id: "apr_1",
+    workspaceId: "ws_1",
+    djinnId: "dj_master_1",
+    runId: "run_1",
+    capability: "git.push",
+    summary: "Push release branch",
+    status: "pending",
+    resolvedBy: null,
+    resolvedVia: null,
+    resolutionNote: null,
+    trustedEventId: null,
+    createdAt: "2026-12-14T10:02:00Z",
+    resolvedAt: null,
+  });
   store.upsertWorker({
     id: "wk_1",
     name: "worker-1",
-    drivers: ["container"],
+    drivers: ["container", "microvm"],
     status: "online",
     protocolVersion: 1,
     lastHeartbeatAt: "2026-12-14T10:05:00Z",
@@ -67,10 +91,10 @@ function makeUiFixture() {
     status: "in_progress",
     owner: "operator@example.internal",
     targetDate: "2026-12-31",
-    readmeMd: "## Goal\nSmall kernel.",
+    readmeMd: "## Goal\nSmall kernel with **bold** and `code`.",
     lastWorkAt: "2026-12-14T10:00:00Z",
     createdAt: "2026-12-14T00:00:00Z",
-    updatedAt: "2026-12-14T10:00:00Z",
+    updatedAt: "2026-12-14T00:00:00Z",
   });
   store.upsertSpec({
     id: "sp:1",
@@ -79,7 +103,7 @@ function makeUiFixture() {
     title: "Core Contracts",
     status: "complete",
     dependsOn: [],
-    bodyMd: "# Contracts",
+    bodyMd: "# Contracts\n- [x] Verified item",
     updatedAt: "2026-12-14T09:00:00Z",
   });
   store.upsertSpecCheck({
@@ -109,89 +133,143 @@ test("escapeHtml neutralizes HTML special characters", () => {
   );
 });
 
-test("Automation Dashboard UI routes enforce auth, set CSP, escape untrusted HTML, and render finder and top summary", async () => {
+test("Lut Gholein v2 UI routes enforce auth, strict CSP, static assets, XSS escaping, theme cookies, and all views", async () => {
   const deps = makeUiFixture();
+  const baseReq = {
+    host: "darius.example.internal",
+    remoteIp: "100.64.0.1",
+    authorization: null,
+    tailnetDevice: "phone-1",
+    body: "",
+  };
 
   // Unauthenticated UI request fails closed.
   const denied = await handleControlPlaneRequest(
-    {
-      method: "GET",
-      path: "/v2/ui",
-      host: "darius.example.internal",
-      remoteIp: "100.64.9.9",
-      authorization: null,
-      tailnetDevice: "phone-1",
-      body: "",
-    },
+    { ...baseReq, method: "GET", path: "/v2/ui", remoteIp: "100.64.9.9" },
     deps,
   );
   assert.equal(denied.status, 403);
 
-  // Fleet dashboard renders with CSP, zero raw XSS tags, and no left accent border rule.
+  // Static Lut Gholein assets serve cleanly (CSS, JS, self-hosted Cinzel woff2).
+  const cssRes = await handleControlPlaneRequest({ ...baseReq, method: "GET", path: "/v2/ui/assets/app.css" }, deps);
+  assert.equal(cssRes.status, 200);
+  assert.equal(cssRes.contentType, "text/css; charset=utf-8");
+  const cssText = cssRes.rawBody ?? "";
+  assert.ok(cssText.includes("--color-night: #15100b"));
+  assert.ok(cssText.includes("--color-gold: #c8a24e"));
+  assert.ok(cssText.includes(':root[data-theme="light"]'));
+  assert.ok(cssText.includes("border-radius: 0"));
+  assert.ok(cssText.includes('font-family: "Cinzel"'));
+
+  const jsRes = await handleControlPlaneRequest({ ...baseReq, method: "GET", path: "/v2/ui/assets/app.js" }, deps);
+  assert.equal(jsRes.status, 200);
+  assert.ok((jsRes.rawBody ?? "").includes("/v2/mcp/events/stream"));
+
+  const fontRes = await handleControlPlaneRequest({ ...baseReq, method: "GET", path: "/v2/ui/assets/cinzel-600.woff2" }, deps);
+  assert.equal(fontRes.status, 200);
+  assert.equal(fontRes.contentType, "font/woff2");
+  assert.ok(fontRes.rawBytes !== undefined && fontRes.rawBytes.length > 10_000);
+  assert.equal(Buffer.from(fontRes.rawBytes.subarray(0, 4)).toString("ascii"), "wOF2");
+
+  // Fleet dashboard renders with strict zero-inline CSP, Papyrus theme cookie, Lut Gholein Gem + StateMarks, and XSS escaping.
   const fleet = await handleControlPlaneRequest(
-    {
-      method: "GET",
-      path: "/v2/ui",
-      host: "darius.example.internal",
-      remoteIp: "100.64.0.1",
-      authorization: null,
-      tailnetDevice: "phone-1",
-      body: "",
-    },
+    { ...baseReq, method: "GET", path: "/v2/ui", cookie: "darius_theme=light; darius_density=compact" },
     deps,
   );
   assert.equal(fleet.status, 200);
   assert.equal(fleet.contentType, "text/html; charset=utf-8");
-  assert.ok(fleet.headers?.some((h) => h.name === "content-security-policy"));
+  const csp = fleet.headers?.find((h) => h.name === "content-security-policy")?.value ?? "";
+  assert.ok(csp.includes("style-src 'self'"));
+  assert.ok(csp.includes("script-src 'self'"));
+  assert.ok(csp.includes("font-src 'self'"));
+  assert.ok(!csp.includes("unsafe-inline"));
+
   const fleetHtml = fleet.rawBody ?? "";
-  assert.ok(fleetHtml.includes("DuckDB Memory Explorer"));
+  assert.ok(fleetHtml.includes('data-theme="light" data-density="compact"'));
+  assert.ok(fleetHtml.includes('class="gem"'));
   assert.ok(fleetHtml.includes("worker-1"));
+  assert.ok(fleetHtml.includes("Push release branch"));
   assert.ok(!fleetHtml.includes("<script>alert(1)</script>"));
   assert.ok(!fleetHtml.includes("<img src=x onerror=alert(2)>"));
   assert.ok(fleetHtml.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
-  assert.ok(!fleetHtml.includes("border-left:"));
 
-  // Workspace view renders icon badge and Milestone Finder with Last worked on & Newest.
-  const wsRes = await handleControlPlaneRequest(
-    {
-      method: "GET",
-      path: "/v2/ui/w/darius",
-      host: "darius.example.internal",
-      remoteIp: "100.64.0.1",
-      authorization: null,
-      tailnetDevice: "phone-1",
-      body: "",
-    },
-    deps,
-  );
+  // All fleet subviews render HTTP 200.
+  for (const route of ["/v2/ui/djinns", "/v2/ui/workers", "/v2/ui/settings/models", "/v2/ui/memory"]) {
+    const res = await handleControlPlaneRequest({ ...baseReq, method: "GET", path: route }, deps);
+    assert.equal(res.status, 200, `expected 200 for ${route}`);
+    assert.ok((res.rawBody ?? "").includes('href="/v2/ui/assets/app.css"'));
+  }
+
+  // Workspace view renders icon badge, horizontal tabs, and Milestone Finder with Last worked on & Newest.
+  const wsRes = await handleControlPlaneRequest({ ...baseReq, method: "GET", path: "/v2/ui/w/darius" }, deps);
   assert.equal(wsRes.status, 200);
   const wsHtml = wsRes.rawBody ?? "";
-  assert.ok(wsHtml.includes('id="milestone-finder-dialog"'));
+  assert.ok(wsHtml.includes('id="milestone-finder"'));
   assert.ok(wsHtml.includes("Last worked on"));
   assert.ok(wsHtml.includes("Newest"));
-  assert.ok(wsHtml.includes("ws-icon"));
+  assert.ok(wsHtml.includes("ws-badge"));
   assert.ok(!wsHtml.includes("<script>bad()</script>"));
 
-  // Milestone detail renders simple top summary card BEFORE specs section.
+  const wsMsRes = await handleControlPlaneRequest({ ...baseReq, method: "GET", path: "/v2/ui/w/darius?tab=milestones" }, deps);
+  assert.equal(wsMsRes.status, 200);
+  assert.ok((wsMsRes.rawBody ?? "").includes('id="ws-ms-filter"'));
+
+  // Milestone detail renders plain top summary card BEFORE specs section + safe AST Markdown.
   const detailRes = await handleControlPlaneRequest(
-    {
-      method: "GET",
-      path: "/v2/ui/w/darius/milestones/M3-v2",
-      host: "darius.example.internal",
-      remoteIp: "100.64.0.1",
-      authorization: null,
-      tailnetDevice: "phone-1",
-      body: "",
-    },
+    { ...baseReq, method: "GET", path: "/v2/ui/w/darius/milestones/M3-v2" },
     deps,
   );
   assert.equal(detailRes.status, 200);
   const detailHtml = detailRes.rawBody ?? "";
   const summaryPos = detailHtml.indexOf('data-testid="milestone-summary"');
-  const specsPos = detailHtml.indexOf("Specs (1)");
+  const specsPos = detailHtml.indexOf("Specs &amp; checks (1)");
   assert.ok(summaryPos > 0);
   assert.ok(specsPos > summaryPos);
-  assert.ok(detailHtml.includes("1/1 checks verified"));
+  assert.ok(detailHtml.includes("1 of 1 checks verified"));
+  assert.ok(detailHtml.includes("<strong>bold</strong>"));
   assert.ok(!detailHtml.includes("<script>bad()</script>"));
   assert.ok(detailHtml.includes("&lt;script&gt;bad()&lt;/script&gt;"));
+});
+
+test("POST /v2/approvals/:id/resolve enforces human approve scope and records a trusted event", async () => {
+  const baseDeps = makeUiFixture();
+  const notified: string[] = [];
+  const deps = {
+    ...baseDeps,
+    onApprovalResolved: (info: { readonly approvalId: string; readonly decision: "approved" | "denied" }) => {
+      notified.push(`${info.approvalId}:${info.decision}`);
+    },
+  };
+
+  // Agent order token is refused on approval resolution.
+  const agentDenied = await handleControlPlaneRequest(
+    {
+      method: "POST",
+      path: "/v2/approvals/apr_1/resolve",
+      host: "darius.example.internal",
+      remoteIp: "127.0.0.1",
+      authorization: "Bearer order-token-secret",
+      tailnetDevice: null,
+      body: JSON.stringify({ decision: "approved", note: "auto" }),
+    },
+    deps,
+  );
+  assert.equal(agentDenied.status, 403);
+
+  // Human operator approves cleanly.
+  const humanOk = await handleControlPlaneRequest(
+    {
+      method: "POST",
+      path: "/v2/approvals/apr_1/resolve",
+      host: "darius.example.internal",
+      remoteIp: "100.64.0.1",
+      authorization: null,
+      tailnetDevice: "phone-1",
+      body: JSON.stringify({ decision: "approved", note: "Looks safe" }),
+    },
+    deps,
+  );
+  assert.equal(humanOk.status, 200);
+  assert.equal(deps.store.getApproval("apr_1")?.status, "approved");
+  assert.deepEqual(notified, ["apr_1:approved"]);
 });

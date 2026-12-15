@@ -357,7 +357,7 @@ export interface ControlPlaneStore {
 
   upsertSpec(spec: SpecRecord): SpecRecord;
   getSpec(id: string): SpecRecord | null;
-  listSpecs(milestoneId?: string): readonly SpecRecord[];
+  listSpecs(milestoneId?: string, opts?: { readonly includeBody?: boolean }): readonly SpecRecord[];
 
   upsertSpecCheck(check: SpecCheckRecord): SpecCheckRecord;
   listSpecChecks(specId: string): readonly SpecCheckRecord[];
@@ -719,7 +719,7 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
     return this.specs.get(id) ?? null;
   }
 
-  listSpecs(milestoneId?: string): readonly SpecRecord[] {
+  listSpecs(milestoneId?: string, _opts?: { readonly includeBody?: boolean }): readonly SpecRecord[] {
     const all = [...this.specs.values()];
     const filtered = milestoneId === undefined ? all : all.filter((s) => s.milestoneId === milestoneId);
     return filtered.toSorted((a, b) => a.slug.localeCompare(b.slug));

@@ -1,0 +1,213 @@
+/**
+ * Responsive Lut Gholein shell for the darius v2 Control Plane web UI.
+ *
+ * Simplified chrome compared to v1:
+ * - Desktop: one 248px fixed left sidebar with 5 flat fleet links + flat 1-level workspaces list.
+ * - Mobile: one 54px sticky top bar + slide-out drawer (no second sticky HostStrip, no 6-tab bottom bar).
+ * - Global `/` and `Cmd+K`/`Ctrl+K` Milestone Finder `<dialog>`.
+ * - Server-rendered theme (`dark` | `light` | `system`) and density (`normal` | `compact`) attributes
+ *   with zero inline `<script>` or `<style>` tags so strict CSP (`script-src 'self'; style-src 'self'`) holds.
+ */
+
+import { VERSION } from "../../version.ts";
+import type { DashboardSnapshot, MilestoneFinderItem } from "../contracts/api.ts";
+import type { WorkspaceRecord } from "../control-plane/store.ts";
+import { escapeHtml, renderStateBadge, renderWorkspaceBadge, safeJsonScript } from "./atoms.ts";
+import { renderGem, renderIcon } from "./glyphs.ts";
+
+export type UiTheme = "dark" | "light" | "system";
+export type UiDensity = "normal" | "compact";
+
+export type ActiveNavSection = "overview" | "djinns" | "workers" | "models" | "memory" | "workspace";
+
+export interface FinderPayloadEntry {
+  readonly wsSlug: string;
+  readonly wsName: string;
+  readonly number: number;
+  readonly slug: string;
+  readonly title: string;
+  readonly summary: string;
+  readonly status: string;
+  readonly lastWorkAt: string | null;
+  readonly createdAt: string;
+}
+
+export interface ShellFinderPayload {
+  readonly scopeLabel: string;
+  readonly lastWorkedOn: readonly FinderPayloadEntry[];
+  readonly newest: readonly FinderPayloadEntry[];
+  readonly all: readonly FinderPayloadEntry[];
+}
+
+export interface ShellRenderOptions {
+  readonly title: string;
+  readonly activeSection: ActiveNavSection;
+  readonly activeWorkspaceSlug?: string | null;
+  readonly workspaces: readonly WorkspaceRecord[];
+  readonly snapshot: DashboardSnapshot;
+  readonly finder: ShellFinderPayload;
+  readonly theme?: UiTheme;
+  readonly density?: UiDensity;
+  readonly mainHtml: string;
+}
+
+export interface ParsedUiPrefs {
+  readonly theme: UiTheme;
+  readonly density: UiDensity;
+}
+
+/** Parse `darius_theme` and `darius_density` preferences safely from an HTTP Cookie header. */
+export function parseUiPrefsFromCookie(cookieHeader: string | null): ParsedUiPrefs {
+  let theme: UiTheme = "dark";
+  let density: UiDensity = "normal";
+  if (cookieHeader === null || cookieHeader.length === 0) return { theme, density };
+  for (const part of cookieHeader.split(";")) {
+    const [rawKey, rawVal] = part.split("=");
+    const key = rawKey?.trim() ?? "";
+    const val = rawVal?.trim() ?? "";
+    if (key === "darius_theme" && (val === "dark" || val === "light" || val === "system")) {
+      theme = val;
+    }
+    if (key === "darius_density" && (val === "normal" || val === "compact")) {
+      density = val;
+    }
+  }
+  return { theme, density };
+}
+
+/** Map `MilestoneFinderItem` records of one workspace into `FinderPayloadEntry` rows. */
+export function toFinderEntries(
+  ws: WorkspaceRecord,
+  items: readonly MilestoneFinderItem[],
+): readonly FinderPayloadEntry[] {
+  return items.map((item) => ({
+    wsSlug: ws.slug,
+    wsName: ws.displayName,
+    number: item.number,
+    slug: item.slug,
+    title: item.title,
+    summary: item.summary,
+    status: item.status,
+    lastWorkAt: item.lastWorkAt,
+    createdAt: item.createdAt,
+  }));
+}
+
+export function renderShell(opts: ShellRenderOptions): string {
+  const theme = opts.theme ?? "dark";
+  const density = opts.density ?? "normal";
+  const waitingDjinns = opts.snapshot.djinns.filter((d) => d.status === "waiting_human" || d.status === "blocked").length;
+  const urgentCount = opts.snapshot.litCandles.length + opts.snapshot.pendingApprovals + waitingDjinns;
+  const activeDjinns = opts.snapshot.djinns.filter((d) => d.status === "running" || d.status === "waiting_human").length;
+
+  // Count urgent attention items per workspace for flat sidebar badges.
+  const wsUrgent = new Map<string, number>();
+  for (const candle of opts.snapshot.litCandles) {
+    wsUrgent.set(candle.workspaceId, (wsUrgent.get(candle.workspaceId) ?? 0) + 1);
+  }
+  for (const djinn of opts.snapshot.djinns) {
+    if (djinn.status === "waiting_human" || djinn.status === "blocked") {
+      wsUrgent.set(djinn.workspaceId, (wsUrgent.get(djinn.workspaceId) ?? 0) + 1);
+    }
+  }
+
+  const navLink = (href: string, section: ActiveNavSection, icon: "overview" | "djinn" | "machine" | "model" | "memory", label: string, badgeHtml = ""): string => {
+    const on = opts.activeSection === section ? " on" : "";
+    const cur = opts.activeSection === section ? ` aria-current="page"` : "";
+    return `<a class="rail-item${on}" href="${href}"${cur}><span class="rail-item-l">${renderIcon(icon, 16, "rail-ico")}<span class="rail-label">${escapeHtml(label)}</span></span>${badgeHtml}</a>`;
+  };
+
+  const wsRows = opts.workspaces
+    .toSorted((a, b) => a.slug.localeCompare(b.slug))
+    .map((ws) => {
+      const isCurrent = opts.activeSection === "workspace" && opts.activeWorkspaceSlug === ws.slug;
+      const on = isCurrent ? " on" : "";
+      const cur = isCurrent ? ` aria-current="page"` : "";
+      const needs = wsUrgent.get(ws.id) ?? wsUrgent.get(ws.slug) ?? 0;
+      const badge = renderStateBadge("lit", needs);
+      return `<a class="rail-item${on}" href="/v2/ui/w/${encodeURIComponent(ws.slug)}"${cur}><span class="rail-item-l">${renderWorkspaceBadge(ws)}<span class="rail-label">${escapeHtml(ws.displayName)}</span></span>${badge}</a>`;
+    })
+    .join("");
+
+  const finderJson = safeJsonScript(JSON.stringify(opts.finder));
+
+  return `<!doctype html>
+<html lang="en" data-theme="${theme}" data-density="${density}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${escapeHtml(opts.title)} — darius</title>
+  <link rel="stylesheet" href="/v2/ui/assets/app.css">
+  <script src="/v2/ui/assets/app.js" defer></script>
+</head>
+<body>
+<div class="app">
+  <header class="mbar">
+    <a class="mbar-brand" href="/v2/ui">${renderGem(24)}<span>darius</span></a>
+    <div class="mbar-actions">
+      <button type="button" class="icon-btn" data-open-finder aria-label="Find milestone">${renderIcon("search", 15, "ico")}</button>
+      <button type="button" class="icon-btn" data-toggle-rail aria-label="Open menu">${renderIcon("menu", 16, "ico")}</button>
+    </div>
+  </header>
+
+  <button type="button" class="rail-scrim" data-close-rail aria-label="Close menu"></button>
+
+  <aside class="rail" id="nav-rail" aria-label="Primary navigation">
+    <div class="rail-head">
+      <a class="brand-link" href="/v2/ui">${renderGem(26)}<span class="brand-name">darius</span></a>
+      <div class="rail-tools">
+        <button type="button" class="tool-btn" data-cycle-theme title="Switch theme (Dark / Papyrus / Auto)" aria-label="Switch theme">${renderIcon(theme === "light" ? "sun" : "moon", 15, "ico")}</button>
+        <button type="button" class="tool-btn" data-toggle-density title="Toggle compact density" aria-label="Toggle density">${renderIcon("activity", 15, "ico")}</button>
+      </div>
+    </div>
+
+    <button type="button" class="finder-trigger" data-open-finder>
+      <span class="finder-trigger-l">${renderIcon("search", 14, "ico")}<span>Find milestone</span></span>
+      <kbd class="kbd">/</kbd>
+    </button>
+
+    <div class="rail-sect">Control Plane</div>
+    <nav class="rail-nav">
+      ${navLink("/v2/ui", "overview", "overview", "Overview", renderStateBadge("lit", urgentCount))}
+      ${navLink("/v2/ui/djinns", "djinns", "djinn", "Djinns", renderStateBadge("running", activeDjinns))}
+      ${navLink("/v2/ui/workers", "workers", "machine", "Workers & Jobs", opts.snapshot.onlineWorkers > 0 ? renderStateBadge("online", opts.snapshot.onlineWorkers) : "")}
+      ${navLink("/v2/ui/settings/models", "models", "model", "Models & Keys")}
+      ${navLink("/v2/ui/memory", "memory", "memory", "Memory")}
+    </nav>
+
+    <div class="rail-sect">Workspaces (${String(opts.workspaces.length)})</div>
+    <nav class="rail-nav">
+      ${wsRows.length > 0 ? wsRows : `<div class="muted small rail-empty">No workspaces synced yet.</div>`}
+    </nav>
+
+    <div class="rail-foot">
+      <span class="sse-line"><i class="sse-dot" id="sse-dot" aria-hidden="true"></i><span id="sse-label">Live stream</span></span>
+      <div class="rail-ver"><span>${String(opts.snapshot.onlineWorkers)} worker(s)</span><span>v${escapeHtml(VERSION)}</span></div>
+    </div>
+  </aside>
+
+  <main class="wa">
+    <div class="live-bar" id="live-bar" role="status" aria-live="polite">
+      <span id="live-bar-text">New Control Plane activity arrived.</span>
+      <button type="button" class="act-btn" data-reload-page>Refresh</button>
+    </div>
+    ${opts.mainHtml}
+  </main>
+</div>
+
+<dialog class="finder-dlg" id="milestone-finder" aria-label="Milestone Finder">
+  <div class="finder-top">
+    ${renderIcon("search", 16, "ico")}
+    <input class="finder-input" id="finder-input" type="search" placeholder="Search milestones in ${escapeHtml(opts.finder.scopeLabel)}..." autocomplete="off">
+    <button type="button" class="icon-btn" data-close-finder aria-label="Close">${renderIcon("close", 14, "ico")}</button>
+  </div>
+  <div class="finder-results" id="finder-results"></div>
+  <div class="finder-foot">
+    <span>↑/↓ move · Enter open · Esc close</span>
+    <span>${escapeHtml(opts.finder.scopeLabel)}</span>
+  </div>
+</dialog>
+<script type="application/json" id="finder-data">${finderJson}</script>
+</body>
+</html>`;
+}

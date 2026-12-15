@@ -1,6 +1,6 @@
 # darius v2 Cutover and Legacy Removal Guide
 
-This checklist covers migrating an existing v0/v1 setup to the v2 Control Plane and removing legacy modules after verification. Do not remove legacy code before the operator approves cutover.
+This checklist covers migrating an existing v0/v1 setup to the v2 Control Plane and removing legacy modules after verification. Legacy v0/v1 code stays intact until the operator explicitly approves cutover.
 
 ## 1. Pre-flight Checks
 
@@ -10,7 +10,7 @@ This checklist covers migrating an existing v0/v1 setup to the v2 Control Plane 
    bun run check
    bun run test:legacy
    ```
-2. Validate the Bay deployment manifest:
+2. Validate the Bay deployment manifest template:
    ```bash
    bay toml validate deploy/bay.toml.example --json
    ```
@@ -22,28 +22,40 @@ This checklist covers migrating an existing v0/v1 setup to the v2 Control Plane 
 ## 2. Database and Tracker Migration
 
 1. Provision PostgreSQL 17 with nightly backups (`[needs.postgres]` in `bay.toml`).
-2. Apply numbered SQL migrations from `sql/v2/` using `bun src/v2/migrate.ts` (configured as the Bay `release` hook).
-3. Run the lossless tracker tree importer (`importTrackerTree` in `src/v2/tracker/migrate-from-tree.ts`) for each workspace.
-4. Run `verifyTrackerMigrationParity` for every imported workspace and confirm zero mismatches across active milestones, archived milestones, specs, checks, and worklog threads.
-5. Export a markdown backup snapshot (`exportTrackerSnapshotMarkdown`) before switching active writers.
+2. Apply numbered SQL migrations from `sql/v2/` (`001_initial.sql`, `002_store_persistence_columns.sql`, `003_model_routing.sql`) using `bun src/v2/migrate.ts` (configured as the Bay `release` hook).
+3. Migrate each workspace's tracker tree losslessly:
+   - Local store migration: run `importTrackerTree` and `verifyTrackerMigrationParity` in `src/v2/tracker/migrate-from-tree.ts` and confirm zero mismatches across active milestones, archived milestones, specs, checks, and worklog threads.
+   - Remote Control Plane push: run `pushTrackerTreeToControlPlane` (`src/v2/tracker/push-to-remote.ts`), which creates the workspace (`POST /v2/workspaces`), verifies local parity, uploads atomically (`POST /v2/workspaces/:ws/tracker/import`), and checks remote milestone totals (`GET /v2/workspaces/:ws/milestones`).
+4. Export a markdown backup snapshot (`exportTrackerSnapshotMarkdown`) before switching active writers.
 
-## 3. Control Plane and Worker Rollout
+## 3. Control Plane, Model Routing, and Worker Rollout
 
-1. Configure `PROXY_IPS`, `ALLOWED_HOSTS`, `ALLOWED_DEVICES`, and `VAULT_MASTER_KEY_HEX` on the Bay Control Plane.
-2. Verify `/healthcheck` returns HTTP 200 and unauthenticated `/v2/dashboard` fails closed with HTTP 403.
-3. Verify one worker WebSocket connection stays idle past 10 minutes through the tailnet ingress with 25-second heartbeats.
-4. Register workspace API keys and spend caps via `darius console` (`/auth`) or `POST /v2/keys`.
-5. Connect the Collie v2 bridge (`src/v2/collie/`) and confirm first-answer-wins parity between `/v2/ui` and Collie Hill.
+1. Configure `PROXY_IPS`, `ALLOWED_HOSTS`, `ALLOWED_DEVICES`, and the `VAULT_MASTER_KEY_HEX` secret on the Bay Control Plane.
+2. Verify `GET /healthcheck` returns HTTP 200 and unauthenticated requests to `/v2/dashboard` fail closed (HTTP 401 without credentials, HTTP 403 for disallowed host or device).
+3. Point `darius console` at the Control Plane (`/db remote https://darius.example.internal`), store workspace or global provider API keys via `/auth` or `POST /v2/keys`, and verify live upstream catalog discovery via `GET /v2/models` or `/model available`.
+4. Approve any needed trusted model overrides via `/model` or `POST /v2/workspaces/:ws/model-overrides`, and verify resolution with `/model resolve` or `POST /v2/workspaces/:ws/model-resolve`.
+5. Start Machine Workers (`bun src/v2/worker/main.ts`), confirm they appear online with expected drivers in `GET /v2/workers` and `/workers`, and verify one idle worker WebSocket stays connected past 10 minutes through the tailnet ingress with 25-second heartbeats.
+6. Connect the Collie v2 bridge (`src/v2/collie/`) and confirm first-answer-wins parity between `/v2/ui` and Collie Hill.
 
-## 4. Operator Approval Gate
+## 4. Pre-Cutover Worker Readiness Note
+
+As of `v0.168.0`, the standalone worker daemon (`src/v2/worker/main.ts`) connects over `/v2/ws/worker`, probes sandbox drivers (`podman`, `/dev/kvm`), and exchanges 25-second heartbeats, while executing runs with a deterministic-only noop provider and a single `DARIUS_WORKER_REPO_PATH` fallback.
+
+Complete these two worker items before retiring legacy v1 `run-due` timers:
+
+- Wire decrypted vaulted Pi provider credentials (`src/v2/worker/providers.ts`) into dispatched worker runs outside the sandbox.
+- Add per-worker repository affinity routing so the central scheduler dispatches each workspace job to a worker that holds its repository.
+
+## 5. Operator Approval Gate
 
 Before deleting any v0/v1 code or retiring legacy cron units, confirm:
 
-- All scheduled rituals and vigils run on v2 workers for at least 48 hours without unexpected Candles.
-- DuckDB Parquet event flushes land cleanly in object storage and `POST /v2/memory/query` returns expected rows.
+- Live Pi provider credential wiring and per-worker repo-affinity routing are shipped and verified.
+- All scheduled rituals and vigils run on v2 workers for at least 48 hours without unexpected Candles or double-runs.
+- DuckDB Parquet event flushes land cleanly in object storage and `POST /v2/memory/query` returns expected rows across `v_workspace_events`, `v_trusted_rulings`, `v_lit_candles`, `v_recent_findings`, and `v_vigil_latest`.
 - Operator explicitly approves legacy removal.
 
-## 5. Post-Approval Legacy v0/v1 Removal Checklist
+## 6. Post-Approval Legacy v0/v1 Removal Checklist
 
 Once approved by the operator, delete the retired v0/v1 subsystems in a dedicated cleanup release:
 

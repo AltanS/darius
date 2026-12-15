@@ -1,5 +1,6 @@
 # Generic Bay manifest template for the darius v2 Control Plane.
 # Copy to bay.toml in your private deployment config and fill in your fleet values.
+# Set VAULT_MASTER_KEY_HEX (64 hex chars) via Bay secrets, never in bay.toml.
 # Validate with: bay toml validate --json
 
 name = "darius"
@@ -23,7 +24,6 @@ strategy = "remote"
 [env]
 NODE_ENV = "production"
 PORT = "4747"
-GATE_MODE = "enforce"
 ALLOWED_HOSTS = "darius.example.internal"
 ALLOWED_DEVICES = "workstation-1,laptop-1,phone-1"
 # IP of the tailnet identity proxy that injects X-Tailnet-Device.

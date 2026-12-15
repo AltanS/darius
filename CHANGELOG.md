@@ -2,6 +2,15 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.169.0] - 2026-12-15
+
+Rollout: Lut Gholein-native v2 Control Plane web UI and human approval resolution endpoint. No database migrations required.
+
+### Added
+
+- **Lut Gholein-native v2 web UI (`src/v2/web/styles.ts`, `glyphs.ts`, `atoms.ts`, `shell.ts`, `views.ts`, `client.ts`, `dashboard-ui.ts`, `assets/cinzel-*.woff2`).** Replaced the generic v2 placeholder UI with a modular Lut Gholein design system preserving dark night sandstone and Papyrus light themes, self-hosted Cinzel display fonts (30 KB total, zero CDN), square corners, sandstone grain, 5-facet Gem emblem, 16x16 round-stroke glyphs, distinct-shape `StateMark`s, gold-bordered `ActionButton`s, and `Attention` cards, while simplifying navigation into a flat 248px desktop sidebar and single mobile top bar. Added interactive views for Fleet Overview (`/v2/ui`), Djinns (`/v2/ui/djinns`), Workers & Jobs (`/v2/ui/workers`), Models & Keys (`/v2/ui/settings/models` with live `/v2/models` 1-click remapping), DuckDB Memory Explorer (`/v2/ui/memory`), Workspace Desk (`/v2/ui/w/:ws` with horizontal tabs), and Milestone Detail (`/v2/ui/w/:ws/milestones/:slug` with safe AST Markdown), served under strict zero-inline CSP (`style-src 'self'; script-src 'self'; font-src 'self'`) with live SSE refresh notices.
+- **Approval resolution endpoint and lazy milestone Markdown loading (`src/v2/control-plane/http.ts`, `pg-store.ts`, `server.ts`).** Added `POST /v2/approvals/:id/resolve` (human-only `approval.resolve` scope writing a `trusted` `operator.ruling` event and notifying the active worker), binary asset responses for `/v2/ui/assets/*`, and on-demand PostgreSQL loading of `milestones.readme_md` and `specs.body_md` on Milestone Detail without inflating startup RAM hydration.
+
 ## [0.168.0] - 2026-12-15
 
 Rollout: additive `/v2/workers` endpoint and clearer global-state, scheduler, and chat-focus reporting in `darius console`.

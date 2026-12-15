@@ -66,9 +66,18 @@ import {
 } from "../memory/duckdb-memory.ts";
 import { buildMilestoneFinder } from "../tracker/finder.ts";
 import {
+  buildFleetFinderPayload,
+  parseUiPrefsFromCookie,
+  renderDjinnsPageHtml,
   renderFleetDashboardHtml,
+  renderMemoryPageHtml,
   renderMilestoneDetailHtml,
+  renderModelsKeysPageHtml,
+  renderWorkersPageHtml,
   renderWorkspaceHtml,
+  resolveUiAsset,
+  type WorkspaceStatsRow,
+  type WorkspaceTab,
 } from "../web/dashboard-ui.ts";
 
 export interface HttpRequestInput {
@@ -78,6 +87,7 @@ export interface HttpRequestInput {
   readonly remoteIp: string;
   readonly authorization: string | null;
   readonly tailnetDevice: string | null;
+  readonly cookie?: string | null;
   readonly body: string;
 }
 
@@ -91,6 +101,7 @@ export interface HttpResponseOutput {
   readonly body: JsonValue;
   readonly contentType?: string;
   readonly rawBody?: string;
+  readonly rawBytes?: Uint8Array;
   readonly headers?: readonly HttpHeaderEntry[];
 }
 
@@ -100,6 +111,11 @@ export interface ControlPlaneDeps {
   readonly eventsHub: McpEventsHub;
   readonly memoryBackend?: DuckDbSqlBackend;
   readonly onDjinnMessage?: (msg: DjinnMessageRecord) => void;
+  readonly onApprovalResolved?: (opts: {
+    readonly approvalId: string;
+    readonly decision: "approved" | "denied";
+    readonly note: string | null;
+  }) => void;
   readonly modelCatalog?: ProviderModelCatalogCache;
   readonly enableModelPrefetch?: boolean;
   readonly modelCatalogFetch?: typeof fetch;
@@ -122,7 +138,7 @@ function jsonError(status: number, error: string): HttpResponseOutput {
 }
 
 const UI_CSP_HEADER =
-  "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+  "default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 function htmlResponse(html: string): HttpResponseOutput {
   return {
@@ -808,16 +824,164 @@ export async function handleControlPlaneRequest(
     }
   }
 
-  // Standalone Automation Dashboard HTML UI (GET /v2/ui, /v2/ui/w/:ws, /v2/ui/w/:ws/milestones/:slug)
+  // POST /v2/approvals/:id/resolve (human-only approval decision)
+  const approvalResolveMatch = /^\/v2\/approvals\/([^/]+)\/resolve$/u.exec(path);
+  if (req.method === "POST" && approvalResolveMatch !== null) {
+    const approvalId = decodeURIComponent(approvalResolveMatch[1] ?? "");
+    const existing = deps.store.getApproval(approvalId);
+    if (existing === null) return jsonError(404, `approval not found: ${approvalId}`);
+    const denied = requireAuth(principal, "approval.resolve", existing.workspaceId);
+    if (denied !== null) return denied;
+    const parsed = parseJsonRecord(req.body);
+    if (!parsed.ok) return jsonError(400, parsed.error);
+    const decision = parsed.value.decision;
+    if (decision !== "approved" && decision !== "denied") {
+      return jsonError(400, "decision must be 'approved' or 'denied'");
+    }
+    const note = isNonEmptyString(parsed.value.note) ? parsed.value.note.trim() : null;
+    const nowIso = new Date().toISOString();
+    const ev = deps.store.appendEvent({
+      workspaceId: existing.workspaceId,
+      djinnId: existing.djinnId,
+      runId: existing.runId,
+      kind: "operator.ruling",
+      zone: "trusted",
+      isHumanOperator: true,
+      sourceEventIds: [],
+      payload: {
+        ruling: "approval_resolved",
+        approvalId,
+        capability: existing.capability,
+        decision,
+        note,
+        resolvedBy: principal.actorId,
+      },
+      createdAt: nowIso,
+    });
+    const updated = deps.store.updateApproval(approvalId, {
+      status: decision,
+      resolvedBy: principal.actorId,
+      resolvedVia: "web",
+      resolutionNote: note,
+      trustedEventId: ev.event_id,
+      resolvedAt: nowIso,
+    });
+    deps.onApprovalResolved?.({ approvalId, decision, note });
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        approvalId,
+        status: updated?.status ?? decision,
+        trustedEventId: ev.event_id,
+      },
+    };
+  }
+
+  // Static self-hosted UI assets (GET /v2/ui/assets/:name: app.css, app.js, cinzel woff2)
+  const uiAssetMatch = /^\/v2\/ui\/assets\/([a-z0-9._-]+)$/u.exec(path);
+  if (req.method === "GET" && uiAssetMatch !== null) {
+    const denied = requireAuth(principal, "dashboard.read", null);
+    if (denied !== null) return denied;
+    const assetName = uiAssetMatch[1] ?? "";
+    const asset = resolveUiAsset(assetName);
+    if (asset === null) return jsonError(404, `asset not found: ${assetName}`);
+    return {
+      status: 200,
+      body: { ok: true },
+      contentType: asset.contentType,
+      rawBody: asset.text,
+      rawBytes: asset.bytes,
+      headers: [{ name: "cache-control", value: asset.cacheControl }],
+    };
+  }
+
+  // Lut Gholein v2 Control Plane HTML UI
+  const uiPrefs = parseUiPrefsFromCookie(req.cookie ?? null);
+
   if (req.method === "GET" && path === "/v2/ui") {
     const denied = requireAuth(principal, "dashboard.read", null);
     if (denied !== null) return denied;
+    const snapshot = buildDashboard(deps.store);
+    const workspaces = deps.store.listWorkspaces();
+    const allMilestones = deps.store.listMilestones();
+    const workspaceStats: WorkspaceStatsRow[] = workspaces.map((ws) => {
+      const msList = allMilestones.filter((m) => m.workspaceId === ws.id);
+      const openMilestones = msList.filter((m) => m.status === "in_progress" || m.status === "not_started" || m.status === "blocked").length;
+      const litCandles = snapshot.litCandles.filter((c) => c.workspaceId === ws.id || c.workspaceId === ws.slug).length;
+      const activeDjinns = snapshot.djinns.filter((d) => (d.workspaceId === ws.id || d.workspaceId === ws.slug) && d.status !== "idle").length;
+      return { workspace: ws, totalMilestones: msList.length, openMilestones, litCandles, activeDjinns };
+    });
     const html = renderFleetDashboardHtml({
-      snapshot: buildDashboard(deps.store),
-      workspaces: deps.store.listWorkspaces(),
+      ...uiPrefs,
+      snapshot,
+      workspaces,
       jobs: deps.store.listJobs(),
       workers: deps.store.listWorkers(),
       approvals: deps.store.listApprovals(),
+      keys: deps.store.listWorkspaceKeys(),
+      overrides: deps.store.listModelOverrides(),
+      workspaceStats,
+      finder: buildFleetFinderPayload(workspaces, allMilestones),
+    });
+    return htmlResponse(html);
+  }
+
+  if (req.method === "GET" && path === "/v2/ui/djinns") {
+    const denied = requireAuth(principal, "dashboard.read", null);
+    if (denied !== null) return denied;
+    const workspaces = deps.store.listWorkspaces();
+    const html = renderDjinnsPageHtml({
+      ...uiPrefs,
+      snapshot: buildDashboard(deps.store),
+      workspaces,
+      finder: buildFleetFinderPayload(workspaces, deps.store.listMilestones()),
+    });
+    return htmlResponse(html);
+  }
+
+  if (req.method === "GET" && path === "/v2/ui/workers") {
+    const denied = requireAuth(principal, "dashboard.read", null);
+    if (denied !== null) return denied;
+    const workspaces = deps.store.listWorkspaces();
+    const html = renderWorkersPageHtml({
+      ...uiPrefs,
+      snapshot: buildDashboard(deps.store),
+      workspaces,
+      workers: deps.store.listWorkers(),
+      jobs: deps.store.listJobs(),
+      finder: buildFleetFinderPayload(workspaces, deps.store.listMilestones()),
+    });
+    return htmlResponse(html);
+  }
+
+  if (req.method === "GET" && path === "/v2/ui/settings/models") {
+    const denied = requireAuth(principal, "dashboard.read", null);
+    if (denied !== null) return denied;
+    const workspaces = deps.store.listWorkspaces();
+    const html = renderModelsKeysPageHtml({
+      ...uiPrefs,
+      snapshot: buildDashboard(deps.store),
+      workspaces,
+      keys: deps.store.listWorkspaceKeys(),
+      overrides: deps.store.listModelOverrides(),
+      finder: buildFleetFinderPayload(workspaces, deps.store.listMilestones()),
+    });
+    return htmlResponse(html);
+  }
+
+  if (req.method === "GET" && path === "/v2/ui/memory") {
+    const denied = requireAuth(principal, "dashboard.read", null);
+    if (denied !== null) return denied;
+    const workspaces = deps.store.listWorkspaces();
+    const rawWs = getQueryParam(req.path, "workspace").trim();
+    const defaultWorkspaceId = rawWs.length > 0 ? resolveWorkspaceId(deps.store, rawWs) : null;
+    const html = renderMemoryPageHtml({
+      ...uiPrefs,
+      snapshot: buildDashboard(deps.store),
+      workspaces,
+      finder: buildFleetFinderPayload(workspaces, deps.store.listMilestones()),
+      defaultWorkspaceId,
     });
     return htmlResponse(html);
   }
@@ -829,11 +993,34 @@ export async function handleControlPlaneRequest(
     if (ws === null) return jsonError(404, `workspace not found: ${wsParam}`);
     const denied = requireAuth(principal, "tracker.read", ws.id);
     if (denied !== null) return denied;
+    const rawTab = getQueryParam(req.path, "tab").toLowerCase();
+    const tab: WorkspaceTab =
+      rawTab === "milestones" || rawTab === "djinns" || rawTab === "candles" || rawTab === "memory"
+        ? rawTab
+        : "overview";
+    const milestones = deps.store.listMilestones(ws.id);
+    const milestoneProgress = new Map<string, { readonly verified: number; readonly total: number }>();
+    for (const ms of milestones) {
+      let verified = 0;
+      let total = 0;
+      for (const spec of deps.store.listSpecs(ms.id)) {
+        for (const chk of deps.store.listSpecChecks(spec.id)) {
+          total += 1;
+          if (chk.status === "verified") verified += 1;
+        }
+      }
+      milestoneProgress.set(ms.id, { verified, total });
+    }
     const html = renderWorkspaceHtml({
+      ...uiPrefs,
       workspace: ws,
       workspaces: deps.store.listWorkspaces(),
       snapshot: buildDashboard(deps.store),
-      finder: buildMilestoneFinder(deps.store.listMilestones(ws.id)),
+      finder: buildMilestoneFinder(milestones),
+      tab,
+      approvals: deps.store.listApprovals(ws.id),
+      milestones,
+      milestoneProgress,
     });
     return htmlResponse(html);
   }
@@ -848,7 +1035,7 @@ export async function handleControlPlaneRequest(
     if (denied !== null) return denied;
     const milestone = deps.store.getMilestone(ws.id, slugParam);
     if (milestone === null) return jsonError(404, `milestone not found: ${slugParam}`);
-    const specs = deps.store.listSpecs(milestone.id).map((spec) => ({
+    const specs = deps.store.listSpecs(milestone.id, { includeBody: true }).map((spec) => ({
       spec,
       checks: deps.store.listSpecChecks(spec.id),
     }));
@@ -857,8 +1044,10 @@ export async function handleControlPlaneRequest(
       entries: deps.store.listWorklogEntries(thread.id),
     }));
     const html = renderMilestoneDetailHtml({
+      ...uiPrefs,
       workspace: ws,
       workspaces: deps.store.listWorkspaces(),
+      snapshot: buildDashboard(deps.store),
       milestone,
       finder: buildMilestoneFinder(deps.store.listMilestones(ws.id)),
       specs,
@@ -1368,6 +1557,7 @@ export function createControlPlaneNodeHandler(
     const authorization = isString(req.headers.authorization) ? req.headers.authorization : null;
     const rawDev = req.headers["x-tailnet-device"];
     const tailnetDevice = isString(rawDev) ? rawDev : null;
+    const cookie = isString(req.headers.cookie) ? req.headers.cookie : null;
 
     if (req.method === "GET" && path === "/v2/mcp/events/stream") {
       const auth = authenticateRequest({ host, remoteIp, authorization, tailnetDevice }, deps.authConfig, deps.store);
@@ -1393,7 +1583,7 @@ export function createControlPlaneNodeHandler(
       const body = Buffer.concat(chunks).toString("utf8");
       void (async () => {
         const out = await handleControlPlaneRequest(
-          { method: req.method ?? "GET", path: url, host, remoteIp, authorization, tailnetDevice, body },
+          { method: req.method ?? "GET", path: url, host, remoteIp, authorization, tailnetDevice, cookie, body },
           deps,
         );
         res.statusCode = out.status;
@@ -1401,6 +1591,11 @@ export function createControlPlaneNodeHandler(
           for (const hdr of out.headers) {
             res.setHeader(hdr.name, hdr.value);
           }
+        }
+        if (out.rawBytes !== undefined) {
+          res.setHeader("content-type", out.contentType ?? "application/octet-stream");
+          res.end(Buffer.from(out.rawBytes));
+          return;
         }
         if (out.rawBody !== undefined) {
           res.setHeader("content-type", out.contentType ?? "text/html; charset=utf-8");

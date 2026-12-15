@@ -1208,7 +1208,16 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
   }
 
   getMilestone(workspaceId: string, slugOrId: string): MilestoneRecord | null {
-    return this.cache.getMilestone(workspaceId, slugOrId);
+    const cached = this.cache.getMilestone(workspaceId, slugOrId);
+    if (cached === null) return null;
+    if (cached.readmeMd.length > 0) return cached;
+    const raw = this.driver.queryJsonValue(
+      `SELECT to_json(COALESCE(readme_md, '')) FROM milestones WHERE id = ${sqlLiteral(cached.id)} LIMIT 1;`,
+    );
+    if (isString(raw) && raw.length > 0) {
+      return { ...cached, readmeMd: raw };
+    }
+    return cached;
   }
 
   listMilestones(workspaceId?: string): readonly MilestoneRecord[] {
@@ -1235,8 +1244,39 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
     return this.cache.getSpec(id);
   }
 
-  listSpecs(milestoneId?: string): readonly SpecRecord[] {
-    return this.cache.listSpecs(milestoneId);
+  listSpecs(milestoneId?: string, opts?: { readonly includeBody?: boolean }): readonly SpecRecord[] {
+    const cached = this.cache.listSpecs(milestoneId);
+    if (opts?.includeBody !== true || milestoneId === undefined || cached.length === 0) return cached;
+    if (cached.every((s) => s.bodyMd.length > 0)) return cached;
+    const raw = this.driver.queryJsonValue(
+      `SELECT COALESCE(json_agg(json_build_object('id', id, 'body_md', COALESCE(body_md, ''))), '[]'::json) FROM specs WHERE milestone_id = ${sqlLiteral(milestoneId)};`,
+    );
+    if (!Array.isArray(raw)) return cached;
+    const byId = new Map<string, string>();
+    for (const item of raw) {
+      if (isJsonRecord(item) && isString(item.id) && isString(item.body_md)) {
+        byId.set(item.id, item.body_md);
+      }
+    }
+    const out: SpecRecord[] = [];
+    for (const spec of cached) {
+      const bodyMd = byId.get(spec.id);
+      if (bodyMd !== undefined && bodyMd.length > 0) {
+        out.push({
+          id: spec.id,
+          milestoneId: spec.milestoneId,
+          slug: spec.slug,
+          title: spec.title,
+          status: spec.status,
+          dependsOn: spec.dependsOn,
+          bodyMd,
+          updatedAt: spec.updatedAt,
+        });
+      } else {
+        out.push(spec);
+      }
+    }
+    return out;
   }
 
   upsertSpecCheck(check: SpecCheckRecord): SpecCheckRecord {

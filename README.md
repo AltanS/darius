@@ -10,18 +10,44 @@
 > - Back up your data. Do not depend on darius for anything you cannot afford to lose.
 > - The software comes with no warranty. See [License](#license).
 
-A project tracker for agent-driven work. It tracks milestones, specs, recurring rituals, and one-shot
-vigils, and it records the evidence that each check passed. State lives outside your git repo and syncs
-to an S3-compatible bucket that you run. A scheduler hands due rituals to a headless Claude Code
-session, and you answer held questions in a terminal UI.
+A workflow scheduler, speakable durable Djinn platform, and project tracker for agent-driven work.
+It tracks milestones, specs, recurring rituals, one-shot vigils, and keyed Candles, and keeps a
+human operator in control of decisions and spend.
 
-**Status: experimental.** Rituals, vigils, runs, sync, snapshot backups, import of a legacy
-`.tracker/`, the unattended runner, the terminal UI (the Due and Run screens), and a web
-app work. The web app has three places: Overview (`/all`, what needs you), Machines (`/machines`, what
-each machine runs) and Workspaces (`/workspaces`, each project and its health). It reads the store;
-a few buttons call CLI verbs. Milestones and specs still run through a vendored copy of the older `tracker`
-CLI, which darius calls for you. They are not native to darius yet. Since 0.67.0 a project can keep
-its whole tracker tree in the darius store, and `darius onboard` moves a repo there. The design is in
+## Two coexisting generations (v0.168.0)
+
+**darius v2 (Control Plane, Djinns, and `darius console`)** is the central PostgreSQL 17 platform
+under `src/v2/` and `sql/v2/`:
+
+- **Control Plane and central scheduler:** one PostgreSQL 17 database owns shared workspaces,
+  vaulted provider keys, trusted model overrides, Djinns, runs, Candles, and tracker tables. One
+  central single-dispatch scheduler queues idempotent runs (`job:<id>:<nextDueAt>`), preventing
+  double-runs across connected Machine Workers (`GET /v2/workers`).
+- **Fail-closed model routing and live discovery:** neutral tiers (`fast`, `balanced`, `deep`,
+  `default`) auto-route across configured keys, while concrete pins fail closed and light a
+  `missing-key:<provider>` Candle until you add a key or approve a trusted override. `GET /v2/models`
+  discovers live chat models directly from Anthropic, Gemini, OpenAI, and OpenRouter using vaulted
+  keys inside the Control Plane.
+- **Interactive `darius console`:** run `darius console` for a terminal UI with slash commands
+  (`/`, `/status`, `/auth`, `/model`, `/ws`, `/candles`, `/workers`, `/memory`, `/djinn`), masked
+  key paste, live model pickers, and plain-text Master Djinn chat, or use `darius console --exec`
+  for ANSI-free scripting. Each machine stores only a small local pointer (`v2-console.json`).
+- **Memory, events, and surfaces:** read-only workspace-scoped DuckDB memory (`POST /v2/memory/query`),
+  SEP-3415 MCP Events, Collie Wire v2 bridge, and the zero-CDN Automation Dashboard (`/v2/ui`).
+- **Current worker status:** standalone Machine Workers (`bun src/v2/worker/main.ts`) connect over
+  `/v2/ws/worker` with 25-second heartbeats and sandbox driver probing (`podman`, `/dev/kvm`).
+  Wiring live vaulted Pi provider credentials and per-worker repo-affinity routing are next before
+  retiring legacy v1 scheduled timers.
+- **v2 guides:** [v2 Architecture](docs/v2/architecture.md),
+  [Bay Deployment](docs/v2/bay-deploy.md), [Cutover Checklist](docs/v2/cutover.md), and
+  [Bay Manifest Example](deploy/bay.toml.example).
+
+**darius v1 (CLI, local store, and S3 bucket sync)** stays active and backwards compatible until
+operator-approved cutover. Everything below documents the v1 CLI, S3-synced store, unattended
+Claude Code runner, bubblewrap box, and React Router web app. Rituals, vigils, runs, sync,
+snapshot backups, legacy `.tracker/` import, the terminal UI, and the v1 web app (`/all`,
+`/machines`, `/workspaces`) all keep working. Since 0.67.0 a project can keep its whole tracker
+tree in the darius store, and `darius onboard` moves a repo there. The v1 design record lives in
 [`docs/concept.md`](docs/concept.md).
 
 ## The words darius uses
@@ -174,6 +200,7 @@ store between hosts (steps 2 and 3 of [Install](#install)).
 
 ## Contents
 
+- [Two coexisting generations (v0.168.0)](#two-coexisting-generations-v01680)
 - [The words darius uses](#the-words-darius-uses)
 - [What it looks like in use](#what-it-looks-like-in-use)
 - [Quick start](#quick-start-one-host-no-bucket)
@@ -182,7 +209,7 @@ store between hosts (steps 2 and 3 of [Install](#install)).
 - [Milestones, specs and tasks](#milestones-specs-and-tasks), [Vigils](#vigils), [Runs](#runs), [Candles](#candles), [Inbox and digest](#inbox-and-digest), [Worktrees](#worktrees), [Exit codes](#exit-codes)
 - [Commands](#commands)
 - [Develop](#develop)
-- More: [Backups](docs/backups.md), [Marker reference](docs/marker.md), [Design](docs/concept.md)
+- More: [v2 Architecture](docs/v2/architecture.md), [v2 Bay Deploy](docs/v2/bay-deploy.md), [v2 Cutover](docs/v2/cutover.md), [Backups](docs/backups.md), [Marker reference](docs/marker.md), [v1 Design](docs/concept.md)
 
 ## Requirements
 
@@ -1051,6 +1078,7 @@ nothing: `mode` is `store`, `git` or `none`, and `trackerRoot` is the absolute p
 Every command accepts `--json` (writes one JSON object to stdout) and `--project P`. Run `darius help` for
 the full reference.
 
+- `darius console [status | --exec <slash-command>]`: interactive v2 console TUI for Control Plane status, auth, vaulted keys, live model selection and overrides, workers, Candles, DuckDB memory, and Master Djinn chat. `--exec` prints ANSI-free output for scripts and agents.
 - `darius setup [--systemd] [--remote]`: link the CLI, write the config, install the timers, create the bucket.
 - `darius update [vX.Y.Z] [--check] [--major] [--hosts h1,h2]`: move this host, or other hosts, to a release.
 - `darius ritual add|list|show|set|pause|resume|retire|unblock|reconcile|export`: recurring work with a cadence and a policy. After three equal failures in a row the runner blocks a ritual on that host, and `unblock` (a person only) ends the block. In a v3 project the marker defines it, and `reconcile` mirrors it into the store (`--force` reconciles a checkout older than the store's marker, after a rebase). `export [--write]` builds a v3 marker from a v2 project's rituals.
@@ -1096,7 +1124,9 @@ the full reference.
 bun install          # dev tools only: oxlint, TypeScript
 (cd web && bun install)
 ./bin/darius --version
-bun run check       # lint, typecheck, tests under Node and Bun
+bun run check        # lint, typecheck, tests under Node and Bun
+bun run test:legacy  # frozen legacy tracker CLI tests
+python3 scripts/build_docs_site.py --check-leaks --out site
 ```
 
 ### Two lanes on one machine
