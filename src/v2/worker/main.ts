@@ -12,6 +12,8 @@ import { computeReconnectDelayMs, WorkerDaemon, type WorkerJobPlan } from "./dae
 import { detectAvailableDrivers } from "./microvm-driver.ts";
 import { createLocalTestSandboxDriver, createOciSandboxDriver } from "./oci-driver.ts";
 import type { PiModelProvider, PiTurnOutput } from "./pi-runtime.ts";
+import { createControlPlaneProxyProvider, wsUrlToHttpBase } from "./proxy-provider.ts";
+import { discoverWorkerRepos } from "./repos.ts";
 
 export interface WorkerEnvConfig {
   readonly workerId: string;
@@ -77,6 +79,8 @@ async function runWorkerMain(): Promise<void> {
   const probed = detectAvailableDrivers();
   const drivers: readonly IsolationDriver[] =
     probed.drivers.length > 0 ? probed.drivers : ["container"];
+  const discoveredRepos = discoverWorkerRepos(process.env);
+  const httpBaseUrl = wsUrlToHttpBase(cfg.controlPlaneWsUrl);
   const sandboxDriver = probed.hasPodman
     ? createOciSandboxDriver({ image: cfg.ociImage })
     : createLocalTestSandboxDriver();
@@ -108,13 +112,27 @@ async function runWorkerMain(): Promise<void> {
       controlPlaneWsUrl: cfg.controlPlaneWsUrl,
       authToken: cfg.authToken,
       drivers,
+      repos: discoveredRepos.slugs,
       sandboxDriver,
       provider: createNoopProvider(),
-      resolveJobPlan: (opts): WorkerJobPlan => ({
-        prompt: `Run ${opts.runId} for ${opts.workspaceId}`,
-        repoPath: cfg.defaultRepoPath,
-        repoSlug: opts.workspaceId,
-      }),
+      providerFactory:
+        cfg.authToken !== null
+          ? ({ runId, workspaceId }) =>
+              createControlPlaneProxyProvider({
+                httpBaseUrl,
+                authToken: cfg.authToken ?? "",
+                runId,
+                workspaceId,
+              })
+          : undefined,
+      resolveJobPlan: (opts): WorkerJobPlan => {
+        const repoPath = discoveredRepos.bySlug.get(opts.workspaceId) ?? cfg.defaultRepoPath;
+        return {
+          prompt: `Run ${opts.runId} for ${opts.workspaceId}`,
+          repoPath,
+          repoSlug: opts.workspaceId,
+        };
+      },
       onWelcome: () => {
         attempt = 0;
         console.log(
@@ -122,6 +140,7 @@ async function runWorkerMain(): Promise<void> {
             event: "darius.worker.connected",
             workerId: cfg.workerId,
             drivers,
+            repos: discoveredRepos.slugs,
             hasPodman: probed.hasPodman,
             hasKvm: probed.hasKvm,
           }),

@@ -1,0 +1,124 @@
+/**
+ * Control Plane LLM Proxy provider for Machine Workers.
+ * Workers never receive raw decrypted provider API keys; instead every model
+ * step is proxied through `POST /v2/worker/llm-step` using the worker's
+ * scoped Bearer token.
+ */
+
+import type { JsonValue } from "../../core/model.ts";
+import { isBoolean, isFiniteNumber, isJsonRecord, isString } from "../contracts/json.ts";
+import type {
+  PiModelProvider,
+  PiToolCall,
+  PiToolDefinition,
+  PiTurnMessage,
+  PiTurnOutput,
+} from "./pi-runtime.ts";
+
+export interface ControlPlaneProxyProviderOptions {
+  readonly httpBaseUrl: string;
+  readonly authToken: string;
+  readonly runId: string;
+  readonly workspaceId: string;
+  readonly requestedModel?: string;
+  readonly fetchFn?: typeof fetch;
+}
+
+/** Derive the HTTP(S) base URL of the Control Plane from a worker WebSocket URL. */
+export function wsUrlToHttpBase(wsUrl: string): string {
+  const parsed = new URL(wsUrl);
+  parsed.protocol = parsed.protocol === "wss:" ? "https:" : "http:";
+  parsed.pathname = "";
+  parsed.search = "";
+  parsed.hash = "";
+  return parsed.toString().replace(/\/+$/u, "");
+}
+
+interface ProxyStepMessage {
+  role: string;
+  content: string;
+  toolCallId?: string;
+  toolName?: string;
+}
+
+interface ProxyStepPayload {
+  runId: string;
+  workspaceId: string;
+  messages: readonly ProxyStepMessage[];
+  requestedModel?: string;
+  tools?: readonly { name: string; description: string; parameters: Record<string, JsonValue> }[];
+}
+
+/** Build a PiModelProvider that proxies every model turn through the Control Plane. */
+export function createControlPlaneProxyProvider(opts: ControlPlaneProxyProviderOptions): PiModelProvider {
+  const base = opts.httpBaseUrl.replace(/\/+$/u, "");
+  const doFetch = opts.fetchFn ?? fetch;
+
+  return {
+    providerName: "control-plane-proxy",
+    model: opts.requestedModel ?? "balanced",
+    async step(messages: readonly PiTurnMessage[], tools?: readonly PiToolDefinition[]): Promise<PiTurnOutput> {
+      const headers = new Headers();
+      headers.set("content-type", "application/json");
+      headers.set("authorization", `Bearer ${opts.authToken}`);
+
+      const formattedMessages: ProxyStepMessage[] = messages.map((m) => {
+        const entry: ProxyStepMessage = {
+          role: m.role,
+          content: m.content,
+        };
+        if (m.toolCallId !== undefined) entry.toolCallId = m.toolCallId;
+        if (m.toolName !== undefined) entry.toolName = m.toolName;
+        return entry;
+      });
+      const payload: ProxyStepPayload = {
+        runId: opts.runId,
+        workspaceId: opts.workspaceId,
+        messages: formattedMessages,
+      };
+      if (opts.requestedModel !== undefined) {
+        payload.requestedModel = opts.requestedModel;
+      }
+      if (tools !== undefined && tools.length > 0) {
+        payload.tools = tools.map((t) => ({
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters,
+        }));
+      }
+
+      const res = await doFetch(`${base}/v2/worker/llm-step`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const text = await res.text();
+      if (!res.ok) {
+        throw new Error(`Control Plane LLM proxy failed (${String(res.status)}): ${text.slice(0, 300)}`);
+      }
+
+      const parsed: JsonValue = JSON.parse(text);
+      const root = isJsonRecord(parsed) ? parsed : {};
+      const out = isJsonRecord(root.output) ? root.output : {};
+      const rawCalls = Array.isArray(out.toolCalls) ? out.toolCalls : [];
+      const toolCalls: PiToolCall[] = [];
+      for (const c of rawCalls) {
+        if (!isJsonRecord(c) || !isString(c.id) || !isString(c.name)) continue;
+        toolCalls.push({
+          id: c.id,
+          name: c.name,
+          input: isJsonRecord(c.input) ? c.input : {},
+        });
+      }
+
+      return {
+        assistantText: isString(out.assistantText) ? out.assistantText : "",
+        toolCalls,
+        done: isBoolean(out.done) ? out.done : toolCalls.length === 0,
+        costUsd: isFiniteNumber(out.costUsd) ? out.costUsd : 0,
+        inputTokens: isFiniteNumber(out.inputTokens) ? out.inputTokens : 0,
+        outputTokens: isFiniteNumber(out.outputTokens) ? out.outputTokens : 0,
+      };
+    },
+  };
+}

@@ -169,9 +169,28 @@ export interface DeleteRemoteModelOverrideOutput {
   readonly error?: string;
 }
 
+export interface RemoteDjinnThreadMessage {
+  readonly id: string;
+  readonly role: "operator" | "djinn" | "system";
+  readonly zone: string;
+  readonly body: string;
+  readonly model: string | null;
+  readonly costUsd: number | null;
+  readonly toolsUsed: readonly string[];
+  readonly createdAt: string;
+}
+
+export interface RemoteDjinnThread {
+  readonly djinnId: string | null;
+  readonly status: string | null;
+  readonly messages: readonly RemoteDjinnThreadMessage[];
+  readonly pendingCount: number;
+}
+
 export interface ConsoleBackend {
   fetchDashboard(cfg: ConsoleConfig): Promise<DashboardSnapshot | null>;
   sendDjinnMessage(cfg: ConsoleConfig, workspace: string, body: string): Promise<string>;
+  getDjinnThread?(cfg: ConsoleConfig, target: string, limit?: number): Promise<RemoteDjinnThread | null>;
   applyCandleAction(
     cfg: ConsoleConfig,
     opts: {
@@ -270,6 +289,46 @@ export function createHttpConsoleBackend(opts?: { readonly fetchFn?: typeof fetc
         return `Delivered to ${workspace} Djinn mailbox.`;
       } catch (cause) {
         return `Failed to reach Control Plane: ${errorMessage(cause)}`;
+      }
+    },
+
+    async getDjinnThread(cfg, target, limit = 30) {
+      const base = remoteBase(cfg);
+      if (base === null) return null;
+      try {
+        const res = await doFetch(
+          `${base}/v2/djinns/${encodeURIComponent(target)}/thread?limit=${String(limit)}`,
+          { method: "GET", headers: buildHeaders(cfg) },
+        );
+        if (!res.ok) return null;
+        const parsed = parseJsonRecord(await res.text());
+        if (!parsed.ok) return null;
+        const rawDjinn = isJsonRecord(parsed.value.djinn) ? parsed.value.djinn : null;
+        const rawMsgs = Array.isArray(parsed.value.messages) ? parsed.value.messages : [];
+        const messages: RemoteDjinnThreadMessage[] = [];
+        for (const item of rawMsgs) {
+          if (!isJsonRecord(item) || !isString(item.body)) continue;
+          const role: "operator" | "djinn" | "system" =
+            item.role === "operator" || item.role === "djinn" || item.role === "system" ? item.role : "djinn";
+          messages.push({
+            id: isString(item.id) ? item.id : "",
+            role,
+            zone: isString(item.zone) ? item.zone : "untrusted",
+            body: item.body,
+            model: isString(item.model) ? item.model : null,
+            costUsd: isFiniteNumber(item.costUsd) ? item.costUsd : null,
+            toolsUsed: Array.isArray(item.toolsUsed) ? item.toolsUsed.filter((t): t is string => isString(t)) : [],
+            createdAt: isString(item.createdAt) ? item.createdAt : "",
+          });
+        }
+        return {
+          djinnId: rawDjinn !== null && isString(rawDjinn.id) ? rawDjinn.id : null,
+          status: rawDjinn !== null && isString(rawDjinn.status) ? rawDjinn.status : null,
+          messages,
+          pendingCount: isFiniteNumber(parsed.value.pendingCount) ? parsed.value.pendingCount : 0,
+        };
+      } catch {
+        return null;
       }
     },
 

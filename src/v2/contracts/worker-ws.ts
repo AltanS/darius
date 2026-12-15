@@ -18,6 +18,7 @@ export type WorkerToControlFrame =
       readonly protocolVersion: number;
       readonly workerId: string;
       readonly drivers: readonly IsolationDriver[];
+      readonly repos?: readonly string[];
     }
   | {
       readonly type: "worker.heartbeat";
@@ -126,7 +127,15 @@ export function parseWorkerFrameJson(raw: string): ParseResult<WorkerToControlFr
       if (!isNonEmptyString(rec.workerId)) return err("workerId must be non-empty");
       const drivers = parseDrivers(rec);
       if (drivers === null) return err("drivers must be a non-empty list of 'container' or 'microvm'");
-      return ok({ type: "worker.hello", protocolVersion: rec.protocolVersion, workerId: rec.workerId, drivers });
+      const rawRepos = rec.repos === undefined ? [] : readStringArray(rec.repos);
+      if (rawRepos === null) return err("repos must be a string array when provided");
+      return ok({
+        type: "worker.hello",
+        protocolVersion: rec.protocolVersion,
+        workerId: rec.workerId,
+        drivers,
+        repos: rawRepos,
+      });
     }
     case "worker.heartbeat": {
       if (!isNonEmptyString(rec.workerId)) return err("workerId must be non-empty");

@@ -44,8 +44,14 @@ export interface WorkerDaemonConfig {
   readonly controlPlaneWsUrl: string;
   readonly authToken?: string | null;
   readonly drivers: readonly IsolationDriver[];
+  readonly repos?: readonly string[];
   readonly sandboxDriver: SandboxDriver;
   readonly provider: PiModelProvider;
+  readonly providerFactory?: (opts: {
+    readonly runId: string;
+    readonly workspaceId: string;
+    readonly djinnId: string;
+  }) => PiModelProvider;
   readonly resolveJobPlan: (opts: {
     readonly runId: string;
     readonly djinnId: string;
@@ -103,12 +109,22 @@ export class WorkerDaemon {
       },
     });
 
-    this.sendFrame({
-      type: "worker.hello",
-      protocolVersion: WS_PROTOCOL_VERSION,
-      workerId: this.cfg.workerId,
-      drivers: this.cfg.drivers,
-    });
+    const helloFrame: WorkerToControlFrame =
+      this.cfg.repos !== undefined
+        ? {
+            type: "worker.hello",
+            protocolVersion: WS_PROTOCOL_VERSION,
+            workerId: this.cfg.workerId,
+            drivers: this.cfg.drivers,
+            repos: this.cfg.repos,
+          }
+        : {
+            type: "worker.hello",
+            protocolVersion: WS_PROTOCOL_VERSION,
+            workerId: this.cfg.workerId,
+            drivers: this.cfg.drivers,
+          };
+    this.sendFrame(helloFrame);
 
     const interval = this.cfg.heartbeatIntervalMs ?? WS_HEARTBEAT_INTERVAL_MS;
     this.heartbeatTimer = setInterval(() => {
@@ -228,12 +244,20 @@ export class WorkerDaemon {
       });
 
       try {
+        const provider =
+          this.cfg.providerFactory !== undefined
+            ? this.cfg.providerFactory({
+                runId: frame.runId,
+                workspaceId: frame.workspaceId,
+                djinnId: frame.djinnId,
+              })
+            : this.cfg.provider;
         const result = await runPiJob({
           runId: frame.runId,
           djinnId: frame.djinnId,
           prompt: plan.prompt,
           sandbox,
-          provider: this.cfg.provider,
+          provider,
           checkCommand: plan.checkCommand,
           capabilityPolicy: plan.capabilityPolicy ?? {},
           maxTurns: plan.maxTurns ?? 10,

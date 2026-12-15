@@ -36,6 +36,7 @@ export interface WorkerRecord {
   readonly id: string;
   readonly name: string;
   readonly drivers: readonly IsolationDriver[];
+  readonly repos?: readonly string[];
   readonly status: "online" | "draining" | "offline";
   readonly protocolVersion: number;
   readonly lastHeartbeatAt: string;

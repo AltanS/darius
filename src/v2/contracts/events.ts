@@ -18,6 +18,7 @@ export type EventKind =
   | "djinn.turn"
   | "djinn.tool_call"
   | "djinn.message"
+  | "djinn.reply"
   | "djinn.completed"
   | "vigil.checked"
   | "finding.recorded"
@@ -35,6 +36,7 @@ const EVENT_KINDS: ReadonlySet<string> = new Set<EventKind>([
   "djinn.turn",
   "djinn.tool_call",
   "djinn.message",
+  "djinn.reply",
   "djinn.completed",
   "vigil.checked",
   "finding.recorded",

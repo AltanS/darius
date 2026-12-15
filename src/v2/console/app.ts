@@ -980,6 +980,43 @@ async function handleModelCommand(args: readonly string[], ctx: ConsoleSessionCo
   return ["usage: /model [available [provider] | select [tier|pin] | list [ws] | resolve <m> | remap <from> <to> | clear <from>]"];
 }
 
+async function sendAndPollDjinnReply(
+  ctx: ConsoleSessionContext,
+  target: string,
+  text: string,
+): Promise<readonly string[]> {
+  const before =
+    ctx.backend.getDjinnThread === undefined
+      ? null
+      : await ctx.backend.getDjinnThread(ctx.config, target, 30);
+  const prevDjinnCount = before === null ? 0 : before.messages.filter((m) => m.role === "djinn").length;
+
+  const sent = await ctx.backend.sendDjinnMessage(ctx.config, target, text);
+  if (ctx.backend.getDjinnThread === undefined || !sent.startsWith("Delivered to")) {
+    return [sent];
+  }
+
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 600));
+    const after = await ctx.backend.getDjinnThread(ctx.config, target, 30);
+    if (after === null) break;
+    const djinnMsgs = after.messages.filter((m) => m.role === "djinn");
+    if (djinnMsgs.length > prevDjinnCount) {
+      const latest = djinnMsgs[djinnMsgs.length - 1];
+      if (latest !== undefined) {
+        const metaParts: string[] = [];
+        if (latest.model !== null) metaParts.push(latest.model);
+        if (latest.costUsd !== null && latest.costUsd > 0) metaParts.push(`$${latest.costUsd.toFixed(4)}`);
+        if (latest.toolsUsed.length > 0) metaParts.push(`${String(latest.toolsUsed.length)} tools`);
+        const header = metaParts.length > 0 ? `[Master Djinn | ${metaParts.join(" · ")}]` : "[Master Djinn]";
+        return [header, latest.body];
+      }
+    }
+  }
+  return [sent];
+}
+
 async function handleDjinnCommand(args: readonly string[], ctx: ConsoleSessionContext): Promise<readonly string[]> {
   const sub = args[0]?.toLowerCase() ?? "list";
   if (sub === "use") {
@@ -1000,14 +1037,30 @@ async function handleDjinnCommand(args: readonly string[], ctx: ConsoleSessionCo
         `  ${d.workspaceId}/${d.role}  ${d.id}  [${d.status}]  ${d.harness}${d.model === null ? "" : `:${d.model}`}  pending=${String(d.pendingMessages)}`,
     );
   }
+  if (sub === "thread") {
+    const target = args[1]?.trim() || ctx.config.activeWorkspace;
+    if (target === null || target === undefined || target.length === 0) {
+      return ["usage: /djinn thread <workspace-or-djinn> (or run /djinn use <workspace> first)"];
+    }
+    if (ctx.backend.getDjinnThread === undefined) {
+      return ["Thread view is unavailable in this backend."];
+    }
+    const thread = await ctx.backend.getDjinnThread(ctx.config, target, 30);
+    if (thread === null) return ["Control Plane unreachable."];
+    if (thread.messages.length === 0) return [`No messages in thread for '${target}' yet.`];
+    return thread.messages.map((m) => {
+      const who = m.role === "operator" ? "You" : m.role === "system" ? "System" : "Master Djinn";
+      const meta = m.model !== null ? ` (${m.model})` : "";
+      return `  [${who}${meta}] ${m.body}`;
+    });
+  }
   if (sub === "steer" || sub === "say") {
     const target = args[1];
     const text = args.slice(2).join(" ").trim();
     if (target === undefined || text.length === 0) return ["usage: /djinn steer <workspace-or-djinn> <message>"];
-    const reply = await ctx.backend.sendDjinnMessage(ctx.config, target, text);
-    return [reply];
+    return sendAndPollDjinnReply(ctx, target, text);
   }
-  return ["usage: /djinn [list | use <workspace> | steer <workspace-or-djinn> <message>]"];
+  return ["usage: /djinn [list | use <workspace> | thread [target] | steer <workspace-or-djinn> <message>]"];
 }
 
 async function handleCandlesCommand(args: readonly string[], ctx: ConsoleSessionContext): Promise<readonly string[]> {
@@ -1131,8 +1184,8 @@ export async function executeConsoleLine(line: string, ctx: ConsoleSessionContex
         exit: false,
       };
     }
-    const reply = await ctx.backend.sendDjinnMessage(ctx.config, ctx.config.activeWorkspace, parsed.text);
-    return { lines: [reply], exit: false };
+    const lines = await sendAndPollDjinnReply(ctx, ctx.config.activeWorkspace, parsed.text);
+    return { lines, exit: false };
   }
 
   switch (parsed.command) {

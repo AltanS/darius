@@ -75,6 +75,19 @@ export interface FleetDashboardRenderOptions extends UiPrefs {
 
 export type WorkspaceTab = "overview" | "milestones" | "djinns" | "candles" | "memory";
 
+export interface DjinnThreadItem {
+  readonly id: string;
+  readonly role: "operator" | "djinn" | "system";
+  readonly senderId: string;
+  readonly zone: "trusted" | "untrusted";
+  readonly body: string;
+  readonly branchRef: string | null;
+  readonly model: string | null;
+  readonly costUsd: number | null;
+  readonly toolsUsed: readonly string[];
+  readonly createdAt: string;
+}
+
 export interface WorkspacePageRenderOptions extends UiPrefs {
   readonly workspace: WorkspaceRecord;
   readonly workspaces: readonly WorkspaceRecord[];
@@ -84,6 +97,7 @@ export interface WorkspacePageRenderOptions extends UiPrefs {
   readonly approvals?: readonly ApprovalRecord[];
   readonly milestones?: readonly MilestoneRecord[];
   readonly milestoneProgress?: ReadonlyMap<string, { readonly verified: number; readonly total: number }>;
+  readonly masterThread?: readonly DjinnThreadItem[];
 }
 
 export interface MilestoneSpecDetail {
@@ -110,6 +124,8 @@ export interface DjinnsPageRenderOptions extends UiPrefs {
   readonly snapshot: DashboardSnapshot;
   readonly workspaces: readonly WorkspaceRecord[];
   readonly finder: ShellFinderPayload;
+  readonly masterThread?: readonly DjinnThreadItem[];
+  readonly selectedThreadWorkspace?: string;
 }
 
 export interface WorkersPageRenderOptions extends UiPrefs {
@@ -471,6 +487,38 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
   });
 }
 
+function renderDjinnThreadHtml(items: readonly DjinnThreadItem[] | undefined, target: string): string {
+  const list = items ?? [];
+  const cards =
+    list.length === 0
+      ? `<div class="dj-thread-empty muted small">No messages yet. Ask the Master Djinn about milestones, memory, Candles, or workers.</div>`
+      : list
+          .map((item) => {
+            const roleClass = item.role === "operator" ? "dj-turn-operator" : "dj-turn-djinn";
+            const roleLabel = item.role === "operator" ? "Operator" : item.role === "system" ? "System" : "Master Djinn";
+            const metaParts: string[] = [];
+            if (item.model !== null && item.model.length > 0) metaParts.push(item.model);
+            if (item.costUsd !== null && item.costUsd > 0) metaParts.push(`$${item.costUsd.toFixed(4)}`);
+            if (item.toolsUsed.length > 0) metaParts.push(`${String(item.toolsUsed.length)} tool${item.toolsUsed.length === 1 ? "" : "s"}`);
+            if (item.branchRef !== null && item.branchRef.length > 0) metaParts.push(`branch: ${item.branchRef}`);
+            const metaHtml =
+              metaParts.length > 0
+                ? `<div class="dj-turn-meta mono small muted">${escapeHtml(metaParts.join(" · "))}</div>`
+                : "";
+            return `<article class="dj-turn ${roleClass}">
+              <div class="dj-turn-head">
+                <span class="dj-turn-role">${escapeHtml(roleLabel)}</span>
+                <span class="dj-turn-zone mono small">${escapeHtml(item.zone)}</span>
+                <span class="dj-turn-time small muted">${renderRelTime(item.createdAt)}</span>
+              </div>
+              <div class="dj-turn-body">${escapeHtml(item.body)}</div>
+              ${metaHtml}
+            </article>`;
+          })
+          .join("");
+  return `<div class="dj-thread" data-djinn-thread data-target="${escapeHtml(target)}">${cards}</div>`;
+}
+
 /** 2. Workspace Desk (`/v2/ui/w/:ws`). */
 export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
   const ws = opts.workspace;
@@ -519,7 +567,8 @@ export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
         <h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Speak to Master Djinn</h2>
         <span class="panel-count">${escapeHtml(ws.slug)}</span>
       </div>
-      <form class="form-grid" data-djinn-steer-form data-target="${escapeHtml(ws.slug)}">
+      ${renderDjinnThreadHtml((opts.masterThread ?? []).slice(-6), ws.slug)}
+      <form class="form-grid mt-14" data-djinn-steer-form data-target="${escapeHtml(ws.slug)}">
         <div class="field">
           <label for="ws-steer-body">Instruction or question</label>
           <input id="ws-steer-body" type="text" name="body" placeholder="Ask status or steer active work...">
@@ -604,10 +653,35 @@ export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
       </div>
       ${groupedHtml.length > 0 ? groupedHtml : renderEmptyState("milestone", "No milestones imported for this workspace yet.")}`;
   } else if (tab === "djinns") {
-    bodyHtml = `<section class="panel">
-      <div class="panel-head"><h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Workspace Djinns</h2></div>
-      ${renderDjinnTable(wsDjinns, wsSlugMap)}
-    </section>`;
+    bodyHtml = `<div class="board">
+      <div class="board-col">
+        <section class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Master Djinn Thread</h2>
+            <span class="panel-count">${escapeHtml(ws.slug)}</span>
+          </div>
+          ${renderDjinnThreadHtml(opts.masterThread, ws.slug)}
+          <form class="form-grid mt-14" data-djinn-steer-form data-target="${escapeHtml(ws.slug)}">
+            <div class="field">
+              <label for="ws-dj-steer-body">Instruction or question</label>
+              <input id="ws-dj-steer-body" type="text" name="body" placeholder="Ask status or steer active work...">
+            </div>
+            <div class="field">
+              <label for="ws-dj-steer-branch">Optional git branch</label>
+              <input id="ws-dj-steer-branch" type="text" name="branchRef" placeholder="darius/my-branch">
+            </div>
+            <button type="submit" class="act-btn">Send to Djinn</button>
+            <div class="status-msg" data-msg></div>
+          </form>
+        </section>
+      </div>
+      <div class="board-col">
+        <section class="panel">
+          <div class="panel-head"><h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Workspace Djinns</h2></div>
+          ${renderDjinnTable(wsDjinns, wsSlugMap)}
+        </section>
+      </div>
+    </div>`;
   } else if (tab === "candles") {
     bodyHtml =
       wsCandles.length === 0
@@ -800,7 +874,11 @@ export function renderDjinnsPageHtml(opts: DjinnsPageRenderOptions): string {
       <div class="board-col">
         <section class="panel">
           <div class="panel-head"><h2 class="panel-title">${renderIcon("waits", 15, "ico")}Steer a Master Djinn</h2></div>
-          <form class="form-grid" data-djinn-steer-form>
+          ${renderDjinnThreadHtml(
+            opts.masterThread,
+            opts.selectedThreadWorkspace ?? opts.workspaces[0]?.slug ?? "",
+          )}
+          <form class="form-grid mt-14" data-djinn-steer-form>
             <div class="field"><label for="dj-target">Workspace</label><select id="dj-target" name="target">${wsOptions}</select></div>
             <div class="field"><label for="dj-body">Message</label><input id="dj-body" type="text" name="body" placeholder="Check milestones or status..."></div>
             <div class="field"><label for="dj-branch">Optional branch</label><input id="dj-branch" type="text" name="branchRef" placeholder="darius/feature-x"></div>
@@ -845,13 +923,14 @@ export function renderWorkersPageHtml(opts: WorkersPageRenderOptions): string {
     opts.workers.length === 0
       ? renderEmptyState("machine", "No machine workers connected. Run darius-v2-worker on any Linux or NixOS host.")
       : `<div class="tbl-wrap"><table class="tbl tbl-cards">
-          <thead><tr><th>Worker</th><th>Status</th><th>Sandbox Drivers</th><th>Protocol</th><th>Last Heartbeat</th></tr></thead>
+          <thead><tr><th>Worker</th><th>Status</th><th>Sandbox Drivers</th><th>Repos</th><th>Protocol</th><th>Last Heartbeat</th></tr></thead>
           <tbody>${opts.workers
             .map(
               (w) => `<tr>
                 <td class="cell-primary"><div class="cell-entity">${renderIcon("machine", 15, "ico")}${escapeHtml(w.name)}</div></td>
                 <td data-label="Status">${renderStateMark(w.status)}</td>
                 <td data-label="Drivers" class="mono small">${escapeHtml(w.drivers.join(", "))}</td>
+                <td data-label="Repos" class="mono small">${(w.repos ?? []).length > 0 ? escapeHtml((w.repos ?? []).join(", ")) : `<span class="muted">any</span>`}</td>
                 <td data-label="Protocol" class="mono small">v${String(w.protocolVersion)}</td>
                 <td data-label="Heartbeat">${renderRelTime(w.lastHeartbeatAt)}</td>
               </tr>`,

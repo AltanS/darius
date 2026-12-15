@@ -1270,6 +1270,49 @@ dialog.finder-dlg::backdrop { background: var(--scrim); }
 .ws-filter-input { width: min(420px, 100%); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
+/* Master Djinn Conversation Thread */
+.dj-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 420px;
+  overflow-y: auto;
+  padding: 2px 0;
+}
+.dj-thread-empty { padding: 10px 12px; border: 1px dashed var(--color-sand); background: var(--color-deep); }
+.dj-turn {
+  padding: 10px 12px;
+  background: var(--color-deep);
+  border: 1px solid var(--color-sand);
+  border-left: 3px solid var(--color-sand-hi);
+}
+.dj-turn-operator { border-left-color: var(--color-gold); }
+.dj-turn-djinn { border-left-color: var(--color-sand-hi); }
+.dj-turn-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.dj-turn-role { font-weight: 600; font-size: 13px; color: var(--color-parchment); }
+.dj-turn-zone {
+  padding: 1px 6px;
+  border: 1px solid var(--color-sand);
+  color: var(--color-muted);
+  font-size: 11px;
+}
+.dj-turn-time { margin-left: auto; }
+.dj-turn-body {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--color-parchment);
+}
+.dj-turn-meta { margin-top: 6px; }
+.dj-thinking { font-style: italic; color: var(--color-gold-hi); }
+
 /* Responsive chrome visibility (placed last to win cascade over base flex/inline-flex rules) */
 @media (min-width: 1024px) {
   .tabbar,

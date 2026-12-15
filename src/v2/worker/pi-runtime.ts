@@ -16,6 +16,12 @@ export interface CapabilityPolicyMap {
   readonly [toolName: string]: CapabilityDecision | undefined;
 }
 
+export interface PiToolDefinition {
+  readonly name: string;
+  readonly description: string;
+  readonly parameters: JsonRecord;
+}
+
 export interface PiToolCall {
   readonly id: string;
   readonly name: string;
@@ -25,6 +31,9 @@ export interface PiToolCall {
 export interface PiTurnMessage {
   readonly role: "system" | "user" | "assistant" | "tool";
   readonly content: string;
+  readonly toolCalls?: readonly PiToolCall[];
+  readonly toolCallId?: string;
+  readonly toolName?: string;
 }
 
 export interface PiTurnOutput {
@@ -39,7 +48,7 @@ export interface PiTurnOutput {
 export interface PiModelProvider {
   readonly providerName: string;
   readonly model: string;
-  step(messages: readonly PiTurnMessage[]): Promise<PiTurnOutput>;
+  step(messages: readonly PiTurnMessage[], tools?: readonly PiToolDefinition[]): Promise<PiTurnOutput>;
 }
 
 export interface ApprovalDecision {

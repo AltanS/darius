@@ -14,7 +14,9 @@ import type { Duplex } from "node:stream";
 
 import { isString } from "./contracts/json.ts";
 import { authenticateRequest, type AuthConfig } from "./control-plane/auth.ts";
+import { MasterDjinnRunner, type DjinnProviderFactoryInput } from "./control-plane/djinn-runner.ts";
 import { createControlPlaneNodeHandler } from "./control-plane/http.ts";
+import type { PiModelProvider } from "./worker/pi-runtime.ts";
 import { McpEventsHub } from "./control-plane/mcp-events-hub.ts";
 import { ProviderModelCatalogCache } from "./control-plane/model-catalog.ts";
 import { tickDueJobs } from "./control-plane/scheduler.ts";
@@ -119,6 +121,7 @@ export interface StartControlPlaneOptions {
   readonly authConfig: AuthConfig;
   readonly requireWorkerAuth?: boolean;
   readonly tickIntervalMs?: number;
+  readonly providerFactory?: (input: DjinnProviderFactoryInput) => PiModelProvider;
 }
 
 export interface RunningControlPlane {
@@ -127,6 +130,7 @@ export interface RunningControlPlane {
   readonly store: ControlPlaneStore;
   readonly eventsHub: McpEventsHub;
   readonly workerHub: WorkerHub;
+  readonly djinnRunner: MasterDjinnRunner;
   close(): Promise<void>;
 }
 
@@ -142,14 +146,34 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
   const modelCatalog = new ProviderModelCatalogCache();
   workerHub.pruneStaleWorkers(Date.now(), 0);
 
+  const djinnRunner = new MasterDjinnRunner({
+    store,
+    authConfig: opts.authConfig,
+    eventsHub,
+    providerFactory: opts.providerFactory,
+    onTaskDjinnSpawned: (_task, run) => {
+      workerHub.dispatchRun(run);
+    },
+  });
+
   const handler = createControlPlaneNodeHandler({
     store,
     authConfig: opts.authConfig,
     eventsHub,
     modelCatalog,
     enableModelPrefetch: true,
+    providerFactory: opts.providerFactory,
     onDjinnMessage: (msg) => {
-      workerHub.deliverMailboxToRunningDjinn(msg);
+      const forwarded = workerHub.deliverMailboxToRunningDjinn(msg);
+      if (!forwarded && djinnRunner.canRun()) {
+        const djinn = store.getDjinn(msg.djinnId);
+        if (djinn !== null && djinn.role === "master") {
+          void djinnRunner.wakeMasterDjinn(djinn.id);
+        }
+      }
+    },
+    onTaskDjinnSpawned: (_task, run) => {
+      workerHub.dispatchRun(run);
     },
     onApprovalResolved: (resolved) => {
       workerHub.notifyApprovalResolved(resolved);
@@ -210,6 +234,7 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
     store,
     eventsHub,
     workerHub,
+    djinnRunner,
     async close(): Promise<void> {
       clearInterval(tickTimer);
       const closing = new Promise<void>((resolve, reject) => {

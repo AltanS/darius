@@ -120,7 +120,7 @@ SELECT json_build_object(
     FROM workspaces ORDER BY created_at ASC
   ) t), '[]'::json),
   'workers', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
-    SELECT id, name, drivers, status, protocol_version,
+    SELECT id, name, drivers, COALESCE(repos, '[]'::jsonb) AS repos, status, protocol_version,
            COALESCE(last_heartbeat_at, updated_at) AS last_heartbeat_at
     FROM workers ORDER BY id ASC
   ) t), '[]'::json),
@@ -455,10 +455,12 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
     const workers = asRecords(snap.workers);
     for (const row of workers) {
       const drivers = asStringArray(row.drivers).map((d) => asIsolation(d));
+      const repos = asStringArray(row.repos);
       this.cache.upsertWorker({
         id: strOr(row.id),
         name: strOr(row.name),
         drivers: drivers.length > 0 ? drivers : ["container"],
+        repos,
         status: asWorkerStatus(row.status),
         protocolVersion: numOr(row.protocol_version, 1),
         lastHeartbeatAt: strOr(row.last_heartbeat_at),
@@ -785,20 +787,23 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
   }
 
   upsertWorker(worker: WorkerRecord): WorkerRecord {
+    const reposJson = JSON.stringify(worker.repos ?? []);
     this.driver.exec(`
-      INSERT INTO workers (id, name, drivers, status, protocol_version, last_heartbeat_at, updated_at)
+      INSERT INTO workers (id, name, drivers, repos, status, protocol_version, last_heartbeat_at, updated_at)
       VALUES (${sqlLiteral(worker.id)}, ${sqlLiteral(worker.name)}, ${sqlTextArray(worker.drivers)},
+              ${sqlLiteral(reposJson)}::JSONB,
               ${sqlLiteral(worker.status)}, ${sqlLiteral(worker.protocolVersion)},
               ${sqlLiteral(worker.lastHeartbeatAt)}::TIMESTAMPTZ, now())
       ON CONFLICT (id) DO UPDATE SET
         name = EXCLUDED.name,
         drivers = EXCLUDED.drivers,
+        repos = EXCLUDED.repos,
         status = EXCLUDED.status,
         protocol_version = EXCLUDED.protocol_version,
         last_heartbeat_at = EXCLUDED.last_heartbeat_at,
         updated_at = now();
     `);
-    return this.cache.upsertWorker(worker);
+    return this.cache.upsertWorker({ ...worker, repos: worker.repos ?? [] });
   }
 
   getWorker(id: string): WorkerRecord | null {

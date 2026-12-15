@@ -29,12 +29,17 @@ import { validateMcpSubscribeRequest } from "../contracts/mcp-events.ts";
 import { validateBranchHandoff } from "../contracts/sandbox.ts";
 import {
   authenticateRequest,
+  decryptVaultSecret,
   encryptVaultSecret,
   type AuthConfig,
   type AuthPrincipal,
 } from "./auth.ts";
 import { applyCandleAction, lightCandle } from "./candles.ts";
 import { enqueueDjinnMessage, ensureWorkspaceMasterDjinn, spawnTaskDjinn } from "./djinn-engine.ts";
+import {
+  computeWorkspaceSpendToday,
+  type DjinnProviderFactoryInput,
+} from "./djinn-runner.ts";
 import type { McpEventsHub } from "./mcp-events-hub.ts";
 import { ProviderModelCatalogCache } from "./model-catalog.ts";
 import {
@@ -47,8 +52,10 @@ import {
 import type {
   ControlPlaneStore,
   DjinnMessageRecord,
+  DjinnRecord,
   MilestoneRecord,
   MilestoneStatus,
+  RunRecord,
   SpecCheckRecord,
   SpecCheckStatus,
   SpecRecord,
@@ -59,6 +66,8 @@ import type {
   WorklogThreadRecord,
   WorkspaceRecord,
 } from "./store.ts";
+import type { PiModelProvider, PiToolDefinition, PiTurnMessage } from "../worker/pi-runtime.ts";
+import { createPiModelProvider } from "../worker/providers.ts";
 import {
   createStoreMemoryBackend,
   executeScopedMemoryQuery,
@@ -76,6 +85,7 @@ import {
   renderWorkersPageHtml,
   renderWorkspaceHtml,
   resolveUiAsset,
+  type DjinnThreadItem,
   type WorkspaceStatsRow,
   type WorkspaceTab,
 } from "../web/dashboard-ui.ts";
@@ -111,6 +121,8 @@ export interface ControlPlaneDeps {
   readonly eventsHub: McpEventsHub;
   readonly memoryBackend?: DuckDbSqlBackend;
   readonly onDjinnMessage?: (msg: DjinnMessageRecord) => void;
+  readonly onTaskDjinnSpawned?: (task: DjinnRecord, run: RunRecord) => void;
+  readonly providerFactory?: (input: DjinnProviderFactoryInput) => PiModelProvider;
   readonly onApprovalResolved?: (opts: {
     readonly approvalId: string;
     readonly decision: "approved" | "denied";
@@ -331,11 +343,90 @@ export async function handleControlPlaneRequest(
     };
   }
 
+  // GET /v2/djinns/:idOrWorkspace/thread?limit=50
+  const threadMatch = /^\/v2\/djinns\/([^/]+)\/thread$/u.exec(path);
+  if (req.method === "GET" && threadMatch !== null) {
+    const target = decodeURIComponent(threadMatch[1] ?? "");
+    const rawLimit = Number(getQueryParam(req.path, "limit") || "50");
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 50;
+
+    const matchedWs = deps.store.listWorkspaces().find((w) => w.id === target || w.slug === target) ?? null;
+    const djinn =
+      deps.store.getDjinn(target) ??
+      (matchedWs !== null ? deps.store.findMasterDjinn(matchedWs.id) : deps.store.findMasterDjinn(target));
+    const scopeWs = djinn?.workspaceId ?? matchedWs?.id ?? target;
+    const denied = requireAuth(principal, "djinn.status", scopeWs);
+    if (denied !== null) return denied;
+
+    if (djinn === null) {
+      return {
+        status: 200,
+        body: { ok: true, djinn: null, messages: [], pendingCount: 0, activeRun: null },
+      };
+    }
+
+    const events = deps.store
+      .listEventsSince(0, djinn.workspaceId)
+      .filter((ev) => ev.djinn_id === djinn.id && (ev.kind === "djinn.message" || ev.kind === "djinn.reply"));
+
+    const items = events.slice(-limit).map((ev) => {
+      const p = ev.payload;
+      const role: "operator" | "djinn" | "system" =
+        ev.kind === "djinn.reply"
+          ? "djinn"
+          : p.senderKind === "system"
+            ? "system"
+            : "operator";
+      const toolsRaw = Array.isArray(p.toolsUsed) ? p.toolsUsed.filter((t): t is string => isString(t)) : [];
+      return {
+        id: ev.event_id,
+        role,
+        senderId: isString(p.senderId) ? p.senderId : role === "djinn" ? djinn.id : "operator",
+        zone: ev.zone,
+        body: isString(p.body) ? p.body : "",
+        branchRef: isString(p.branchRef) ? p.branchRef : null,
+        model: isString(p.model) ? p.model : null,
+        costUsd: isFiniteNumber(p.costUsd) ? p.costUsd : null,
+        toolsUsed: toolsRaw,
+        createdAt: ev.created_at,
+      };
+    });
+
+    const pendingCount = deps.store.listPendingMessages(djinn.id).length;
+    const activeRun =
+      deps.store
+        .listRuns(djinn.workspaceId)
+        .find((r) => r.djinnId === djinn.id && (r.status === "running" || r.status === "queued")) ?? null;
+
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        djinn: {
+          id: djinn.id,
+          workspaceId: djinn.workspaceId,
+          role: djinn.role,
+          title: djinn.title,
+          status: djinn.status,
+          model: djinn.model,
+        },
+        messages: items,
+        pendingCount,
+        activeRun:
+          activeRun === null
+            ? null
+            : { id: activeRun.id, status: activeRun.status, createdAt: activeRun.createdAt },
+      },
+    };
+  }
+
   // POST /v2/djinns/:idOrWorkspace/messages
   const msgMatch = /^\/v2\/djinns\/([^/]+)\/messages$/u.exec(path);
   if (req.method === "POST" && msgMatch !== null) {
     const target = decodeURIComponent(msgMatch[1] ?? "");
-    const existing = deps.store.getDjinn(target) ?? ensureWorkspaceMasterDjinn(deps.store, target);
+    const matchedWs = deps.store.listWorkspaces().find((w) => w.id === target || w.slug === target) ?? null;
+    const canonicalWsId = matchedWs?.id ?? target;
+    const existing = deps.store.getDjinn(target) ?? ensureWorkspaceMasterDjinn(deps.store, canonicalWsId);
     const denied = requireAuth(principal, "djinn.steer", existing.workspaceId);
     if (denied !== null) return denied;
     const parsed = parseJsonRecord(req.body);
@@ -359,24 +450,172 @@ export async function handleControlPlaneRequest(
   // POST /v2/djinns/:workspace/handoff
   const handoffMatch = /^\/v2\/djinns\/([^/]+)\/handoff$/u.exec(path);
   if (req.method === "POST" && handoffMatch !== null) {
-    const wsId = decodeURIComponent(handoffMatch[1] ?? "");
+    const target = decodeURIComponent(handoffMatch[1] ?? "");
+    const matchedWs = deps.store.listWorkspaces().find((w) => w.id === target || w.slug === target) ?? null;
+    const wsId = matchedWs?.id ?? target;
     const denied = requireAuth(principal, "djinn.handoff", wsId);
     if (denied !== null) return denied;
     const parsed = parseJsonRecord(req.body);
     if (!parsed.ok) return jsonError(400, parsed.error);
     const rec = parsed.value;
-    if (!isNonEmptyString(rec.title) || !isNonEmptyString(rec.repoSlug) || !isNonEmptyString(rec.branchRef) || !isNonEmptyString(rec.baseCommitSha)) {
-      return jsonError(400, "title, repoSlug, branchRef, and baseCommitSha are required");
+    if (!isNonEmptyString(rec.title) || !isNonEmptyString(rec.branchRef)) {
+      return jsonError(400, "title and branchRef are required");
     }
+    const repoSlug = isNonEmptyString(rec.repoSlug) ? rec.repoSlug : (matchedWs?.slug ?? target);
+    const baseCommitSha = isNonEmptyString(rec.baseCommitSha) ? rec.baseCommitSha : "HEAD";
     const checked = validateBranchHandoff({
-      repoSlug: rec.repoSlug,
+      repoSlug,
       branchRef: rec.branchRef,
-      baseCommitSha: rec.baseCommitSha,
+      baseCommitSha,
       source: principal.isHumanSession ? "operator_manual" : "djinn",
     });
     if (!checked.ok) return jsonError(400, checked.error);
-    const task = spawnTaskDjinn(deps.store, { workspaceId: wsId, title: rec.title, handoff: checked.value });
-    return { status: 201, body: { ok: true, djinnId: task.id, branchRef: task.branchRef } };
+    const nowIso = new Date().toISOString();
+    const task = spawnTaskDjinn(deps.store, { workspaceId: wsId, title: rec.title, handoff: checked.value, nowIso });
+    const run = deps.store.createRun({
+      id: `run_${randomUUID().slice(0, 12)}`,
+      workspaceId: wsId,
+      djinnId: task.id,
+      jobId: null,
+      workerId: null,
+      idempotencyKey: `handoff:${task.id}:${nowIso}`,
+      status: "queued",
+      isolation: matchedWs?.defaultIsolation ?? "container",
+      branchRef: task.branchRef,
+      commitSha: null,
+      failureReason: null,
+      costUsd: 0,
+      createdAt: nowIso,
+      finishedAt: null,
+    });
+    deps.onTaskDjinnSpawned?.(task, run);
+    return {
+      status: 201,
+      body: {
+        ok: true,
+        djinnId: task.id,
+        runId: run.id,
+        branchRef: task.branchRef,
+        status: deps.store.getRun(run.id)?.status ?? run.status,
+      },
+    };
+  }
+
+  // POST /v2/worker/llm-step (Control Plane LLM Proxy: decrypted keys never leave Control Plane memory)
+  if (req.method === "POST" && path === "/v2/worker/llm-step") {
+    const parsed = parseJsonRecord(req.body);
+    if (!parsed.ok) return jsonError(400, parsed.error);
+    const rec = parsed.value;
+    if (!isNonEmptyString(rec.runId) || !isNonEmptyString(rec.workspaceId) || !Array.isArray(rec.messages)) {
+      return jsonError(400, "runId, workspaceId, and messages array are required");
+    }
+    const denied = requireAuth(principal, "djinn.order", rec.workspaceId);
+    if (denied !== null) return denied;
+
+    const run = deps.store.getRun(rec.runId);
+    if (run === null || run.workspaceId !== rec.workspaceId) {
+      return jsonError(404, "unknown run for workspace");
+    }
+    if (run.status !== "running") {
+      return jsonError(409, `run is not active (status=${run.status})`);
+    }
+
+    const nowIso = new Date().toISOString();
+    const ws = deps.store.getWorkspace(rec.workspaceId);
+    if (ws !== null && ws.dailySpendCap !== null) {
+      const spentToday = computeWorkspaceSpendToday(deps.store, ws.id, nowIso);
+      if (spentToday >= ws.dailySpendCap) {
+        return jsonError(402, `workspace dailySpendCap reached ($${spentToday.toFixed(4)} >= $${ws.dailySpendCap.toFixed(2)})`);
+      }
+    }
+
+    const requested = isNonEmptyString(rec.requestedModel) ? rec.requestedModel : "balanced";
+    const resolved = resolveModelOrLightCandle({
+      store: deps.store,
+      eventsHub: deps.eventsHub,
+      workspaceId: rec.workspaceId,
+      ritualSlug: `run:${run.id}`,
+      requested,
+      nowIso,
+    });
+    if (!resolved.resolved) {
+      return {
+        status: 422,
+        body: {
+          ok: false,
+          error: `missing ${resolved.failure.missingProvider} API key for '${resolved.failure.requested}'`,
+          candleKey: resolved.candle.key,
+        },
+      };
+    }
+
+    const selection = resolved.selection;
+    let apiKey = "";
+    if (deps.providerFactory === undefined) {
+      if (deps.authConfig.vaultMasterKeyHex === undefined || deps.authConfig.vaultMasterKeyHex === null) {
+        return jsonError(503, "vault master key is not configured");
+      }
+      const wsKeys = deps.store.listWorkspaceKeys(rec.workspaceId);
+      const globalKeys = deps.store.listWorkspaceKeys(null);
+      const keyRec =
+        wsKeys.find((k) => parseModelProvider(k.provider) === selection.provider) ??
+        globalKeys.find((k) => parseModelProvider(k.provider) === selection.provider);
+      if (keyRec === undefined) {
+        return jsonError(422, `vault key missing for provider '${selection.provider}'`);
+      }
+      apiKey = decryptVaultSecret(
+        { ciphertextHex: keyRec.ciphertextHex, nonceHex: keyRec.nonceHex, tagHex: keyRec.tagHex },
+        deps.authConfig.vaultMasterKeyHex,
+      );
+    }
+
+    const messages: PiTurnMessage[] = [];
+    for (const rawMsg of rec.messages) {
+      if (!isJsonRecord(rawMsg) || !isString(rawMsg.role) || !isString(rawMsg.content)) continue;
+      if (rawMsg.role !== "system" && rawMsg.role !== "user" && rawMsg.role !== "assistant" && rawMsg.role !== "tool") {
+        continue;
+      }
+      messages.push({
+        role: rawMsg.role,
+        content: rawMsg.content,
+        toolCallId: isString(rawMsg.toolCallId) ? rawMsg.toolCallId : undefined,
+        toolName: isString(rawMsg.toolName) ? rawMsg.toolName : undefined,
+      });
+    }
+
+    const tools: PiToolDefinition[] | undefined = Array.isArray(rec.tools)
+      ? rec.tools
+          .filter((t): t is Record<string, JsonValue> => isJsonRecord(t) && isString(t.name) && isString(t.description))
+          .map((t) => ({
+            name: String(t.name),
+            description: String(t.description),
+            parameters: isJsonRecord(t.parameters) ? t.parameters : { type: "object", properties: {} },
+          }))
+      : undefined;
+
+    const provider =
+      deps.providerFactory !== undefined
+        ? deps.providerFactory({ provider: selection.provider, model: selection.model, apiKey })
+        : createPiModelProvider({ provider: selection.provider, model: selection.model, apiKey });
+
+    const output = await provider.step(messages, tools);
+    deps.store.updateRun(run.id, { costUsd: run.costUsd + output.costUsd });
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        provider: selection.provider,
+        model: selection.model,
+        output: {
+          assistantText: output.assistantText,
+          toolCalls: output.toolCalls.map((c) => ({ id: c.id, name: c.name, input: c.input })),
+          done: output.done,
+          costUsd: output.costUsd,
+          inputTokens: output.inputTokens,
+          outputTokens: output.outputTokens,
+        },
+      },
+    };
   }
 
   // POST /v2/candles/light
@@ -740,6 +979,7 @@ export async function handleControlPlaneRequest(
       name: w.name,
       status: w.status,
       drivers: [...w.drivers],
+      repos: [...(w.repos ?? [])],
       protocolVersion: w.protocolVersion,
       lastHeartbeatAt: w.lastHeartbeatAt,
     }));
@@ -931,11 +1171,39 @@ export async function handleControlPlaneRequest(
     const denied = requireAuth(principal, "dashboard.read", null);
     if (denied !== null) return denied;
     const workspaces = deps.store.listWorkspaces();
+    const firstWs = workspaces.toSorted((a, b) => a.slug.localeCompare(b.slug))[0] ?? null;
+    const masterDjinn = firstWs !== null ? deps.store.findMasterDjinn(firstWs.id) : null;
+    const masterThread: DjinnThreadItem[] =
+      masterDjinn === null
+        ? []
+        : deps.store
+            .listEventsSince(0, masterDjinn.workspaceId)
+            .filter((ev) => ev.djinn_id === masterDjinn.id && (ev.kind === "djinn.message" || ev.kind === "djinn.reply"))
+            .slice(-30)
+            .map((ev) => {
+              const p = ev.payload;
+              const role: "operator" | "djinn" | "system" =
+                ev.kind === "djinn.reply" ? "djinn" : p.senderKind === "system" ? "system" : "operator";
+              return {
+                id: ev.event_id,
+                role,
+                senderId: isString(p.senderId) ? p.senderId : role === "djinn" ? masterDjinn.id : "operator",
+                zone: ev.zone,
+                body: isString(p.body) ? p.body : "",
+                branchRef: isString(p.branchRef) ? p.branchRef : null,
+                model: isString(p.model) ? p.model : null,
+                costUsd: isFiniteNumber(p.costUsd) ? p.costUsd : null,
+                toolsUsed: Array.isArray(p.toolsUsed) ? p.toolsUsed.filter((t): t is string => isString(t)) : [],
+                createdAt: ev.created_at,
+              };
+            });
     const html = renderDjinnsPageHtml({
       ...uiPrefs,
       snapshot: buildDashboard(deps.store),
       workspaces,
       finder: buildFleetFinderPayload(workspaces, deps.store.listMilestones()),
+      masterThread,
+      selectedThreadWorkspace: firstWs?.slug,
     });
     return htmlResponse(html);
   }
@@ -1011,6 +1279,31 @@ export async function handleControlPlaneRequest(
       }
       milestoneProgress.set(ms.id, { verified, total });
     }
+    const wsMaster = deps.store.findMasterDjinn(ws.id);
+    const masterThread: DjinnThreadItem[] =
+      wsMaster === null
+        ? []
+        : deps.store
+            .listEventsSince(0, ws.id)
+            .filter((ev) => ev.djinn_id === wsMaster.id && (ev.kind === "djinn.message" || ev.kind === "djinn.reply"))
+            .slice(-30)
+            .map((ev) => {
+              const p = ev.payload;
+              const role: "operator" | "djinn" | "system" =
+                ev.kind === "djinn.reply" ? "djinn" : p.senderKind === "system" ? "system" : "operator";
+              return {
+                id: ev.event_id,
+                role,
+                senderId: isString(p.senderId) ? p.senderId : role === "djinn" ? wsMaster.id : "operator",
+                zone: ev.zone,
+                body: isString(p.body) ? p.body : "",
+                branchRef: isString(p.branchRef) ? p.branchRef : null,
+                model: isString(p.model) ? p.model : null,
+                costUsd: isFiniteNumber(p.costUsd) ? p.costUsd : null,
+                toolsUsed: Array.isArray(p.toolsUsed) ? p.toolsUsed.filter((t): t is string => isString(t)) : [],
+                createdAt: ev.created_at,
+              };
+            });
     const html = renderWorkspaceHtml({
       ...uiPrefs,
       workspace: ws,
@@ -1021,6 +1314,7 @@ export async function handleControlPlaneRequest(
       approvals: deps.store.listApprovals(ws.id),
       milestones,
       milestoneProgress,
+      masterThread,
     });
     return htmlResponse(html);
   }

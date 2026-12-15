@@ -8,7 +8,13 @@
 import type { JsonValue } from "../../core/model.ts";
 import { isFiniteNumber, isJsonRecord, isString } from "../contracts/json.ts";
 import type { ModelProvider } from "../control-plane/model-routing.ts";
-import type { PiModelProvider, PiToolCall, PiTurnMessage, PiTurnOutput } from "./pi-runtime.ts";
+import type {
+  PiModelProvider,
+  PiToolCall,
+  PiToolDefinition,
+  PiTurnMessage,
+  PiTurnOutput,
+} from "./pi-runtime.ts";
 
 export interface ProviderAdapterOptions {
   readonly provider: ModelProvider;
@@ -27,6 +33,35 @@ function toRecordOrEmpty(raw: JsonValue | undefined): Record<string, JsonValue> 
   return isJsonRecord(raw) ? { ...raw } : {};
 }
 
+interface GeminiPayload {
+  contents: { role: "user" | "model"; parts: Record<string, JsonValue>[] }[];
+  systemInstruction?: { parts: { text: string }[] };
+  tools?: readonly { functionDeclarations: readonly { name: string; description: string; parameters: Record<string, JsonValue> }[] }[];
+}
+
+interface AnthropicPayload {
+  model: string;
+  max_tokens: number;
+  messages: { role: "user" | "assistant"; content: Record<string, JsonValue>[] }[];
+  system?: string;
+  tools?: readonly { name: string; description: string; input_schema: Record<string, JsonValue> }[];
+}
+
+type OpenAiMessage =
+  | {
+      role: "assistant";
+      content: string | null;
+      tool_calls: { id: string; type: "function"; function: { name: string; arguments: string } }[];
+    }
+  | { role: "tool"; tool_call_id: string; content: string }
+  | { role: string; content: string };
+
+interface OpenAiPayload {
+  model: string;
+  messages: readonly OpenAiMessage[];
+  tools?: readonly { type: "function"; function: { name: string; description: string; parameters: Record<string, JsonValue> } }[];
+}
+
 /** Build a Google Gemini `generateContent` PiModelProvider adapter. */
 export function createGeminiProvider(opts: {
   readonly model: string;
@@ -40,19 +75,56 @@ export function createGeminiProvider(opts: {
   return {
     providerName: "gemini",
     model: opts.model,
-    async step(messages: readonly PiTurnMessage[]): Promise<PiTurnOutput> {
+    async step(messages: readonly PiTurnMessage[], tools?: readonly PiToolDefinition[]): Promise<PiTurnOutput> {
       const systemParts = messages.filter((m) => m.role === "system").map((m) => ({ text: m.content }));
-      const contents = messages
-        .filter((m) => m.role !== "system")
-        .map((m) => ({
-          role: m.role === "assistant" ? "model" : "user",
-          parts: [{ text: m.content }],
-        }));
+      const contents: { role: "user" | "model"; parts: Record<string, JsonValue>[] }[] = [];
 
-      const payload =
-        systemParts.length > 0
-          ? { contents, systemInstruction: { parts: systemParts } }
-          : { contents };
+      for (const m of messages) {
+        if (m.role === "system") continue;
+        const role: "user" | "model" = m.role === "assistant" ? "model" : "user";
+        const parts: Record<string, JsonValue>[] = [];
+
+        if (m.role === "assistant" && m.toolCalls !== undefined && m.toolCalls.length > 0) {
+          if (m.content.trim().length > 0) {
+            parts.push({ text: m.content });
+          }
+          for (const call of m.toolCalls) {
+            parts.push({ functionCall: { name: call.name, args: call.input } });
+          }
+        } else if (m.role === "tool" && m.toolName !== undefined && m.toolName.length > 0) {
+          parts.push({
+            functionResponse: {
+              name: m.toolName,
+              response: { result: m.content },
+            },
+          });
+        } else {
+          parts.push({ text: m.content.length > 0 ? m.content : "(empty)" });
+        }
+
+        const prev = contents[contents.length - 1];
+        if (prev !== undefined && prev.role === role) {
+          prev.parts.push(...parts);
+        } else {
+          contents.push({ role, parts });
+        }
+      }
+
+      const payload: GeminiPayload = { contents };
+      if (systemParts.length > 0) {
+        payload.systemInstruction = { parts: systemParts };
+      }
+      if (tools !== undefined && tools.length > 0) {
+        payload.tools = [
+          {
+            functionDeclarations: tools.map((t) => ({
+              name: t.name,
+              description: t.description,
+              parameters: t.parameters,
+            })),
+          },
+        ];
+      }
 
       const url = `${base}/models/${encodeURIComponent(opts.model)}:generateContent`;
       const headers = new Headers();
@@ -114,22 +186,54 @@ export function createAnthropicProvider(opts: {
   return {
     providerName: "anthropic",
     model: opts.model,
-    async step(messages: readonly PiTurnMessage[]): Promise<PiTurnOutput> {
+    async step(messages: readonly PiTurnMessage[], tools?: readonly PiToolDefinition[]): Promise<PiTurnOutput> {
       const systemText = messages
         .filter((m) => m.role === "system")
         .map((m) => m.content)
         .join("\n\n");
-      const conv = messages
-        .filter((m) => m.role !== "system")
-        .map((m) => ({
-          role: m.role === "assistant" ? "assistant" : "user",
-          content: m.content,
-        }));
+      const conv: { role: "user" | "assistant"; content: Record<string, JsonValue>[] }[] = [];
 
-      const payload =
-        systemText.length > 0
-          ? { model: opts.model, max_tokens: 4096, messages: conv, system: systemText }
-          : { model: opts.model, max_tokens: 4096, messages: conv };
+      for (const m of messages) {
+        if (m.role === "system") continue;
+        const role: "user" | "assistant" = m.role === "assistant" ? "assistant" : "user";
+        const blocks: Record<string, JsonValue>[] = [];
+
+        if (m.role === "assistant" && m.toolCalls !== undefined && m.toolCalls.length > 0) {
+          if (m.content.trim().length > 0) {
+            blocks.push({ type: "text", text: m.content });
+          }
+          for (const call of m.toolCalls) {
+            blocks.push({ type: "tool_use", id: call.id, name: call.name, input: call.input });
+          }
+        } else if (m.role === "tool" && m.toolCallId !== undefined && m.toolCallId.length > 0) {
+          blocks.push({ type: "tool_result", tool_use_id: m.toolCallId, content: m.content });
+        } else {
+          blocks.push({ type: "text", text: m.content.length > 0 ? m.content : "(empty)" });
+        }
+
+        const prev = conv[conv.length - 1];
+        if (prev !== undefined && prev.role === role) {
+          prev.content.push(...blocks);
+        } else {
+          conv.push({ role, content: blocks });
+        }
+      }
+
+      const payload: AnthropicPayload = {
+        model: opts.model,
+        max_tokens: 4096,
+        messages: conv,
+      };
+      if (systemText.length > 0) {
+        payload.system = systemText;
+      }
+      if (tools !== undefined && tools.length > 0) {
+        payload.tools = tools.map((t) => ({
+          name: t.name,
+          description: t.description,
+          input_schema: t.parameters,
+        }));
+      }
 
       const headers = new Headers();
       headers.set("content-type", "application/json");
@@ -185,14 +289,49 @@ export function createOpenAiCompatibleProvider(opts: {
   return {
     providerName: opts.providerName,
     model: opts.model,
-    async step(messages: readonly PiTurnMessage[]): Promise<PiTurnOutput> {
-      const payload = {
-        model: opts.model,
-        messages: messages.map((m) => ({
+    async step(messages: readonly PiTurnMessage[], tools?: readonly PiToolDefinition[]): Promise<PiTurnOutput> {
+      const formattedMessages: OpenAiMessage[] = messages.map((m): OpenAiMessage => {
+        if (m.role === "assistant" && m.toolCalls !== undefined && m.toolCalls.length > 0) {
+          return {
+            role: "assistant",
+            content: m.content.length > 0 ? m.content : null,
+            tool_calls: m.toolCalls.map((call) => ({
+              id: call.id,
+              type: "function",
+              function: {
+                name: call.name,
+                arguments: JSON.stringify(call.input),
+              },
+            })),
+          };
+        }
+        if (m.role === "tool" && m.toolCallId !== undefined && m.toolCallId.length > 0) {
+          return {
+            role: "tool",
+            tool_call_id: m.toolCallId,
+            content: m.content,
+          };
+        }
+        return {
           role: m.role === "tool" ? "user" : m.role,
           content: m.content,
-        })),
+        };
+      });
+
+      const payload: OpenAiPayload = {
+        model: opts.model,
+        messages: formattedMessages,
       };
+      if (tools !== undefined && tools.length > 0) {
+        payload.tools = tools.map((t) => ({
+          type: "function",
+          function: {
+            name: t.name,
+            description: t.description,
+            parameters: t.parameters,
+          },
+        }));
+      }
 
       const headers = new Headers();
       headers.set("content-type", "application/json");

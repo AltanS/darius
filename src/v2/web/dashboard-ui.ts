@@ -23,6 +23,7 @@ export {
   renderWorkersPageHtml,
   renderWorkspaceHtml,
   type DjinnsPageRenderOptions,
+  type DjinnThreadItem,
   type FleetDashboardRenderOptions,
   type MemoryPageRenderOptions,
   type MilestoneDetailRenderOptions,

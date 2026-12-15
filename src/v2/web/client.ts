@@ -227,7 +227,59 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
     });
   });
 
-  // Inline Djinn Steering
+  // Inline Djinn Steering + Live Thread Polling
+  function renderThreadItems(container, items) {
+    if (!container) return;
+    container.textContent = "";
+    if (!items || items.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "dj-thread-empty muted small";
+      empty.textContent = "No messages yet. Ask the Master Djinn about milestones, memory, Candles, or workers.";
+      container.appendChild(empty);
+      return;
+    }
+    for (const item of items) {
+      const art = document.createElement("article");
+      art.className = "dj-turn " + (item.role === "operator" ? "dj-turn-operator" : "dj-turn-djinn");
+      const head = document.createElement("div");
+      head.className = "dj-turn-head";
+      const roleEl = document.createElement("span");
+      roleEl.className = "dj-turn-role";
+      roleEl.textContent = item.role === "operator" ? "Operator" : item.role === "system" ? "System" : "Master Djinn";
+      const zoneEl = document.createElement("span");
+      zoneEl.className = "dj-turn-zone mono small";
+      zoneEl.textContent = item.zone || "untrusted";
+      const timeEl = document.createElement("span");
+      timeEl.className = "dj-turn-time small muted";
+      timeEl.textContent = item.createdAt ? new Date(item.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+      head.appendChild(roleEl);
+      head.appendChild(zoneEl);
+      head.appendChild(timeEl);
+      art.appendChild(head);
+
+      const bodyDiv = document.createElement("div");
+      bodyDiv.className = "dj-turn-body";
+      bodyDiv.textContent = item.body || "";
+      art.appendChild(bodyDiv);
+
+      const metaParts = [];
+      if (item.model) metaParts.push(item.model);
+      if (typeof item.costUsd === "number" && item.costUsd > 0) metaParts.push("$" + item.costUsd.toFixed(4));
+      if (Array.isArray(item.toolsUsed) && item.toolsUsed.length > 0) {
+        metaParts.push(item.toolsUsed.length + (item.toolsUsed.length === 1 ? " tool" : " tools"));
+      }
+      if (item.branchRef) metaParts.push("branch: " + item.branchRef);
+      if (metaParts.length > 0) {
+        const metaDiv = document.createElement("div");
+        metaDiv.className = "dj-turn-meta mono small muted";
+        metaDiv.textContent = metaParts.join(" · ");
+        art.appendChild(metaDiv);
+      }
+      container.appendChild(art);
+    }
+    container.scrollTop = container.scrollHeight;
+  }
+
   document.querySelectorAll("[data-djinn-steer-form]").forEach((form) => {
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -237,13 +289,58 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
       const msg = form.querySelector("[data-msg]");
       const body = bodyEl ? bodyEl.value.trim() : "";
       if (!target || !body) { setMsg(msg, "Select a target and write a message.", "err"); return; }
+
+      const panel = form.closest(".panel");
+      const threadEl = panel ? panel.querySelector("[data-djinn-thread]") : null;
+      const beforeRes = await fetch("/v2/djinns/" + encodeURIComponent(target) + "/thread?limit=50").catch(() => null);
+      const beforeJson = beforeRes && beforeRes.ok ? await beforeRes.json().catch(() => null) : null;
+      const prevDjinnCount = beforeJson && Array.isArray(beforeJson.messages)
+        ? beforeJson.messages.filter((m) => m.role === "djinn").length
+        : 0;
+
       const out = await apiJson("/v2/djinns/" + encodeURIComponent(target) + "/messages", "POST", {
         body,
         branchRef: branchEl && branchEl.value.trim() ? branchEl.value.trim() : null,
       });
       if (!out.ok) { setMsg(msg, out.json.error || ("HTTP " + out.status), "err"); return; }
       if (bodyEl) bodyEl.value = "";
-      setMsg(msg, "Delivered to Djinn mailbox (id: " + (out.json.messageId || "ok") + ").", "ok");
+      setMsg(msg, "Master Djinn is thinking...", "ok");
+
+      if (threadEl) {
+        const optimistic = beforeJson && Array.isArray(beforeJson.messages) ? beforeJson.messages.slice() : [];
+        optimistic.push({
+          role: "operator",
+          zone: "trusted",
+          body,
+          branchRef: branchEl && branchEl.value.trim() ? branchEl.value.trim() : null,
+          createdAt: new Date().toISOString(),
+        });
+        renderThreadItems(threadEl, optimistic);
+        const thinking = document.createElement("div");
+        thinking.className = "dj-turn dj-turn-djinn dj-thinking small";
+        thinking.textContent = "Master Djinn is thinking...";
+        threadEl.appendChild(thinking);
+        threadEl.scrollTop = threadEl.scrollHeight;
+      }
+
+      const deadline = Date.now() + 45000;
+      const poll = async () => {
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 800));
+          const res = await fetch("/v2/djinns/" + encodeURIComponent(target) + "/thread?limit=50").catch(() => null);
+          if (!res || !res.ok) continue;
+          const data = await res.json().catch(() => null);
+          if (!data || !Array.isArray(data.messages)) continue;
+          const djinnCount = data.messages.filter((m) => m.role === "djinn").length;
+          if (djinnCount > prevDjinnCount) {
+            if (threadEl) renderThreadItems(threadEl, data.messages);
+            setMsg(msg, "Reply received.", "ok");
+            return;
+          }
+        }
+        setMsg(msg, "Message delivered. Reload to check for delayed replies.", "ok");
+      };
+      void poll();
     });
   });
 

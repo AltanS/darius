@@ -26,6 +26,7 @@ export interface WorkerSocket {
 export interface WorkerConnection {
   readonly workerId: string;
   readonly drivers: readonly IsolationDriver[];
+  readonly repos: readonly string[];
   readonly socket: WorkerSocket;
   lastHeartbeatMs: number;
 }
@@ -78,9 +79,11 @@ export class WorkerHub {
           this.socketToWorkerId.delete(prev.socket);
           prev.socket.close(1000, "replaced by reconnect");
         }
+        const repos = frame.repos ?? [];
         const conn: WorkerConnection = {
           workerId: frame.workerId,
           drivers: frame.drivers,
+          repos,
           socket,
           lastHeartbeatMs: now.getTime(),
         };
@@ -90,6 +93,7 @@ export class WorkerHub {
           id: frame.workerId,
           name: frame.workerId,
           drivers: frame.drivers,
+          repos,
           status: "online",
           protocolVersion: frame.protocolVersion,
           lastHeartbeatAt: nowIso,
@@ -218,17 +222,36 @@ export class WorkerHub {
     }
   }
 
-  /** Pick an online connected worker that advertises the requested isolation driver. */
-  selectWorkerForDriver(driver: IsolationDriver): WorkerConnection | null {
+  /**
+   * Pick an online connected worker that advertises the requested isolation driver
+   * and satisfies repo-affinity routing for `workspaceSlug` when provided.
+   */
+  selectWorkerForDriver(driver: IsolationDriver, workspaceSlug?: string): WorkerConnection | null {
+    const capable: WorkerConnection[] = [];
     for (const conn of this.byWorkerId.values()) {
-      if (conn.drivers.includes(driver)) return conn;
+      if (conn.drivers.includes(driver)) capable.push(conn);
     }
-    return null;
+    if (capable.length === 0) return null;
+    if (workspaceSlug === undefined || workspaceSlug.trim().length === 0) {
+      return capable[0] ?? null;
+    }
+
+    const norm = workspaceSlug.trim().toLowerCase();
+    // 1. Prefer a worker that explicitly advertises this repo slug.
+    const exact = capable.find((c) => c.repos.some((r) => r.trim().toLowerCase() === norm));
+    if (exact !== undefined) return exact;
+
+    // 2. Fallback to a generic/legacy worker (empty repos) only if one is online.
+    // If all capable workers advertise non-empty repos and none matches, refuse to misroute!
+    const generic = capable.find((c) => c.repos.length === 0);
+    return generic ?? null;
   }
 
   /** Dispatch a queued or resumable run to a capable online worker. */
   dispatchRun(run: RunRecord, nowIso: string = new Date().toISOString()): WorkerConnection | null {
-    const conn = this.selectWorkerForDriver(run.isolation);
+    const ws = this.store.getWorkspace(run.workspaceId);
+    const wsSlug = ws?.slug ?? run.workspaceId;
+    const conn = this.selectWorkerForDriver(run.isolation, wsSlug);
     if (conn === null) return null;
     this.store.updateRun(run.id, { workerId: conn.workerId, status: "running" });
     if (this.store.getDjinn(run.djinnId) !== null) {

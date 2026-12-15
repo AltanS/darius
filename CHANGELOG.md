@@ -2,6 +2,20 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.170.0] - 2026-12-15
+
+Rollout: live speakable Master Djinn runner, durable conversation thread UI and console support, Control Plane LLM proxy, and repo-affinity worker routing.
+
+### Added
+
+- **Live Master Djinn runner (`src/v2/control-plane/djinn-runner.ts`, `src/v2/worker/providers.ts`).** Wakes workspace Master Djinns on incoming messages with per-Djinn serialization, Option A fail-closed model resolution, daily spend cap enforcement, in-memory key decryption, native tool calling across Gemini/Anthropic/OpenAI/OpenRouter, and safe workspace tools (`list_milestones`, `get_milestone`, `query_memory`, `list_candles`, `light_candle`, `list_workers`, `list_jobs`, `handoff_branch`). Persists every reply as an immutable `djinn.reply` event in the `untrusted` zone.
+- **Durable Djinn conversation thread (`GET /v2/djinns/:idOrWorkspace/thread`, `src/v2/web/views.ts`, `client.ts`, `styles.ts`, `src/v2/console/`).** Renders operator and Master Djinn turns with live polling in Workspace Overview, Workspace Djinns, and Fleet Djinns Desk, and adds `/djinn thread` plus live reply polling to `darius console`.
+- **Control Plane LLM proxy and repo-affinity worker routing (`POST /v2/worker/llm-step`, `sql/v2/004_worker_repos.sql`, `src/v2/worker/proxy-provider.ts`, `src/v2/worker/repos.ts`).** Proxies worker model turns through the Control Plane so decrypted API keys never leave Control Plane memory, discovers local worker repositories via `DARIUS_WORKER_REPOS` and `.darius.toml` roots, and routes dispatched runs strictly to matching-repo workers.
+
+### Fixed
+
+- **Workspace slug resolution for Djinn endpoints (`src/v2/control-plane/http.ts`).** Resolves workspace slugs and IDs before ensuring Master Djinns or spawning Task Djinns so slug-addressed requests never create duplicate Djinns. Allows `HEAD` as an optional default `baseCommitSha` on branch handoffs while preserving protected branch validation.
+
 ## [0.169.3] - 2026-12-15
 
 Rollout: final CSS cascade and prose polish pass for the Lut Gholein v2 web UI.

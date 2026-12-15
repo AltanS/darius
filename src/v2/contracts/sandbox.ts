@@ -119,8 +119,8 @@ export function validateBranchHandoff(handoff: GitBranchHandoff): ParseResult<Gi
   if (handoff.source === "djinn" && !branch.startsWith("darius/")) {
     return err("djinn-owned branches must start with 'darius/'");
   }
-  if (!COMMIT_SHA_RE.test(handoff.baseCommitSha)) {
-    return err("baseCommitSha must be a 7 to 40 character lowercase hex commit SHA");
+  if (handoff.baseCommitSha !== "HEAD" && !COMMIT_SHA_RE.test(handoff.baseCommitSha)) {
+    return err("baseCommitSha must be 'HEAD' or a 7 to 40 character lowercase hex commit SHA");
   }
   return ok(handoff);
 }
