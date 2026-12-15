@@ -30,6 +30,7 @@ import { connectWorkerWebSocket, type WorkerWsClient } from "./ws-client.ts";
 
 export interface WorkerJobPlan {
   readonly prompt: string;
+  readonly systemPrompt?: string;
   readonly repoPath: string;
   readonly repoSlug: string;
   readonly checkCommand?: readonly string[];
@@ -51,12 +52,17 @@ export interface WorkerDaemonConfig {
     readonly runId: string;
     readonly workspaceId: string;
     readonly djinnId: string;
+    readonly requestedModel?: string | null;
   }) => PiModelProvider;
   readonly resolveJobPlan: (opts: {
     readonly runId: string;
     readonly djinnId: string;
     readonly workspaceId: string;
+    readonly repoSlug?: string;
     readonly branchRef: string | null;
+    readonly prompt?: string;
+    readonly checkCommand?: readonly string[];
+    readonly requestedModel?: string | null;
   }) => WorkerJobPlan;
   readonly heartbeatIntervalMs?: number;
   readonly onWelcome?: () => void;
@@ -201,6 +207,10 @@ export class WorkerDaemon {
     readonly workspaceId: string;
     readonly driver: IsolationDriver;
     readonly branchRef: string | null;
+    readonly repoSlug?: string;
+    readonly prompt?: string;
+    readonly checkCommand?: readonly string[];
+    readonly requestedModel?: string | null;
   }): Promise<void> {
     const state: ActiveRunState = {
       runId: frame.runId,
@@ -219,7 +229,11 @@ export class WorkerDaemon {
         runId: frame.runId,
         djinnId: frame.djinnId,
         workspaceId: frame.workspaceId,
+        repoSlug: frame.repoSlug,
         branchRef: frame.branchRef,
+        prompt: frame.prompt,
+        checkCommand: frame.checkCommand,
+        requestedModel: frame.requestedModel,
       });
 
       const branchRef = frame.branchRef ?? `darius/run-${frame.runId}`;
@@ -250,12 +264,14 @@ export class WorkerDaemon {
                 runId: frame.runId,
                 workspaceId: frame.workspaceId,
                 djinnId: frame.djinnId,
+                requestedModel: frame.requestedModel,
               })
             : this.cfg.provider;
         const result = await runPiJob({
           runId: frame.runId,
           djinnId: frame.djinnId,
           prompt: plan.prompt,
+          systemPrompt: plan.systemPrompt,
           sandbox,
           provider,
           checkCommand: plan.checkCommand,

@@ -98,6 +98,7 @@ test("buildOciRunArgs enforces network=none, ro /nix/store, zero host $HOME, ro 
     assert.ok(args.includes("--cap-drop=ALL"));
     assert.ok(args.includes("/nix/store:/nix/store:ro"));
     assert.ok(args.includes("HOME=/work/home"));
+    assert.ok(args.includes("/workspace/demo-app"));
     assert.ok(args.includes(`${lease.worktreePath}/.git:/workspace/demo-app/.git:ro`));
     assert.ok(args.includes("/tmp/proxy.sock:/run/darius/proxy.sock:rw"));
 
@@ -106,7 +107,7 @@ test("buildOciRunArgs enforces network=none, ro /nix/store, zero host $HOME, ro 
       buildOciRunArgs({ ...spec, networkMode: "proxy_rw" }, { image: "ghcr.io/example/darius-box:latest" }),
     );
 
-    // Driver delegates exec and blocks writes into .git.
+    // Driver delegates exec and blocks writes into .git or outside mount root.
     const captured: string[][] = [];
     const driver = createOciSandboxDriver({
       image: "ghcr.io/example/darius-box:latest",
@@ -123,6 +124,16 @@ test("buildOciRunArgs enforces network=none, ro /nix/store, zero host $HOME, ro 
 
     await handle.writeFile("/workspace/demo-app/out.txt", new TextEncoder().encode("safe"));
     assert.equal(readFileSync(join(lease.worktreePath, "out.txt"), "utf8"), "safe");
+    await handle.writeFile("rel.txt", new TextEncoder().encode("relative-ok"));
+    assert.equal(readFileSync(join(lease.worktreePath, "rel.txt"), "utf8"), "relative-ok");
+    await assert.rejects(
+      handle.writeFile("/etc/passwd", new TextEncoder().encode("nope")),
+      /escapes mount root/,
+    );
+    await assert.rejects(
+      handle.writeFile("../escape.txt", new TextEncoder().encode("nope")),
+      /escapes mount root/,
+    );
     await assert.rejects(
       handle.writeFile("/workspace/demo-app/.git/HEAD", new TextEncoder().encode("pwn")),
       /cannot write \.git/,

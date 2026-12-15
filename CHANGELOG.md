@@ -2,6 +2,21 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.172.0] - 2026-12-16
+
+Rollout: end-to-end sandboxed Task Djinn branch execution over the Control Plane LLM proxy and rootless OCI worker runtime.
+
+### Added
+
+- **Rich `job.dispatch` execution context (`src/v2/contracts/worker-ws.ts`, `src/v2/control-plane/worker-hub.ts`, `src/v2/control-plane/http.ts`, `djinn-runner.ts`).** Persists handoff instructions (`note` / `instructions`) onto spawned Task Djinns and carries `repoSlug`, `prompt`, `checkCommand`, and `requestedModel` on `job.dispatch` frames.
+- **Native sandbox tool declarations in Pi runtime (`src/v2/worker/pi-runtime.ts`).** Exports `SANDBOX_TOOL_DEFS` (`sandbox_exec`, `sandbox_read_file`, `sandbox_write_file`), passes tool declarations and optional system prompts to every provider turn, preserves `toolCalls` / `toolCallId` / `toolName` across multi-turn loops, and returns structured tool errors instead of crashing runs.
+- **Task Djinn completion replies and dashboard visibility (`src/v2/control-plane/worker-hub.ts`, `src/v2/control-plane/http.ts`, `src/v2/contracts/api.ts`, `src/v2/web/views.ts`).** Appends immutable `djinn.reply` events on `run.completed` and `run.failed`, and displays Task Djinn branch refs, short commit SHAs, and completion summaries in the Workspace Djinns roster and Djinns desk.
+
+### Fixed
+
+- **Control Plane LLM proxy multi-turn tool fidelity (`src/v2/worker/proxy-provider.ts`, `src/v2/control-plane/http.ts`).** Preserves `toolCalls` and Gemini `thoughtSignature` values across `/v2/worker/llm-step` request and response payloads so sandboxed Task Djinns complete multi-turn tool loops with zero raw API keys on worker hosts.
+- **Rootless OCI worker execution and repo-slug resolution (`src/v2/worker/oci-driver.ts`, `src/v2/worker/daemon.ts`, `src/v2/worker/main.ts`).** Preserves required host runtime variables (`HOME`, `XDG_RUNTIME_DIR`) when spawning `podman` while keeping the container sealed (`--network=none`, `-e HOME=/work/home`, `--tmpfs /work/home`, read-only `.git`), sets container workdir to `/workspace/<repoSlug>`, supports relative sandbox file paths with strict mount-escape checks, defaults the OCI image to `docker.io/oven/bun:1`, and resolves local worker repo paths by `repoSlug`.
+
 ## [0.171.0] - 2026-12-15
 
 Rollout: redesigned Workspace Overview, First-Djinn onboarding, and dedicated Lut Gholein Djinn chat composer.

@@ -30,6 +30,7 @@ import { decryptVaultSecret, type AuthConfig } from "./auth.ts";
 import { lightCandle } from "./candles.ts";
 import {
   drainDjinnMailbox,
+  enqueueDjinnMessage,
   spawnTaskDjinn,
   transitionDjinnStatus,
 } from "./djinn-engine.ts";
@@ -437,6 +438,19 @@ async function executeMasterTool(
       handoff: checked.value,
       nowIso,
     });
+    const instructions = isNonEmptyString(call.input.instructions) ? call.input.instructions.trim() : "";
+    if (instructions.length > 0) {
+      enqueueDjinnMessage(store, {
+        djinnId: task.id,
+        senderKind: "master_djinn",
+        senderId: djinn.id,
+        zone: "untrusted",
+        isHumanOperator: false,
+        body: instructions,
+        branchRef: task.branchRef,
+        nowIso,
+      });
+    }
     const ws = store.getWorkspace(workspaceId);
     const run = store.createRun({
       id: `run_${randomUUID().slice(0, 12)}`,

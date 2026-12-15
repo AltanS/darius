@@ -66,7 +66,7 @@ import type {
   WorklogThreadRecord,
   WorkspaceRecord,
 } from "./store.ts";
-import type { PiModelProvider, PiToolDefinition, PiTurnMessage } from "../worker/pi-runtime.ts";
+import type { PiModelProvider, PiToolCall, PiToolDefinition, PiTurnMessage } from "../worker/pi-runtime.ts";
 import { createPiModelProvider } from "../worker/providers.ts";
 import {
   createStoreMemoryBackend,
@@ -249,9 +249,20 @@ function requireAuth(
 
 function buildDashboard(store: ControlPlaneStore): DashboardSnapshot {
   const runs = store.listRuns();
+  const events = store.listEventsSince(0);
+  const latestReplyByDjinn = new Map<string, string>();
+  for (const ev of events) {
+    if (ev.kind === "djinn.reply" && ev.djinn_id !== null && isString(ev.payload.body)) {
+      latestReplyByDjinn.set(ev.djinn_id, ev.payload.body);
+    }
+  }
+
   const djinns: DashboardDjinnSummary[] = store.listDjinns().map((d) => {
-    const active = runs.find((r) => r.djinnId === d.id && (r.status === "running" || r.status === "waiting_approval" || r.status === "waiting_human"));
-    const spendToday = runs.filter((r) => r.djinnId === d.id).reduce((acc, r) => acc + r.costUsd, 0);
+    const djinnRuns = runs.filter((r) => r.djinnId === d.id);
+    const active = djinnRuns.find((r) => r.status === "running" || r.status === "waiting_approval" || r.status === "waiting_human");
+    const latestRun = djinnRuns[djinnRuns.length - 1] ?? null;
+    const spendToday = djinnRuns.reduce((acc, r) => acc + r.costUsd, 0);
+    const replySummary = latestReplyByDjinn.get(d.id) ?? latestRun?.failureReason ?? null;
     return {
       id: d.id,
       workspaceId: d.workspaceId,
@@ -263,6 +274,10 @@ function buildDashboard(store: ControlPlaneStore): DashboardSnapshot {
       pendingMessages: store.listPendingMessages(d.id).length,
       activeRunId: active?.id ?? null,
       spendTodayUsd: spendToday,
+      branchRef: d.branchRef ?? latestRun?.branchRef ?? null,
+      latestCommitSha: latestRun?.commitSha ?? null,
+      lastSummary: replySummary,
+      lastRunStatus: latestRun?.status ?? null,
     };
   });
 
@@ -471,7 +486,31 @@ export async function handleControlPlaneRequest(
     });
     if (!checked.ok) return jsonError(400, checked.error);
     const nowIso = new Date().toISOString();
-    const task = spawnTaskDjinn(deps.store, { workspaceId: wsId, title: rec.title, handoff: checked.value, nowIso });
+    const requestedModel = isNonEmptyString(rec.model) ? rec.model.trim() : null;
+    const task = spawnTaskDjinn(deps.store, {
+      workspaceId: wsId,
+      title: rec.title,
+      model: requestedModel,
+      handoff: checked.value,
+      nowIso,
+    });
+    const rawNote = isNonEmptyString(rec.instructions)
+      ? rec.instructions.trim()
+      : isNonEmptyString(rec.note)
+        ? rec.note.trim()
+        : "";
+    if (rawNote.length > 0) {
+      enqueueDjinnMessage(deps.store, {
+        djinnId: task.id,
+        senderKind: principal.isHumanSession ? "operator" : "mcp",
+        senderId: principal.actorId,
+        zone: principal.isHumanSession ? "trusted" : "untrusted",
+        isHumanOperator: principal.isHumanSession,
+        body: rawNote,
+        branchRef: task.branchRef,
+        nowIso,
+      });
+    }
     const run = deps.store.createRun({
       id: `run_${randomUUID().slice(0, 12)}`,
       workspaceId: wsId,
@@ -575,9 +614,30 @@ export async function handleControlPlaneRequest(
       if (rawMsg.role !== "system" && rawMsg.role !== "user" && rawMsg.role !== "assistant" && rawMsg.role !== "tool") {
         continue;
       }
+      let parsedCalls: PiToolCall[] | undefined;
+      if (Array.isArray(rawMsg.toolCalls) && rawMsg.toolCalls.length > 0) {
+        parsedCalls = [];
+        for (const rawCall of rawMsg.toolCalls) {
+          if (!isJsonRecord(rawCall) || !isString(rawCall.id) || !isString(rawCall.name)) continue;
+          const entry: PiToolCall = isString(rawCall.thoughtSignature)
+            ? {
+                id: rawCall.id,
+                name: rawCall.name,
+                input: isJsonRecord(rawCall.input) ? rawCall.input : {},
+                thoughtSignature: rawCall.thoughtSignature,
+              }
+            : {
+                id: rawCall.id,
+                name: rawCall.name,
+                input: isJsonRecord(rawCall.input) ? rawCall.input : {},
+              };
+          parsedCalls.push(entry);
+        }
+      }
       messages.push({
         role: rawMsg.role,
         content: rawMsg.content,
+        toolCalls: parsedCalls !== undefined && parsedCalls.length > 0 ? parsedCalls : undefined,
         toolCallId: isString(rawMsg.toolCallId) ? rawMsg.toolCallId : undefined,
         toolName: isString(rawMsg.toolName) ? rawMsg.toolName : undefined,
       });
@@ -600,6 +660,12 @@ export async function handleControlPlaneRequest(
 
     const output = await provider.step(messages, tools);
     deps.store.updateRun(run.id, { costUsd: run.costUsd + output.costUsd });
+    const serializedCalls: JsonValue[] = output.toolCalls.map((c): JsonValue => {
+      if (c.thoughtSignature !== undefined) {
+        return { id: c.id, name: c.name, input: c.input, thoughtSignature: c.thoughtSignature };
+      }
+      return { id: c.id, name: c.name, input: c.input };
+    });
     return {
       status: 200,
       body: {
@@ -608,7 +674,7 @@ export async function handleControlPlaneRequest(
         model: selection.model,
         output: {
           assistantText: output.assistantText,
-          toolCalls: output.toolCalls.map((c) => ({ id: c.id, name: c.name, input: c.input })),
+          toolCalls: serializedCalls,
           done: output.done,
           costUsd: output.costUsd,
           inputTokens: output.inputTokens,

@@ -36,6 +36,8 @@ export function buildOciRunArgs(spec: SandboxSpec, opts: OciDriverOptions): read
   const checked = validateSandboxSpec(spec);
   if (!checked.ok) throw new Error(checked.error);
 
+  const primarySlug = spec.mounts[0]?.repoSlug;
+  const workDir = primarySlug !== undefined && primarySlug.length > 0 ? `/workspace/${primarySlug}` : "/workspace";
   const args: string[] = [
     "run",
     "--rm",
@@ -51,7 +53,7 @@ export function buildOciRunArgs(spec: SandboxSpec, opts: OciDriverOptions): read
     "-e",
     "TERM=dumb",
     "-w",
-    "/workspace",
+    workDir,
   ];
 
   const useNix = opts.mountNixStore ?? existsSync("/nix/store");
@@ -78,14 +80,32 @@ export function buildOciRunArgs(spec: SandboxSpec, opts: OciDriverOptions): read
   return args;
 }
 
-function defaultExecRunner(bin: string, args: readonly string[], timeoutMs: number, cwd?: string): Promise<ExecResult> {
+function buildHostRuntimeEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    NO_COLOR: "1",
+  };
+  for (const key of ["HOME", "XDG_RUNTIME_DIR", "USER", "TMPDIR", "DBUS_SESSION_BUS_ADDRESS", "CONTAINER_HOST"] as const) {
+    const val = process.env[key];
+    if (val !== undefined && val.length > 0) env[key] = val;
+  }
+  return env;
+}
+
+function defaultExecRunner(
+  bin: string,
+  args: readonly string[],
+  timeoutMs: number,
+  cwd?: string,
+  envOverride?: NodeJS.ProcessEnv,
+): Promise<ExecResult> {
   const started = Date.now();
   const { promise, resolve: resolvePromise } = Promise.withResolvers<ExecResult>();
 
   const child = spawn(bin, [...args], {
     cwd,
     stdio: ["ignore", "pipe", "pipe"],
-    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: "/work/home", NO_COLOR: "1" },
+    env: envOverride ?? { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: "/work/home", NO_COLOR: "1" },
   });
   const outChunks: Buffer[] = [];
   const errChunks: Buffer[] = [];
@@ -130,14 +150,26 @@ function defaultExecRunner(bin: string, args: readonly string[], timeoutMs: numb
 }
 
 function resolveMountPath(spec: SandboxSpec, sandboxPath: string): string {
-  const normalized = sandboxPath.replace(/^\/workspace\//u, "");
-  const slash = normalized.indexOf("/");
-  const slug = slash === -1 ? normalized : normalized.slice(0, slash);
-  const rel = slash === -1 ? "" : normalized.slice(slash + 1);
-  const mount = spec.mounts.find((m) => m.repoSlug === slug) ?? spec.mounts[0];
+  const trimmed = sandboxPath.trim();
+  let mount = spec.mounts[0];
+  let rel = trimmed;
+  if (trimmed.startsWith("/workspace/")) {
+    const normalized = trimmed.slice("/workspace/".length);
+    const slash = normalized.indexOf("/");
+    const slug = slash === -1 ? normalized : normalized.slice(0, slash);
+    const matched = spec.mounts.find((m) => m.repoSlug === slug);
+    if (matched !== undefined) {
+      mount = matched;
+      rel = slash === -1 ? "" : normalized.slice(slash + 1);
+    } else {
+      rel = normalized;
+    }
+  } else if (trimmed.startsWith("/")) {
+    throw new Error(`sandbox path escapes mount root: ${sandboxPath}`);
+  }
   if (mount === undefined) throw new Error(`no mount matches sandbox path: ${sandboxPath}`);
-  const target = resolve(mount.worktreePath, rel);
   const root = resolve(mount.worktreePath);
+  const target = resolve(root, rel);
   if (target !== root && !target.startsWith(`${root}/`)) {
     throw new Error(`sandbox path escapes mount root: ${sandboxPath}`);
   }
@@ -147,7 +179,9 @@ function resolveMountPath(spec: SandboxSpec, sandboxPath: string): string {
 /** Rootless OCI (`podman`) implementation of `SandboxDriver` (`kind: "container"`). */
 export function createOciSandboxDriver(opts: OciDriverOptions): SandboxDriver {
   const runtimeBin = opts.runtimeBin ?? "podman";
-  const runner = opts.execRunner ?? ((bin, args, ms) => defaultExecRunner(bin, args, ms));
+  const runner =
+    opts.execRunner ??
+    ((bin, args, ms) => defaultExecRunner(bin, args, ms, undefined, buildHostRuntimeEnv()));
 
   return {
     kind: "container",
@@ -159,7 +193,10 @@ export function createOciSandboxDriver(opts: OciDriverOptions): SandboxDriver {
         async exec(cmd: readonly string[], execOpts?: ExecOpts): Promise<ExecResult> {
           if (destroyed) throw new Error("sandbox already destroyed");
           const timeoutMs = execOpts?.timeoutMs ?? spec.wallTimeoutMs;
-          const runArgs = [...baseArgs, ...cmd];
+          const runArgs =
+            execOpts?.cwd !== undefined && execOpts.cwd.length > 0
+              ? [...baseArgs.slice(0, -1), "-w", execOpts.cwd, baseArgs[baseArgs.length - 1] ?? opts.image, ...cmd]
+              : [...baseArgs, ...cmd];
           return runner(runtimeBin, runArgs, timeoutMs);
         },
         async readFile(path: string): Promise<Uint8Array> {

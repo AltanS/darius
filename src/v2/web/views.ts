@@ -257,6 +257,14 @@ function renderDjinnRosterCompact(
       const title = resolveDjinnDisplayTitle(d, wsNameMap);
       const subParts = [d.role, d.harness];
       if (d.model !== null && d.model.length > 0) subParts.push(d.model);
+      const branchHtml =
+        d.branchRef !== undefined && d.branchRef !== null && d.branchRef.length > 0
+          ? `<div class="dj-roster-meta mono small muted"><span>${renderIcon("branch", 12, "ico")} ${escapeHtml(d.branchRef)}${d.latestCommitSha !== undefined && d.latestCommitSha !== null && d.latestCommitSha.length > 0 ? ` · ${escapeHtml(d.latestCommitSha.slice(0, 8))}` : ""}</span></div>`
+          : "";
+      const summaryHtml =
+        d.role === "task" && d.lastSummary !== undefined && d.lastSummary !== null && d.lastSummary.trim().length > 0
+          ? `<p class="small muted mt-6 mb-0">${escapeHtml(d.lastSummary.slice(0, 160))}${d.lastSummary.length > 160 ? "..." : ""}</p>`
+          : "";
       return `<div class="dj-roster-item">
         <div class="dj-roster-top">
           <span class="cell-entity">${renderIcon("djinn", 14, "ico")}<span>${escapeHtml(title)}</span></span>
@@ -266,6 +274,8 @@ function renderDjinnRosterCompact(
           <span>${escapeHtml(subParts.join(" · "))}</span>
           <span>$${d.spendTodayUsd.toFixed(2)} today</span>
         </div>
+        ${branchHtml}
+        ${summaryHtml}
       </div>`;
     })
     .join("");
@@ -333,10 +343,14 @@ function renderDjinnTable(
     .map((d) => {
       const slug = wsSlugMap.get(d.workspaceId) ?? d.workspaceId;
       const displayTitle = resolveDjinnDisplayTitle(d, wsNameMap);
+      const branchLine =
+        d.branchRef !== undefined && d.branchRef !== null && d.branchRef.length > 0
+          ? ` · ${d.branchRef}${d.latestCommitSha !== undefined && d.latestCommitSha !== null && d.latestCommitSha.length > 0 ? ` (${d.latestCommitSha.slice(0, 7)})` : ""}`
+          : "";
       return `<tr>
         <td class="cell-primary">
           <div class="cell-entity">${renderIcon("djinn", 15, "ico")}<a href="/v2/ui/w/${encodeURIComponent(slug)}?tab=djinns">${escapeHtml(displayTitle)}</a></div>
-          <div class="mono muted small">${escapeHtml(d.role)} · ${escapeHtml(slug)}</div>
+          <div class="mono muted small">${escapeHtml(d.role)} · ${escapeHtml(slug)}${escapeHtml(branchLine)}</div>
         </td>
         <td data-label="State">${renderStateMark(d.status)}</td>
         <td data-label="Runtime" class="mono small">${escapeHtml(d.harness)}${d.model === null ? "" : ` / ${escapeHtml(d.model)}`}</td>

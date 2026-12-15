@@ -34,9 +34,17 @@ export function wsUrlToHttpBase(wsUrl: string): string {
   return parsed.toString().replace(/\/+$/u, "");
 }
 
+interface ProxyToolCallPayload {
+  id: string;
+  name: string;
+  input: Record<string, JsonValue>;
+  thoughtSignature?: string;
+}
+
 interface ProxyStepMessage {
   role: string;
   content: string;
+  toolCalls?: readonly ProxyToolCallPayload[];
   toolCallId?: string;
   toolName?: string;
 }
@@ -67,6 +75,13 @@ export function createControlPlaneProxyProvider(opts: ControlPlaneProxyProviderO
           role: m.role,
           content: m.content,
         };
+        if (m.toolCalls !== undefined && m.toolCalls.length > 0) {
+          entry.toolCalls = m.toolCalls.map((c) => {
+            const call: ProxyToolCallPayload = { id: c.id, name: c.name, input: c.input };
+            if (c.thoughtSignature !== undefined) call.thoughtSignature = c.thoughtSignature;
+            return call;
+          });
+        }
         if (m.toolCallId !== undefined) entry.toolCallId = m.toolCallId;
         if (m.toolName !== undefined) entry.toolName = m.toolName;
         return entry;
@@ -104,11 +119,19 @@ export function createControlPlaneProxyProvider(opts: ControlPlaneProxyProviderO
       const toolCalls: PiToolCall[] = [];
       for (const c of rawCalls) {
         if (!isJsonRecord(c) || !isString(c.id) || !isString(c.name)) continue;
-        toolCalls.push({
-          id: c.id,
-          name: c.name,
-          input: isJsonRecord(c.input) ? c.input : {},
-        });
+        const parsedCall: PiToolCall = isString(c.thoughtSignature)
+          ? {
+              id: c.id,
+              name: c.name,
+              input: isJsonRecord(c.input) ? c.input : {},
+              thoughtSignature: c.thoughtSignature,
+            }
+          : {
+              id: c.id,
+              name: c.name,
+              input: isJsonRecord(c.input) ? c.input : {},
+            };
+        toolCalls.push(parsedCall);
       }
 
       return {

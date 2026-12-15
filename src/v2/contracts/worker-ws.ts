@@ -62,6 +62,63 @@ export type WorkerToControlFrame =
       readonly summary: string;
     };
 
+export interface JobDispatchFrame {
+  readonly type: "job.dispatch";
+  readonly runId: string;
+  readonly djinnId: string;
+  readonly workspaceId: string;
+  readonly idempotencyKey: string;
+  readonly driver: IsolationDriver;
+  readonly branchRef: string | null;
+  readonly repoSlug?: string;
+  readonly prompt?: string;
+  readonly checkCommand?: readonly string[];
+  readonly requestedModel?: string | null;
+}
+
+interface MutableJobDispatchFrame {
+  type: "job.dispatch";
+  runId: string;
+  djinnId: string;
+  workspaceId: string;
+  idempotencyKey: string;
+  driver: IsolationDriver;
+  branchRef: string | null;
+  repoSlug?: string;
+  prompt?: string;
+  checkCommand?: readonly string[];
+  requestedModel?: string | null;
+}
+
+/** Build a validated `job.dispatch` frame omitting unset optional fields cleanly. */
+export function buildJobDispatchFrame(input: {
+  readonly runId: string;
+  readonly djinnId: string;
+  readonly workspaceId: string;
+  readonly idempotencyKey: string;
+  readonly driver: IsolationDriver;
+  readonly branchRef: string | null;
+  readonly repoSlug?: string;
+  readonly prompt?: string;
+  readonly checkCommand?: readonly string[];
+  readonly requestedModel?: string | null;
+}): JobDispatchFrame {
+  const frame: MutableJobDispatchFrame = {
+    type: "job.dispatch",
+    runId: input.runId,
+    djinnId: input.djinnId,
+    workspaceId: input.workspaceId,
+    idempotencyKey: input.idempotencyKey,
+    driver: input.driver,
+    branchRef: input.branchRef,
+  };
+  if (input.repoSlug !== undefined) frame.repoSlug = input.repoSlug;
+  if (input.prompt !== undefined) frame.prompt = input.prompt;
+  if (input.checkCommand !== undefined) frame.checkCommand = input.checkCommand;
+  if (input.requestedModel !== undefined) frame.requestedModel = input.requestedModel;
+  return frame;
+}
+
 export type ControlToWorkerFrame =
   | {
       readonly type: "control.welcome";
@@ -72,15 +129,7 @@ export type ControlToWorkerFrame =
       readonly type: "control.pong";
       readonly receivedAt: string;
     }
-  | {
-      readonly type: "job.dispatch";
-      readonly runId: string;
-      readonly djinnId: string;
-      readonly workspaceId: string;
-      readonly idempotencyKey: string;
-      readonly driver: IsolationDriver;
-      readonly branchRef: string | null;
-    }
+  | JobDispatchFrame
   | {
       readonly type: "job.cancel";
       readonly runId: string;
@@ -226,15 +275,30 @@ export function parseControlFrameJson(raw: string): ParseResult<ControlToWorkerF
       if (rec.driver !== "container" && rec.driver !== "microvm") return err("driver must be 'container' or 'microvm'");
       const branch = rec.branchRef;
       if (branch !== undefined && branch !== null && !isNonEmptyString(branch)) return err("branchRef must be a non-empty string or null");
-      return ok({
-        type: "job.dispatch",
-        runId: rec.runId,
-        djinnId: rec.djinnId,
-        workspaceId: rec.workspaceId,
-        idempotencyKey: rec.idempotencyKey,
-        driver: rec.driver,
-        branchRef: branch ?? null,
-      });
+      const rawRepoSlug = rec.repoSlug;
+      if (rawRepoSlug !== undefined && !isNonEmptyString(rawRepoSlug)) return err("repoSlug must be a non-empty string when provided");
+      const rawPrompt = rec.prompt;
+      if (rawPrompt !== undefined && !isString(rawPrompt)) return err("prompt must be a string when provided");
+      const rawCheck = rec.checkCommand === undefined ? undefined : readStringArray(rec.checkCommand);
+      if (rec.checkCommand !== undefined && rawCheck === null) return err("checkCommand must be a string array when provided");
+      const rawModel = rec.requestedModel;
+      if (rawModel !== undefined && rawModel !== null && !isNonEmptyString(rawModel)) {
+        return err("requestedModel must be a non-empty string or null when provided");
+      }
+      return ok(
+        buildJobDispatchFrame({
+          runId: rec.runId,
+          djinnId: rec.djinnId,
+          workspaceId: rec.workspaceId,
+          idempotencyKey: rec.idempotencyKey,
+          driver: rec.driver,
+          branchRef: branch ?? null,
+          repoSlug: rawRepoSlug,
+          prompt: rawPrompt,
+          checkCommand: rawCheck ?? undefined,
+          requestedModel: rawModel,
+        }),
+      );
     }
     case "job.cancel": {
       if (!isNonEmptyString(rec.runId)) return err("runId must be non-empty");

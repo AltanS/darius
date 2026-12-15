@@ -31,7 +31,7 @@ export function parseWorkerEnv(env: Readonly<Record<string, string | undefined>>
     (env.DARIUS_CONTROL_PLANE_WS_URL ?? "ws://127.0.0.1:4747/v2/ws/worker").trim();
   const rawToken = env.DARIUS_WORKER_TOKEN?.trim() ?? "";
   const authToken = rawToken.length > 0 ? rawToken : null;
-  const ociImage = (env.DARIUS_OCI_IMAGE ?? "oven/bun:1-debian").trim();
+  const ociImage = (env.DARIUS_OCI_IMAGE ?? "docker.io/oven/bun:1").trim();
   const defaultRepoPath = (env.DARIUS_WORKER_REPO_PATH ?? process.cwd()).trim();
   const exitAfterWelcome = env.DARIUS_WORKER_EXIT_AFTER_WELCOME === "1";
 
@@ -117,20 +117,42 @@ async function runWorkerMain(): Promise<void> {
       provider: createNoopProvider(),
       providerFactory:
         cfg.authToken !== null
-          ? ({ runId, workspaceId }) =>
+          ? ({ runId, workspaceId, requestedModel }) =>
               createControlPlaneProxyProvider({
                 httpBaseUrl,
                 authToken: cfg.authToken ?? "",
                 runId,
                 workspaceId,
+                requestedModel: requestedModel ?? undefined,
               })
           : undefined,
       resolveJobPlan: (opts): WorkerJobPlan => {
-        const repoPath = discoveredRepos.bySlug.get(opts.workspaceId) ?? cfg.defaultRepoPath;
+        const slugCandidate = opts.repoSlug ?? opts.workspaceId;
+        const directPath = discoveredRepos.bySlug.get(slugCandidate) ?? discoveredRepos.bySlug.get(opts.workspaceId);
+        let matchedPath = directPath;
+        if (matchedPath === undefined) {
+          const norm = slugCandidate.trim().toLowerCase();
+          for (const [k, v] of discoveredRepos.bySlug.entries()) {
+            if (k.trim().toLowerCase() === norm) {
+              matchedPath = v;
+              break;
+            }
+          }
+        }
+        const repoPath = matchedPath ?? cfg.defaultRepoPath;
+        const repoSlug = opts.repoSlug ?? opts.workspaceId;
+        const branchNote = opts.branchRef ?? `darius/run-${opts.runId}`;
         return {
-          prompt: `Run ${opts.runId} for ${opts.workspaceId}`,
+          systemPrompt: [
+            `You are a sandboxed Task Djinn executing on repository '${repoSlug}' (mounted at /workspace/${repoSlug}) on branch '${branchNote}'.`,
+            "You have three sandbox tools: sandbox_read_file, sandbox_write_file, and sandbox_exec.",
+            "The sandbox runs with zero network access and zero host secrets. Any files you write inside the repo worktree are committed automatically outside the sandbox onto your branch when you finish.",
+            "Keep changes minimal, verify your work with sandbox_exec when useful, and return a concise plain summary of what you inspected or changed.",
+          ].join("\n"),
+          prompt: opts.prompt !== undefined && opts.prompt.trim().length > 0 ? opts.prompt : `Run ${opts.runId} for ${repoSlug}`,
           repoPath,
-          repoSlug: opts.workspaceId,
+          repoSlug,
+          checkCommand: opts.checkCommand,
         };
       },
       onWelcome: () => {

@@ -8,12 +8,13 @@
 
 import type { IsolationDriver } from "../contracts/events.ts";
 import {
+  buildJobDispatchFrame,
   parseWorkerFrameJson,
   WS_HEARTBEAT_INTERVAL_MS,
   WS_PROTOCOL_VERSION,
   type ControlToWorkerFrame,
 } from "../contracts/worker-ws.ts";
-import { transitionDjinnStatus } from "./djinn-engine.ts";
+import { drainDjinnMailbox, transitionDjinnStatus } from "./djinn-engine.ts";
 import type { McpEventsHub } from "./mcp-events-hub.ts";
 import { recordRunFailureAndCheckBlock, recordRunSuccess } from "./scheduler.ts";
 import type { ControlPlaneStore, DjinnMessageRecord, RunRecord } from "./store.ts";
@@ -147,6 +148,23 @@ export class WorkerHub {
         if (this.store.getDjinn(run.djinnId) !== null) {
           transitionDjinnStatus(this.store, run.djinnId, "idle", nowIso);
         }
+        this.store.appendEvent({
+          workspaceId: run.workspaceId,
+          djinnId: run.djinnId,
+          runId: run.id,
+          kind: "djinn.reply",
+          zone: "untrusted",
+          isHumanOperator: false,
+          sourceEventIds: [],
+          payload: {
+            body: frame.summary,
+            branchRef: run.branchRef,
+            commitSha: run.commitSha,
+            costUsd: frame.costUsd,
+            toolsUsed: [],
+          },
+          createdAt: nowIso,
+        });
         this.eventsHub.publish({
           name: "djinn.completed",
           workspaceId: run.workspaceId,
@@ -181,6 +199,23 @@ export class WorkerHub {
         if (this.store.getDjinn(run.djinnId) !== null) {
           transitionDjinnStatus(this.store, run.djinnId, "failed", nowIso);
         }
+        this.store.appendEvent({
+          workspaceId: run.workspaceId,
+          djinnId: run.djinnId,
+          runId: run.id,
+          kind: "djinn.reply",
+          zone: "untrusted",
+          isHumanOperator: false,
+          sourceEventIds: [],
+          payload: {
+            body: `Task Djinn failed: ${frame.reason}`,
+            branchRef: run.branchRef,
+            commitSha: run.commitSha,
+            costUsd: frame.costUsd,
+            toolsUsed: [],
+          },
+          createdAt: nowIso,
+        });
         return { ok: true };
       }
       case "approval.requested": {
@@ -254,18 +289,43 @@ export class WorkerHub {
     const conn = this.selectWorkerForDriver(run.isolation, wsSlug);
     if (conn === null) return null;
     this.store.updateRun(run.id, { workerId: conn.workerId, status: "running" });
-    if (this.store.getDjinn(run.djinnId) !== null) {
+    const djinn = this.store.getDjinn(run.djinnId);
+    if (djinn !== null) {
       transitionDjinnStatus(this.store, run.djinnId, "running", nowIso);
     }
-    this.sendFrame(conn.socket, {
-      type: "job.dispatch",
-      runId: run.id,
-      djinnId: run.djinnId,
-      workspaceId: run.workspaceId,
-      idempotencyKey: run.idempotencyKey,
-      driver: run.isolation,
-      branchRef: run.branchRef,
-    });
+    const job = run.jobId !== null ? this.store.getJob(run.jobId) : null;
+    const initialMessages = djinn !== null && djinn.role === "task" ? drainDjinnMailbox(this.store, djinn.id, nowIso) : [];
+    const promptLines: string[] = [];
+    if (djinn !== null) promptLines.push(`Task: ${djinn.title}`);
+    if (job !== null) promptLines.push(`Job: ${job.title} (${job.slug})`);
+    if (run.branchRef !== null) promptLines.push(`Branch: ${run.branchRef}`);
+    if (initialMessages.length > 0) {
+      promptLines.push("Instructions:");
+      for (const m of initialMessages) {
+        promptLines.push(m.body);
+      }
+    }
+    const prompt = promptLines.length > 0 ? promptLines.join("\n") : `Run ${run.id} for ${wsSlug}`;
+    const checkCommand =
+      job !== null && job.checkCommand !== null && job.checkCommand.trim().length > 0
+        ? ["sh", "-c", job.checkCommand]
+        : undefined;
+
+    this.sendFrame(
+      conn.socket,
+      buildJobDispatchFrame({
+        runId: run.id,
+        djinnId: run.djinnId,
+        workspaceId: run.workspaceId,
+        idempotencyKey: run.idempotencyKey,
+        driver: run.isolation,
+        branchRef: run.branchRef,
+        repoSlug: wsSlug,
+        prompt,
+        checkCommand,
+        requestedModel: djinn?.model,
+      }),
+    );
     return conn;
   }
 

@@ -121,6 +121,10 @@ export interface DashboardDjinnSummary {
   readonly pendingMessages: number;
   readonly activeRunId: string | null;
   readonly spendTodayUsd: number;
+  readonly branchRef?: string | null;
+  readonly latestCommitSha?: string | null;
+  readonly lastSummary?: string | null;
+  readonly lastRunStatus?: string | null;
 }
 
 export interface DashboardCandleSummary {
