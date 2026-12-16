@@ -156,8 +156,14 @@ export type OwnedKinds =
   | { ok: true; kinds: ReadonlySet<OwnedKind>; marker: Marker | null }
   | { ok: false; error: string };
 
+/** True when `--project` or `--project=...` appears in `argv` before a bare `--`. */
+export function hasProjectFlag(argv: readonly string[]): boolean {
+  const flags = argv.includes("--") ? argv.slice(0, argv.indexOf("--")) : argv;
+  return flags.some((token) => token === "--project" || token.startsWith("--project="));
+}
+
 /** The `--project P` or `--project=P` value in `argv` before a bare `--`, the last one. Undefined when there is none. After `--` a word is a positional, so a key that spells a flag sets nothing. */
-function projectFlag(argv: readonly string[]): string | undefined {
+export function projectFlag(argv: readonly string[]): string | undefined {
   let found: string | undefined;
   const flags = argv.includes("--") ? argv.slice(0, argv.indexOf("--")) : argv;
   flags.forEach((token, index) => {

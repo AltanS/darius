@@ -8,6 +8,12 @@ on:
       - "scripts/build_docs_site.py"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
+    inputs:
+      deploy:
+        description: "Deploy to GitHub Pages (requires Pages enabled in repository settings)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,11 +25,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  build:
     runs-on: ubuntu-latest
+    outputs:
+      deploy: ${{ steps.pages-check.outputs.deploy }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -31,14 +36,46 @@ jobs:
       - name: Build static docs with mandatory leak check
         run: python3 scripts/build_docs_site.py --check-leaks --out site
 
+      - name: Check whether GitHub Pages deploy is enabled
+        id: pages-check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE_DEPLOY: ${{ inputs.deploy == true || vars.DOCS_DEPLOY_PAGES == 'true' }}
+        run: |
+          if [ "${FORCE_DEPLOY}" = "true" ]; then
+            echo "deploy=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          status=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/pages" || true)
+          if [ "${status}" = "200" ]; then
+            echo "deploy=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "GitHub Pages is not enabled for this repository (HTTP ${status}); leak check and docs build passed, skipping deploy."
+            echo "deploy=false" >> "${GITHUB_OUTPUT}"
+          fi
+
       - name: Setup Pages
+        if: steps.pages-check.outputs.deploy == 'true'
         uses: actions/configure-pages@v5
 
       - name: Upload Pages artifact
+        if: steps.pages-check.outputs.deploy == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: site
 
+  deploy:
+    needs: build
+    if: needs.build.outputs.deploy == 'true'
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4

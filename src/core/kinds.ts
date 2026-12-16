@@ -36,13 +36,13 @@ const KIND_OF_VERB = new Map<string, Kind>([
 ]);
 
 /**
- * Subverbs of a legacy kind that stay native. `vigil sweep` is what the
- * daily timer runs; the legacy CLI has no `sweep`, and the sweep writes the
- * store only.
+ * Subverbs of a legacy kind that stay native. The legacy CLI only implements
+ * `vigil add|set-body|list|close`; `show`, `set`, `pause`, `resume` and `sweep`
+ * exist only on the native store command.
  */
 const NATIVE_SUBVERBS = {
   ritual: [],
-  vigil: ["sweep"],
+  vigil: ["show", "set", "pause", "resume", "sweep"],
 } as const satisfies Record<Kind, readonly string[]>;
 
 /**
@@ -93,20 +93,24 @@ export function kindOfVerb(verb: string): Kind | null {
  *
  * A verb of a kind the project does not own (`vigil` without `vigil` in
  * `owned`) goes to the legacy writer even when darius registers the verb
- * too, so each kind keeps exactly one writer. Otherwise the darius registry
- * wins, then `LEGACY_VERBS`. A verb in `LEGACY_VERBS` with no kind (status,
- * list, show, ...) goes to legacy for every `owned`.
+ * too, so each kind keeps exactly one writer. Subverbs that only native
+ * darius implements (`show`, `set`, `pause`, `resume`, `sweep`), or a
+ * `--project` call (the legacy CLI has no `--project` flag), stay native.
+ * Otherwise the darius registry wins, then `LEGACY_VERBS`. A verb in
+ * `LEGACY_VERBS` with no kind (status, list, show, ...) goes to legacy for
+ * every `owned`.
  */
 export function routeVerb(
   verb: string,
   subverb: string | undefined,
   isRegistered: (name: string) => boolean,
   owned: ReadonlySet<OwnedKind>,
+  options: { hasProjectFlag?: boolean } = {},
 ): "darius" | "legacy" | "unknown" {
   const kind = kindOfVerb(verb);
   if (kind !== null && !owned.has(kind) && LEGACY_VERBS.has(verb)) {
     const nativeSubverbs: readonly string[] = NATIVE_SUBVERBS[kind];
-    const native = subverb !== undefined && nativeSubverbs.includes(subverb);
+    const native = options.hasProjectFlag === true || (subverb !== undefined && nativeSubverbs.includes(subverb));
     if (!native) return "legacy";
   }
   if (isRegistered(verb)) return "darius";

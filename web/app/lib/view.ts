@@ -216,7 +216,7 @@ export function checkBlocked(vigil: VigilRow): string | null {
 export function failKindText(kind: VigilFailKind): string {
   if (kind === "pending") return "Pending: the check failed the way it does while the event is still ahead.";
   if (kind === "broken") return "Check broken: the check itself failed, or gave a result it does not expect.";
-  return "Not known: darius cannot tell a wait from a broken check.";
+  return "A check failed: the command ran and did not meet its expected result.";
 }
 
 /** The questions that wait for the operator: a held run's (one without a question counts as one), and a result's nobody answered. */

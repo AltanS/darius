@@ -14,6 +14,8 @@
  * inconclusive environment.
  */
 
+import { existsSync } from "node:fs";
+
 import { isBooleanFlag, parseArgs, readStdin } from "./cli/args.ts";
 import { registerCommands } from "./cli/commands.ts";
 import { commandHelp, getCommand, listCommands, register, UsageError, type Command, type ParsedArgs } from "./cli/registry.ts";
@@ -22,7 +24,8 @@ import { DEFAULT_KINDS, kindOfVerb, LEGACY_VERBS, routeVerb } from "./core/kinds
 import { rebuildTrackerIndex, runLegacy } from "./core/legacy-entry.ts";
 import { writeJsonAnswer, withJsonErrors, wantsJson } from "./core/json-errors.ts";
 import { readLedger } from "./core/ledger.ts";
-import { findTrackerDir, isUnlinkedTrackerRepo, ownedKinds, type OwnedKinds } from "./core/paths.ts";
+import { linkedDir } from "./core/links.ts";
+import { findTrackerDir, hasProjectFlag, isUnlinkedTrackerRepo, ownedKinds, projectDir, projectFlag, type OwnedKinds } from "./core/paths.ts";
 import { openProject, type Project } from "./core/store.ts";
 import { closestNames } from "./core/suggest.ts";
 import { captureTree, ensureTreeDir, isIndexMissing, syncTree, TREE_INDEX_FILE, treeDir } from "./core/tree.ts";
@@ -179,7 +182,8 @@ async function dispatch(argv: string[]): Promise<number> {
     return 1;
   }
   const kinds = owned.ok ? owned.kinds : DEFAULT_KINDS;
-  const route = routeVerb(name, argv[1], (verb) => getCommand(verb) !== undefined, kinds);
+  const projectScoped = hasProjectFlag(argv.slice(1));
+  const route = routeVerb(name, argv[1], (verb) => getCommand(verb) !== undefined, kinds, { hasProjectFlag: projectScoped });
   const command = getCommand(name);
   // --help prints the usage and does nothing else: no store, no tree, no link.
   if (name !== "help" && wantsHelp(argv.slice(1))) {
@@ -189,6 +193,7 @@ async function dispatch(argv: string[]): Promise<number> {
       return 0;
     }
   }
+  if (name === "doctor" && projectScoped) return runDoctorForProject(argv);
   // `root` and `help` read only (`root` reports `linked`), so they never migrate.
   if (route !== "unknown" && name !== "root" && name !== "help") migrateTreeLink();
   if (route === "legacy") return runLegacyVerb(argv, owned);
@@ -208,6 +213,17 @@ async function dispatch(argv: string[]): Promise<number> {
   const kind = kindOfVerb(name);
   const project = args.flags.project;
   const named = project !== undefined && project !== false && project !== true ? project : undefined;
+  // Single-writer guard: a --project vigil write must not write into the store when that project's linked
+  // checkout explicitly keeps vigils in .tracker/ (kinds omits "vigil").
+  if (name === "vigil" && projectScoped && !kinds.has("vigil") && owned.ok && owned.marker !== null) {
+    const sub = args.positional[0];
+    if (sub === "add" || sub === "set-body" || sub === "close") {
+      console.error(
+        `darius: project '${owned.marker.project}' keeps its vigils in .tracker/ (${owned.marker.file} does not list "vigil" in kinds); run darius vigil ${sub} inside ${owned.marker.dir} without --project, or run darius onboard --only vigil`,
+      );
+      return 1;
+    }
+  }
   if (kind !== null && kinds.has(kind) && isUnlinkedTrackerRepo(named, process.cwd())) {
     console.error("darius: this repo is not linked: run darius init");
     return 1;
@@ -499,6 +515,100 @@ function writeDoctorJson(hold: StdoutHold, project: Project | null): void {
   }
   writeJsonAnswer(captured);
   printPartsToStderr(parts);
+}
+
+/** Removes `--project <name>` / `--project=<name>` tokens from `argv` before forwarding to the legacy CLI. */
+function stripProjectFlag(argv: readonly string[]): string[] {
+  const out: string[] = [];
+  let literal = false;
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index] ?? "";
+    if (literal) {
+      out.push(token);
+      continue;
+    }
+    if (token === "--") {
+      literal = true;
+      out.push(token);
+      continue;
+    }
+    if (token === "--project") {
+      index += 1;
+      continue;
+    }
+    if (token.startsWith("--project=")) continue;
+    out.push(token);
+  }
+  return out;
+}
+
+/**
+ * `darius doctor --project <name>`: the legacy tracker doctor has no `--project` flag,
+ * yet `darius inbox` prints this command for unreadable projects (and people run it from
+ * outside a checkout). When the project is linked locally and its store reads cleanly, this
+ * runs the full doctor in that checkout; otherwise it checks the project's store and prints
+ * a clear diagnostic (plus the host's darius sections) without failing with unknown option.
+ */
+async function runDoctorForProject(argv: string[]): Promise<number> {
+  const name = projectFlag(argv.slice(1));
+  const isJson = argv.includes("--json");
+  if (name === undefined) {
+    console.error("darius doctor: --project needs a project name");
+    return 2;
+  }
+  const linked = linkedDir(name);
+  const hasCheckout = linked !== undefined && existsSync(linked);
+  const hasStore = existsSync(projectDir(name));
+  if (!hasStore && !hasCheckout) {
+    const message = `no project '${name}' in this store`;
+    if (isJson) writeJsonAnswer(JSON.stringify({ ok: false, project: name, error: message }));
+    else console.error(`darius doctor: ${message}`);
+    return 1;
+  }
+
+  let storeProject: Project | null = null;
+  let storeError: string | null = null;
+  let ledgerLines = 0;
+  if (hasStore) {
+    try {
+      storeProject = openProject(name);
+      ledgerLines = readLedger(storeProject).length;
+    } catch (cause) {
+      storeError = errorMessage(cause);
+    }
+  }
+
+  if (storeError !== null) {
+    const parts = doctorParts(null);
+    if (isJson) {
+      writeJsonAnswer(JSON.stringify({ ok: false, project: name, error: storeError, darius: parts }));
+    } else {
+      console.log(`FAIL: project ${name} is unreadable: ${storeError}`);
+      printDoctorText(null);
+    }
+    return 1;
+  }
+
+  if (hasCheckout && linked !== undefined) {
+    const prior = process.cwd();
+    const stripped = stripProjectFlag(argv);
+    const owned = ownedKinds(stripped, linked);
+    process.chdir(linked);
+    try {
+      return await runLegacyVerb(stripped, owned);
+    } finally {
+      process.chdir(prior);
+    }
+  }
+
+  const parts = doctorParts(storeProject);
+  if (isJson) {
+    writeJsonAnswer(JSON.stringify({ ok: true, project: name, ledgerLines, darius: parts }));
+  } else {
+    console.log(`OK: project ${name} store is readable (${String(ledgerLines)} ledger line${ledgerLines === 1 ? "" : "s"}, no local checkout linked)`);
+    printDoctorText(storeProject);
+  }
+  return 0;
 }
 
 /**

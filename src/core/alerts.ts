@@ -278,16 +278,26 @@ function keyBlockAlert(line: LedgerLine): Alert | null {
   };
 }
 
-/** One notice per `login.blocked` line (0.146.0): this host's Claude plan login hit its usage limit. */
+/** One notice per `login.blocked` line (0.146.0): this host's Claude plan login hit its limit or failed authentication. */
 function loginBlockAlert(line: LedgerLine): Alert | null {
   if (line.login !== "plan" || !isText(line.until)) return null;
   const key = `line:${line.id}`;
   const detail = isText(line.detail) ? ` ${asSentence(line.detail)}` : "";
+  const until = `${line.until.slice(0, 16).replace("T", " ")} UTC`;
+  if (line.reason === "auth-failed") {
+    return {
+      key,
+      tag: key,
+      title: `Claude plan login failed on ${line.host}`,
+      body: `Plan runs on ${line.host} wait until ${until} (or take the next login of their order).${detail} Log in with claude, then run darius key unblock plan`,
+      url: "/",
+    };
+  }
   return {
     key,
     tag: key,
     title: `Claude plan limit on ${line.host}`,
-    body: `Plan runs on ${line.host} wait until ${line.until.slice(0, 16).replace("T", " ")} UTC.${detail} End it early: darius key unblock plan`,
+    body: `Plan runs on ${line.host} wait until ${until}.${detail} End it early: darius key unblock plan`,
     url: "/",
   };
 }

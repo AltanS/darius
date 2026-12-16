@@ -54,9 +54,10 @@ import { errorMessage } from "../runtime.ts";
 import { launchHeadless, type LaunchResult } from "../surface/headless.ts";
 import { withRunSandbox, type RunSandbox, type SandboxRequest } from "./box-launch.ts";
 import { withoutMultiplexerMarkers } from "../core/multiplexer-env.ts";
-import { classifyFailure } from "./failure.ts";
+import { authFailure, classifyFailure } from "./failure.ts";
 import { buildEnv, gateCommand, preflightGate, writeRunFiles } from "./launch.ts";
-import { boxLogin, boxSecretInput, decideLogin, harnessEnv, settleLogin, HARNESS_PROVIDER, loginKey, recordLoginFailure, type RunLogin } from "./login.ts";
+import { boxLogin, boxSecretInput, decideLogin, harnessEnv, settleLogin, HARNESS_PROVIDER, loginKey, recordLoginFailure, recordPlanAuthFailure, type RunLogin } from "./login.ts";
+import { readPlanLogin } from "./plan-login.ts";
 
 export const CHECK_TIMEOUT_MS = 180_000;
 const VERSION_TIMEOUT_MS = 15_000;
@@ -239,7 +240,7 @@ export async function runHarnessCheck(input: {
   let login = input.login;
   if (login === undefined) {
     const now = new Date();
-    const decided = await decideLogin({ project: global.name, now });
+    const decided = await decideLogin({ project: global.name, now, offered: harness.logins, planLogin: () => readPlanLogin({ bin }) });
     settleLogin(decided, { now, who: input.who });
     // A blocked key or a plan login at its limit makes no model call; nothing was checked, so no line.
     if (!decided.ok) return { harness: harness.id, version, outcome: "inconclusive", subagents: "inconclusive", detail: `${decided.reason}: ${decided.detail}` };
@@ -337,6 +338,12 @@ export async function runHarnessCheck(input: {
       if (failure !== undefined && check.outcome !== "passed") {
         const note = await recordLoginFailure(login, failure, { now: new Date(), who: input.who });
         check.detail = `${failure.reason}: ${failure.text}${note === undefined ? "" : ` (${note})`}`;
+      } else if (check.outcome !== "passed" && result.spawnError === undefined && !result.timedOut) {
+        const auth = authFailure(result, facts);
+        if (auth !== undefined) {
+          const note = recordPlanAuthFailure(login, "The Claude plan login failed authentication on this host.", { now: new Date(), who: input.who });
+          check.detail = `auth-failed: ${harness.id} could not log in${note === undefined ? "" : ` (${note})`}`;
+        }
       }
     } else {
       check.outcome = "failed";

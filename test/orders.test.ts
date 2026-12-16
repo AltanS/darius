@@ -62,6 +62,7 @@ writeFileSync(
   `#!${BASH}
 set -euo pipefail
 if [ "\${1:-}" = --version ]; then printf '2.1.999 (Claude Code)\\n'; exit 0; fi
+if [ "\${1:-}" = auth ]; then printf '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}\\n'; exit 0; fi
 log="$FAKE_LOG/$DARIUS_RUN"
 mkdir -p "$log"
 printf '%s\\0' "$@" > "$log/argv"

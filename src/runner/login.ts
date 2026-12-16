@@ -86,6 +86,7 @@ import { loginOrderOf, type LedgerLine, type LoginOrder, type LoginSetting, type
 import type { ChildEnv } from "../surface/headless.ts";
 import type { BoxLogin } from "./box-launch.ts";
 import { localWhen, type FailureClass } from "./failure.ts";
+import { readPlanLogin, type PlanLogin } from "./plan-login.ts";
 
 /** The provider of the one harness darius has: Claude Code. */
 export const HARNESS_PROVIDER: ProviderId = "anthropic";
@@ -97,6 +98,8 @@ export const NO_KEY_WARNING = 'no key is set, this run uses the Claude plan logi
 export const DEFAULT_KEY_LIMIT_USD = 5;
 /** The smallest spend limit a key run gets from its budget left. */
 export const MIN_LIMIT_USD = 0.01;
+/** How long a plan auth-failed block holds before darius tries the plan login again. */
+export const PLAN_AUTH_RETRY_MS = 24 * 3_600_000;
 
 /** How a run logs in, once decided. */
 export type RunLogin =
@@ -104,7 +107,7 @@ export type RunLogin =
   | { kind: "plan"; warning?: string };
 
 /** The skip reasons this decision gives. `no-login` (0.147.0): no source of the order is offered by the harness. */
-export type LoginSkip = "no-key" | "key-blocked" | "key-unreadable" | "budget-used-up" | "plan-limit" | "no-login";
+export type LoginSkip = "no-key" | "key-blocked" | "key-unreadable" | "budget-used-up" | "plan-limit" | "no-plan" | "plan-auth" | "no-login";
 
 /** Where the login order of a run comes from (0.147.0): the profile, the operator's default for the workspace or for all, or nothing set. */
 export type LoginFrom = "profile" | "workspace" | "global" | "built-in";
@@ -162,6 +165,8 @@ export interface LoginInput {
   spend?: (print: string, now: Date, resetDay: number) => number;
   /** The login sources the run's harness offers (`HarnessAdapter.logins`); absent: both. */
   offered?: readonly RunLoginKind[] | undefined;
+  /** Checks whether this host has a Claude plan login; cached per batch in run-due. Default: readPlanLogin. */
+  planLogin?: (() => PlanLogin) | undefined;
 }
 
 /** Variables a plan run never sees. */
@@ -182,12 +187,30 @@ function budgetLeft(monthlyUsd: number, spent: number): number {
   return Math.max(MIN_LIMIT_USD, Math.floor((monthlyUsd - spent) * 100) / 100);
 }
 
-/** The plan login: skipped while this host's plan login is blocked. */
-function planDecision(input: LoginInput, warning: string | undefined): SourceDecision {
-  const block = loginBlockOf(globalLines(), hostId(), input.now);
+/** The plan login: skipped while this host's plan login is blocked or absent. */
+function planDecision(input: LoginInput, lines: readonly LedgerLine[], warning: string | undefined): SourceDecision {
+  const block = loginBlockOf(lines, hostId(), input.now);
   if (block !== undefined) {
     const until = localWhen(new Date(block.until));
+    if (block.reason === "auth-failed") {
+      return {
+        ok: false,
+        reason: "plan-auth",
+        detail: `the Claude plan login on ${hostId()} failed authentication and waits until ${until}; log in with claude and run darius key unblock plan`,
+        alerts: [],
+        until,
+      };
+    }
     return { ok: false, reason: "plan-limit", detail: `the Claude plan login on ${hostId()} hit its usage limit and resets at ${until}; plan runs wait until then, or run darius key unblock plan`, alerts: [], until };
+  }
+  const status = (input.planLogin ?? readPlanLogin)();
+  if (status.present === false) {
+    return {
+      ok: false,
+      reason: "no-plan",
+      detail: `this host (${hostId()}) has no Claude plan login. Log in with claude, or run darius login set key`,
+      alerts: [],
+    };
   }
   return { ok: true, login: warning === undefined ? { kind: "plan" } : { kind: "plan", warning }, alerts: [] };
 }
@@ -243,8 +266,8 @@ async function keyDecision(input: LoginInput): Promise<SourceDecision | { ok: fa
 }
 
 /** One source as if it were the whole order: `plan` never a key, `key` never the plan. */
-async function sourceDecision(input: LoginInput, source: RunLoginKind): Promise<SourceDecision> {
-  if (source === "plan") return planDecision(input, undefined);
+async function sourceDecision(input: LoginInput, lines: readonly LedgerLine[], source: RunLoginKind): Promise<SourceDecision> {
+  if (source === "plan") return planDecision(input, lines, undefined);
   const decided = await keyDecision(input);
   if ("isNoKey" in decided) return { ok: false, reason: "no-key", detail: decided.detail, alerts: [] };
   return decided;
@@ -288,7 +311,7 @@ function noSourceCanStart(order: LoginOrder, tried: readonly TriedSource[]): Ord
 }
 
 /** The decision for an explicit order: the first source that can start now; each one before it is passed over. */
-async function orderDecision(input: LoginInput, choice: { order: LoginOrder; from: LoginFrom }): Promise<LoginDecision> {
+async function orderDecision(input: LoginInput, lines: readonly LedgerLine[], choice: { order: LoginOrder; from: LoginFrom }): Promise<LoginDecision> {
   const { order, from } = choice;
   const offered = input.offered ?? ["plan", "key"];
   const passedOver: PassedOver[] = order.filter((source) => !offered.includes(source)).map((source) => ({ source, reason: "not-offered" }));
@@ -301,7 +324,7 @@ async function orderDecision(input: LoginInput, choice: { order: LoginOrder; fro
   const tried: TriedSource[] = [];
   let block: BudgetBlock | undefined;
   for (const source of sources) {
-    const decided = await sourceDecision(input, source);
+    const decided = await sourceDecision(input, lines, source);
     if (decided.ok) return block === undefined ? { ...decided, ...facts } : { ...decided, ...facts, block };
     block ??= decided.block;
     tried.push({ source, decided });
@@ -319,10 +342,10 @@ function passReason(reason: LoginSkip): PassReason {
 }
 
 /** The built-in path (nothing set anywhere), unchanged since 0.146.0: the key when one resolves, else the plan with a warning. */
-async function builtInDecision(input: LoginInput): Promise<SourceDecision> {
+async function builtInDecision(input: LoginInput, lines: readonly LedgerLine[]): Promise<SourceDecision> {
   const decided = await keyDecision(input);
   if (!("isNoKey" in decided)) return decided;
-  return planDecision(input, NO_KEY_WARNING);
+  return planDecision(input, lines, NO_KEY_WARNING);
 }
 
 /**
@@ -333,8 +356,8 @@ async function builtInDecision(input: LoginInput): Promise<SourceDecision> {
  */
 export async function decideLogin(input: LoginInput, lines: readonly LedgerLine[] = globalLines()): Promise<LoginDecision> {
   const choice = chooseLogin({ login: input.login, project: input.project, defaults: loginDefaultView(lines) });
-  if (choice.order !== null) return orderDecision(input, { order: choice.order, from: choice.from });
-  const decided = await builtInDecision(input);
+  if (choice.order !== null) return orderDecision(input, lines, { order: choice.order, from: choice.from });
+  const decided = await builtInDecision(input, lines);
   return { ...decided, from: "built-in", order: null, passedOver: [] };
 }
 
@@ -422,5 +445,21 @@ export async function recordLoginFailure(login: RunLogin, failure: FailureClass,
     return checked.ok ? `the key check after the rejection says: ${checkWords(checked.check)}` : `the key check after the rejection could not run: ${checked.detail}`;
   } catch (cause) {
     return `cannot record the ${failure.reason} block: ${errorMessage(cause)}`;
+  }
+}
+
+/**
+ * Records that this host's Claude plan login failed authentication (expired OAuth token or
+ * logged out) by blocking the plan login for 24 hours. Later runs then skip or take the next
+ * login of their order until the operator logs in and unblocks it, or the wait ends.
+ */
+export function recordPlanAuthFailure(login: RunLogin, detail: string, at: { now: Date; who: string }): string | undefined {
+  if (login.kind !== "plan") return undefined;
+  try {
+    const until = new Date(at.now.getTime() + PLAN_AUTH_RETRY_MS);
+    blockPlanLogin({ until, detail, now: at.now, who: at.who, reason: "auth-failed" });
+    return undefined;
+  } catch (cause) {
+    return `cannot record the plan auth-failed block: ${errorMessage(cause)}`;
   }
 }

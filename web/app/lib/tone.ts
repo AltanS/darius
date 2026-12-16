@@ -12,7 +12,7 @@ export interface Badge {
   label: string;
 }
 
-const BAD_OUTCOMES: ReadonlySet<string> = new Set(["failed", "refused", "error", "box-broken", "gate-broken", "harness-unchecked", "profile-invalid", "subagents-unproven", "tool-missing", "no-key", "key-blocked", "key-unreadable", "budget-used-up", "plan-limit", "no-login", "ritual-blocked"]);
+const BAD_OUTCOMES: ReadonlySet<string> = new Set(["failed", "refused", "error", "box-broken", "gate-broken", "harness-unchecked", "profile-invalid", "subagents-unproven", "tool-missing", "no-key", "key-blocked", "key-unreadable", "budget-used-up", "plan-limit", "no-plan", "plan-auth", "no-login", "ritual-blocked"]);
 
 export function outcomeTone(outcome: string | null): Tone {
   if (outcome === null) return "idle";

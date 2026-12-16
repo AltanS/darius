@@ -352,14 +352,19 @@ The harness is Claude Code. A run logs in with one of two **login sources**:
 A **login order** is a list of one or two different sources, first choice first. darius takes
 the first source that can start a run now. A source that cannot start is **passed over**:
 
-- `plan` cannot start while the plan login of this machine is blocked (`plan-limit`).
+- `plan` cannot start when this machine has no Claude plan login (`no-plan`), while the plan login
+  is blocked at its usage limit (`plan-limit`), or while it is blocked after an authentication failure
+  (`plan-auth`).
 - `key` cannot start when no key resolves (`no-key`), the key is blocked (`key-blocked`),
   darius cannot read it (`key-unreadable`), or it spent its budget (`budget-used-up`).
 
 When no source of the order can start, the ritual skips with the reason of the first source. The
 detail names each source and its reason. A run never changes its login while it runs. A run that
 fails as `plan-limit` blocks the plan login, as before; the next due run then takes the key, if the
-order has it.
+order has it. A plan run that fails authentication (`auth-failed`, such as an expired OAuth session)
+blocks this host's plan login for 24 hours (`login.blocked` with reason `auth-failed`), and if the
+login order names another source such as `key`, darius immediately starts a fresh run with that
+source instead of leaving later runs in the batch to fail the same way.
 
 An order of one source is strict: `"key"` with no key skips as `no-key` and never takes the plan,
 and `"plan"` never takes a key.
@@ -601,12 +606,14 @@ never costs a model call: the skip comes before the harness starts.
 | `key-unreadable` | darius cannot read the key file: its mode, a broken file, or another machine's master key. |
 | `budget-used-up` | The key spent its monthly budget. |
 | `plan-limit` | The Claude plan login of this host is at its usage limit. |
+| `no-plan` | This host has no Claude plan login (`claude auth status` reports not logged in). |
+| `plan-auth` | The Claude plan login of this host failed authentication and waits until `darius key unblock plan` or 24 hours pass. |
 | `no-login` | The login order names no source that the harness offers (0.147.0). |
 
 With an order of two sources, a run skips only when neither can start, with the reason of the
-first source. All six are failing skips: the batch fails, and `darius run now --dry-run` names them. `no-key`,
-`key-unreadable` and `no-login` send one alert per host, ritual and day, as other failing skips do.
-The other three (`key-blocked`, `budget-used-up` and `plan-limit`) send none: their block sent one.
+first source. All eight are failing skips: the batch fails, and `darius run now --dry-run` names them. `no-key`,
+`key-unreadable`, `no-plan` and `no-login` send one alert per host, ritual and day, as other failing skips do.
+The other four (`key-blocked`, `budget-used-up`, `plan-limit` and `plan-auth`) send none: their block sent one.
 
 ## darius doctor
 

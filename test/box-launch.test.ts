@@ -129,6 +129,7 @@ const FAKE_CLAUDE = script(
   "fake-claude",
   `set -euo pipefail
 if [ "\${1:-}" = --version ]; then printf '%s (Claude Code)\\n' "\${FAKE_CLAUDE_VERSION:-2.1.999}"; exit 0; fi
+if [ "\${1:-}" = auth ]; then printf '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}\\n'; exit 0; fi
 printf '%s\\n' "$PWD" > "${CLAUDE_LOG}/\${DARIUS_RUN:-no-run}"
 if [ "$DARIUS_PROJECT" = _global ]; then
   main="$(printf '%s' "\${2:-}" | grep -o 'touch [^ ]*' | sed -n 1p | cut -d' ' -f2)"

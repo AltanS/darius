@@ -38,7 +38,7 @@ import { reportScope, runDueCommand, runDueExitCode, verbArgv } from "../src/cli
 import { appendLine, hostId, readLedger, type LedgerLineInput } from "../src/core/ledger.ts";
 import type { JsonValue, LedgerLine, Policy, Ritual } from "../src/core/model.ts";
 import { S3NetworkError, type ListedObject, type S3 } from "../src/core/s3.ts";
-import { getBlobText, openProject, sha256Hex } from "../src/core/store.ts";
+import { GLOBAL_PROJECT, getBlobText, openProject, sha256Hex } from "../src/core/store.ts";
 import { localToday } from "../src/core/sweep.ts";
 import { ulid, ulidTime } from "../src/core/ulid.ts";
 import { writeLink } from "../src/core/links.ts";
@@ -103,6 +103,7 @@ writeFileSync(
   `#!${BASH}
 set -euo pipefail
 if [ "\${1:-}" = --version ]; then printf '%s (Claude Code)\\n' "\${FAKE_CLAUDE_VERSION:-2.1.999}"; exit 0; fi
+if [ "\${1:-}" = auth ]; then printf '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}\\n'; exit 0; fi
 log="$FAKE_CLAUDE_LOG/\${DARIUS_RUN:-no-run}"
 mkdir -p "$log"
 printf '%s\\0' "$@" > "$log/argv"
@@ -3750,6 +3751,7 @@ test("a run that fails on the harness login is closed failed as auth-failed, not
     assert.equal(blob.exit_code, 1);
   } finally {
     process.env.FAKE_CLAUDE_MODE = "complete";
+    appendLine(openProject(GLOBAL_PROJECT), { who: "test", type: "login.unblocked", login: "plan", by: "operator" });
   }
 });
 
@@ -3800,24 +3802,29 @@ for (const one of REASON_CASES) {
     const project = `rs-${one.mode}`;
     seedRitual(project);
     process.env.FAKE_CLAUDE_MODE = one.mode;
-    const report = await nowRun(project, one.timeoutMs === undefined ? {} : { timeoutMs: one.timeoutMs });
-    const entry = entryOf(report);
-    assert.equal(entry.end, "failed", JSON.stringify(entry));
-    assert.equal(entry.runReason, one.reason, "the batch report entry");
-    const line = lastCompleted(project);
-    assert.equal(line.reason, one.reason);
-    assert.equal(line.failure, one.failure, "failure stays what it was: only the login and limit classes");
-    const blob = JSON.parse(getBlobText(openProject(project), String(line.findings_sha)) ?? "{}");
-    assert.equal(blob.reason_code, one.reason, "the prose and the word come from one decision");
-    const listed = await runCli(runCommand, ["list", "--json", "--project", project]);
-    assert.equal(JSON.parse(listed.stdout).runs[0].reason, one.reason);
-    const shown = await runCli(runCommand, ["show", String(line.run), "--project", project]);
-    assert.match(shown.stdout, new RegExp(`\\(failed, ${one.reason}\\)`, "u"));
-    assert.match(shown.stdout, new RegExp(`reason: ${one.reason}\\. `, "u"));
-    const text = await runCli(runCommand, ["list", "--project", project]);
-    assert.match(text.stdout, new RegExp(`failed, ${one.reason}\\)`, "u"));
-    const status = runDetail(project, String(line.run));
-    assert.equal(status?.row.reason, one.reason, "the web status payload");
+    try {
+      const report = await nowRun(project, one.timeoutMs === undefined ? {} : { timeoutMs: one.timeoutMs });
+      const entry = entryOf(report);
+      assert.equal(entry.end, "failed", JSON.stringify(entry));
+      assert.equal(entry.runReason, one.reason, "the batch report entry");
+      const line = lastCompleted(project);
+      assert.equal(line.reason, one.reason);
+      assert.equal(line.failure, one.failure, "failure stays what it was: only the login and limit classes");
+      const blob = JSON.parse(getBlobText(openProject(project), String(line.findings_sha)) ?? "{}");
+      assert.equal(blob.reason_code, one.reason, "the prose and the word come from one decision");
+      const listed = await runCli(runCommand, ["list", "--json", "--project", project]);
+      assert.equal(JSON.parse(listed.stdout).runs[0].reason, one.reason);
+      const shown = await runCli(runCommand, ["show", String(line.run), "--project", project]);
+      assert.match(shown.stdout, new RegExp(`\\(failed, ${one.reason}\\)`, "u"));
+      assert.match(shown.stdout, new RegExp(`reason: ${one.reason}\\. `, "u"));
+      const text = await runCli(runCommand, ["list", "--project", project]);
+      assert.match(text.stdout, new RegExp(`failed, ${one.reason}\\)`, "u"));
+      const status = runDetail(project, String(line.run));
+      assert.equal(status?.row.reason, one.reason, "the web status payload");
+    } finally {
+      process.env.FAKE_CLAUDE_MODE = "complete";
+      if (one.reason === "auth-failed") appendLine(openProject(GLOBAL_PROJECT), { who: "test", type: "login.unblocked", login: "plan", by: "operator" });
+    }
   });
 }
 
@@ -4336,6 +4343,7 @@ test("stdout with one init line and no result, exit 1 and an auth error on stder
     assert.equal(cost.cost_source, "none");
   } finally {
     process.env.FAKE_CLAUDE_MODE = "complete";
+    appendLine(openProject(GLOBAL_PROJECT), { who: "test", type: "login.unblocked", login: "plan", by: "operator" });
   }
 });
 

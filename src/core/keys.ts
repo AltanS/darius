@@ -941,10 +941,18 @@ export function monthSpend(lines: readonly LedgerLine[], print: string, now: Dat
 /**
  * `monthSpend` over the ledgers of every project of this host, as `darius due --all-projects`
  * walks them, and `_global`, which holds the gate checks per harness version.
+ * One unreadable project is skipped so it cannot break key listing or other workspaces.
  */
 export function readMonthSpend(print: string, now: Date, resetDay: number): number {
-  const fromProjects = listProjects().reduce((sum, name) => sum + monthSpend(readLedgerShared(openProject(name)), print, now, resetDay), 0);
-  return fromProjects + monthSpend(globalLines(), print, now, resetDay);
+  let sum = 0;
+  for (const name of listProjects()) {
+    try {
+      sum += monthSpend(readLedgerShared(openProject(name)), print, now, resetDay);
+    } catch {
+      // One unreadable project must not break key reads for other workspaces.
+    }
+  }
+  return sum + monthSpend(globalLines(), print, now, resetDay);
 }
 
 // --- check, budget, unblock ---------------------------------------------------------
@@ -1096,13 +1104,18 @@ export function operatorAllowsOverBudget(lines: readonly LedgerLine[], print: st
 
 // --- the plan login block -----------------------------------------------------------
 
-/** The Claude plan login of one host hit its usage limit: plan runs there wait until `until`. */
+/** Why the Claude plan login of one host is blocked: usage limit (default) or authentication failure. */
+export type PlanBlockReason = "plan-limit" | "auth-failed";
+
+/** The Claude plan login of one host is blocked: plan runs there wait until `until`. */
 export interface LoginBlock {
   login: "plan";
   host: string;
   until: string;
   detail: string;
   at: string;
+  /** Why it is blocked; lines without `reason` mean `plan-limit`. */
+  reason: PlanBlockReason;
 }
 
 /**
@@ -1118,7 +1131,8 @@ export function loginBlockOf(lines: readonly LedgerLine[], host: string, now: Da
     if (line.type !== "login.blocked") continue;
     const until = str(line, "until");
     if (until === undefined || Number.isNaN(Date.parse(until))) continue;
-    block = { login: "plan", host, until, detail: str(line, "detail") ?? "", at: line.at };
+    const reason: PlanBlockReason = str(line, "reason") === "auth-failed" ? "auth-failed" : "plan-limit";
+    block = { login: "plan", host, until, detail: str(line, "detail") ?? "", at: line.at, reason };
   }
   if (block === undefined || Date.parse(block.until) <= now.getTime()) return undefined;
   return block;
@@ -1130,13 +1144,16 @@ export function readLoginBlock(now: Date = new Date()): LoginBlock | undefined {
 }
 
 /**
- * Writes `login.blocked` for this host's plan login, unless a block that holds at least as
- * long is in force: one limit, one line, one alert. Returns true when it wrote the line.
+ * Writes `login.blocked` for this host's plan login, unless a block of the same reason that holds
+ * at least as long is in force: one failure, one line, one alert. Returns true when it wrote the line.
  */
-export function blockPlanLogin(input: { until: Date; detail: string; now: Date; who: string }): boolean {
+export function blockPlanLogin(input: { until: Date; detail: string; now: Date; who: string; reason?: PlanBlockReason }): boolean {
+  const reason = input.reason ?? "plan-limit";
   const block = loginBlockOf(globalLines(), hostId(), input.now);
-  if (block !== undefined && Date.parse(block.until) >= input.until.getTime()) return false;
-  writeLines([{ who: input.who, type: "login.blocked", login: "plan", until: input.until.toISOString(), detail: input.detail }]);
+  if (block !== undefined && block.reason === reason && Date.parse(block.until) >= input.until.getTime()) return false;
+  const line: LedgerLineInput = { who: input.who, type: "login.blocked", login: "plan", until: input.until.toISOString(), detail: input.detail };
+  if (reason !== "plan-limit") line.reason = reason;
+  writeLines([line]);
   return true;
 }
 

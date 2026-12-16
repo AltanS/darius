@@ -61,3 +61,12 @@ test("build_docs_site.py --check-leaks exits non-zero when a private tailnet hos
     rmSync(outDir, { recursive: true, force: true });
   }
 });
+
+test("Docs Site workflow always runs leak check and gates Pages setup and deploy on Pages availability", () => {
+  const workflow = readFileSync(".github/workflows/docs.yml", "utf8");
+  assert.ok(workflow.includes("python3 scripts/build_docs_site.py --check-leaks --out site"));
+  assert.ok(workflow.includes("steps.pages-check.outputs.deploy == 'true'"));
+  assert.ok(workflow.includes("needs.build.outputs.deploy == 'true'"));
+  assert.ok(workflow.includes("actions/configure-pages@v5"));
+  assert.ok(workflow.includes("actions/deploy-pages@v4"));
+});

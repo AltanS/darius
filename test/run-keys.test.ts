@@ -85,6 +85,13 @@ writeFileSync(
   `#!${BASH}
 set -uo pipefail
 if [ "\${1:-}" = --version ]; then printf '%s (Claude Code)\\n' "\${FAKE_CLAUDE_VERSION:-2.1.999}"; exit 0; fi
+if [ "\${1:-}" = auth ]; then
+  case "\${FAKE_AUTH_MODE:-present}" in
+    present) printf '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}\\n'; exit 0 ;;
+    absent) printf '{"loggedIn":false,"authMethod":"none"}\\n'; exit 1 ;;
+    unknown) printf 'not json\\n'; exit 0 ;;
+  esac
+fi
 base="$FAKE_CLAUDE_LOG/\${DARIUS_RUN:-no-run}"
 mkdir -p "$base"
 log="$base/$(ls "$base" | wc -l | tr -d ' ')"
@@ -104,6 +111,15 @@ case "\${FAKE_CLAUDE_MODE:-complete}" in
   complete)
     printf 'ok\\n\`\`\`darius-result\\n{"v":1,"status":"ok","summary":"ok"}\\n\`\`\`\\n' \\
       | darius run complete "$DARIUS_RUN" --project "$DARIUS_PROJECT" --outcome complete --findings-stdin --who claude:fake >/dev/null ;;
+  plan-auth-fail)
+    if [ -n "\${ANTHROPIC_API_KEY:-}" ]; then
+      printf 'ok\\n\`\`\`darius-result\\n{"v":1,"status":"ok","summary":"key fallback ok"}\\n\`\`\`\\n' \\
+        | darius run complete "$DARIUS_RUN" --project "$DARIUS_PROJECT" --outcome complete --findings-stdin --who claude:fake >/dev/null
+      printf '{"type":"result","subtype":"success","is_error":false,"session_id":"fake-key-session","total_cost_usd":0.01,"num_turns":1,"duration_ms":50,"result":"done"}\\n'
+      exit 0
+    fi
+    printf '{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","api_error_status":401,"api_error_type":"authentication_error","session_id":"fake-plan-expired","total_cost_usd":0,"num_turns":1,"duration_ms":20,"result":"Failed to authenticate. API Error: 401 OAuth access token has expired. Re-authenticate to continue."}\\n'
+    exit 1 ;;
   hold)
     darius run hold "$DARIUS_RUN" --project "$DARIUS_PROJECT" --question "may I push?" --who claude:fake >/dev/null ;;
   *) : ;;
@@ -1122,4 +1138,108 @@ test("a held run resumed in the same session: the second run.cost line is the de
   assert.ok(Math.abs((view.cost?.usd ?? 0) - 0.025) < 1e-9, JSON.stringify(view.cost));
   const spent = monthSpend(readLedger(openProject(project)), fingerprint(secret), new Date(), 1);
   assert.ok(Math.abs(spent - 0.025) < 1e-9, `the budget sum is the run's cost, not 0.035: ${String(spent)}`);
+});
+
+test("expired OAuth on plan with order plan, key blocks plan, falls back to key on the first ritual, and runs later rituals on key directly", async () => {
+  freshLogins();
+  appendLine(openProject(GLOBAL_PROJECT), { who: "test", type: "login.unblocked", login: "plan", by: "operator" });
+  const secret = await globalKey();
+  const print = fingerprint(secret);
+  const { setLoginDefault } = await import("../src/core/login-default.ts");
+  setLoginDefault({ scope: GLOBAL_SCOPE, order: ["plan", "key"], who: "test" });
+  try {
+    const project = "lk-plan-auth-fallback";
+    seedRitual(project, "first");
+    seedRitual(project, "second");
+    fake("plan-auth-fail", OK_RESULT, 0);
+    const blocksBefore = globalLinesOf("login.blocked").length;
+    const launchesBefore = launchCount();
+    const report = await batch(project);
+    assert.equal(report.ok, true, JSON.stringify(report));
+    const ran = entries(report);
+    assert.equal(ran.length, 2);
+    const [first, second] = ran;
+    assert.equal(first?.action, "started");
+    assert.equal(first?.end, "complete");
+    assert.equal(first?.login, "key");
+    assert.equal(first?.key, print);
+    assert.match((first?.warnings ?? []).join("\n"), /login-fallback: plan login failed authentication .* fell back to key/u);
+    assert.equal(second?.action, "started");
+    assert.equal(second?.end, "complete");
+    assert.equal(second?.login, "key");
+    assert.equal(second?.key, print);
+    assert.equal((second?.warnings ?? []).some((w) => w.includes("login-fallback")), false, "second ritual went straight to key without trying plan");
+    // 1 failed plan attempt for first + 1 key attempt for first + 1 key attempt for second = 3 launches (not 4).
+    assert.equal(launchCount() - launchesBefore, 3);
+    const newBlocks = globalLinesOf("login.blocked").slice(blocksBefore);
+    assert.equal(newBlocks.length, 1, "one auth-failed block line in _global");
+    assert.equal(newBlocks[0]?.reason, "auth-failed");
+    const alert = ledgerAlerts(openProject(GLOBAL_PROJECT), newBlocks, "", hostId())[0];
+    assert.ok(alert !== undefined);
+    assert.match(alert.title, /^Claude plan login failed on /u);
+    assert.match(alert.body, /darius key unblock plan/u);
+    // Both key runs record plan passed over as plan-auth.
+    for (const entry of [first, second]) {
+      const started = linesOf(project, "run.started").find((line) => line.run === entry?.run);
+      assert.deepEqual(started?.login_passed, [{ source: "plan", reason: "plan-auth" }]);
+    }
+  } finally {
+    appendLine(openProject(GLOBAL_PROJECT), { who: "test", type: "login.unblocked", login: "plan", by: "operator" });
+    setLoginDefault({ scope: GLOBAL_SCOPE, order: null, who: "test" });
+  }
+});
+
+test("expired OAuth on plan-only blocks plan after the first failure so later rituals skip as plan-auth without extra launches, and key unblock plan clears it", async () => {
+  freshLogins();
+  appendLine(openProject(GLOBAL_PROJECT), { who: "test", type: "login.unblocked", login: "plan", by: "operator" });
+  const { setLoginDefault } = await import("../src/core/login-default.ts");
+  setLoginDefault({ scope: GLOBAL_SCOPE, order: ["plan"], who: "test" });
+  try {
+    const project = "lk-plan-auth-only";
+    seedRitual(project, "alpha");
+    seedRitual(project, "beta");
+    fake("plan-auth-fail", OK_RESULT, 0);
+    const launchesBefore = launchCount();
+    const report = await batch(project);
+    assert.equal(report.ok, false);
+    const [alpha, beta] = entries(report);
+    assert.equal(alpha?.action, "started");
+    assert.equal(alpha?.end, "failed");
+    assert.equal(alpha?.runReason, "auth-failed");
+    assert.equal(beta?.action, "skipped");
+    assert.equal(beta?.reason, "plan-auth");
+    assert.equal(launchCount() - launchesBefore, 1, "beta skipped before launching claude");
+    assert.equal(skipAlerts(report.projects[0] ?? { project: "", syncBefore: "", syncAfter: "", rituals: [] }, report).length, 0, "plan-auth skip sends no extra alert beyond login.blocked");
+
+    // Unblocking clears the block.
+    const unblocked = await runCli(makeKeyCommand(), ["unblock", "plan"]);
+    assert.equal(unblocked.code, 0);
+    assert.equal(loginBlockOf(readLedger(openProject(GLOBAL_PROJECT)), hostId(), new Date()), undefined);
+  } finally {
+    appendLine(openProject(GLOBAL_PROJECT), { who: "test", type: "login.unblocked", login: "plan", by: "operator" });
+    setLoginDefault({ scope: GLOBAL_SCOPE, order: null, who: "test" });
+  }
+});
+
+test("missing plan login (claude auth status absent) with plan-only skips before launching claude", async () => {
+  freshLogins();
+  appendLine(openProject(GLOBAL_PROJECT), { who: "test", type: "login.unblocked", login: "plan", by: "operator" });
+  const { setLoginDefault } = await import("../src/core/login-default.ts");
+  setLoginDefault({ scope: GLOBAL_SCOPE, order: ["plan"], who: "test" });
+  const project = "lk-plan-absent";
+  seedRitual(project, "alpha");
+  fake("complete", OK_RESULT);
+  process.env.FAKE_AUTH_MODE = "absent";
+  const launchesBefore = launchCount();
+  try {
+    const report = await batch(project);
+    assert.equal(report.ok, false);
+    const [alpha] = entries(report);
+    assert.equal(alpha?.action, "skipped");
+    assert.equal(alpha?.reason, "no-plan");
+    assert.equal(launchCount(), launchesBefore, "claude was never launched");
+  } finally {
+    delete process.env.FAKE_AUTH_MODE;
+    setLoginDefault({ scope: GLOBAL_SCOPE, order: null, who: "test" });
+  }
 });

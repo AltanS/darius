@@ -85,6 +85,8 @@ const PLAN_LIMIT_TEXT = /\bhit your (?:[\w-]+ )*limit\b|\bout of (?:extra )?usag
 const RESET_WORD = /\bresets?\b/iu;
 const CREDIT_TEXT = /credit balance is too low|insufficient (?:credit|funds|balance)|purchase (?:more )?credits/iu;
 const AUTH_WORDS = /invalid (?:x-)?api[ -]?key|failed to authenticate|invalid bearer token/iu;
+/** The harness's own words for a bad login, for a result without `api_error_status`. */
+const AUTH_TEXT = /\b401\b[^\n]{0,80}\b(?:OAuth|token|authenticat)|Failed to authenticate|Invalid API key|Please run \/login/iu;
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const RESET_AT = /resets?\s+(?:at\s+|on\s+)?(?:([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)\b/iu;
 /** The older Claude Code form: `Claude AI usage limit reached|1764633600`. */
@@ -324,6 +326,28 @@ export function decideReason(facts: ReasonFacts): RunReason {
   if (facts.isTurnLimit === true || facts.result?.subtype === "error_max_turns") return "turn-limit";
   if (facts.result?.subtype === "error_during_execution" || facts.result?.is_error === true) return "harness-error";
   return "no-hand-in";
+}
+
+/**
+ * The harness's error text when the run failed on its login (0.136.0), else
+ * undefined. Claude Code's result JSON carries `api_error_status`; stdout
+ * and stderr are read too, for a harness or version that has no such field.
+ */
+export function authFailure(
+  launch: { stdout: string; stderrTail?: string | undefined },
+  facts: { result: { readonly [key: string]: JsonValue } | null },
+): string | undefined {
+  const result = facts.result;
+  const status = result?.api_error_status;
+  const text = isText(result?.result) ? result.result : "";
+  if (status === 401 || status === 403) return text !== "" ? text : `API error ${String(status)}`;
+  // A session that did its work may quote such words; only a run that ended on an error is read for them.
+  if (result !== null && result.is_error !== true) return undefined;
+  for (const source of [text, launch.stdout.slice(-8192), launch.stderrTail ?? ""]) {
+    const match = AUTH_TEXT.exec(source);
+    if (match !== null) return source.slice(Math.max(0, match.index - 40), match.index + 160).trim();
+  }
+  return undefined;
 }
 
 /**

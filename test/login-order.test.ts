@@ -735,3 +735,67 @@ test("GET /api/login.json: the defaults, this host's plan login and the blocks, 
   assert.deepEqual(pure.otherBlocks.map((block) => block.host), ["host-b"]);
   fresh();
 });
+
+// --- 9. missing plan login and expired OAuth fallback -----------------------------------------
+
+function absentPlan(): ReturnType<typeof readPlanLogin> {
+  return { present: false, plan: null, method: "none" };
+}
+
+function unknownPlan(): ReturnType<typeof readPlanLogin> {
+  return { present: null, plan: null, method: null };
+}
+
+test("missing plan login (claude auth status false): plan, key falls back to key; plan-only skips as no-plan; unknown stays usable", async () => {
+  fresh(["lo-noplan"]);
+
+  // No key and no plan login: skips as no-plan, naming both sources.
+  const neither = await decideLogin({ login: ["plan", "key"], project: "lo-noplan", now: new Date(), planLogin: absentPlan });
+  assert.equal(neither.ok, false);
+  assert.ok(!neither.ok);
+  assert.equal(neither.reason, "no-plan");
+  assert.match(neither.detail, /the plan login cannot start \(no-plan\).*the key cannot start \(no-key\)/u);
+
+  // Plan-only with absent plan login skips as no-plan.
+  const planOnly = await decideLogin({ login: "plan", project: "lo-noplan", now: new Date(), planLogin: absentPlan });
+  assert.ok(!planOnly.ok);
+  assert.equal(planOnly.reason, "no-plan");
+
+  // Unknown plan login (e.g. claude auth status unavailable) does not skip plan.
+  const unsure = await decideLogin({ login: "plan", project: "lo-noplan", now: new Date(), planLogin: unknownPlan });
+  assert.ok(unsure.ok);
+  assert.equal(unsure.login.kind, "plan");
+
+  // Global key set + plan, key order + absent plan login -> passes over plan as no-plan and takes key.
+  const print = fingerprint(await globalKey());
+  setLoginDefault({ scope: GLOBAL_SCOPE, order: ["plan", "key"], who: "test" });
+  const fellBack = await decideLogin({ project: "lo-noplan", now: new Date(), planLogin: absentPlan });
+  assert.ok(fellBack.ok);
+  assert.equal(fellBack.login.kind, "key");
+  assert.equal(fellBack.login.record.fingerprint, print);
+  assert.deepEqual(fellBack.passedOver, [{ source: "plan", reason: "no-plan" }]);
+
+  // End-to-end runDue with FAKE_AUTH_MODE=absent uses key directly without launching plan.
+  seedRitual("lo-noplan", "one");
+  seedRitual("lo-noplan", "two");
+  process.env.FAKE_AUTH_MODE = "absent";
+  try {
+    const dry = await cli(runCommand, ["now", "one", "--project", "lo-noplan", "--dry-run"]);
+    assert.equal(dry.code, 0, dry.stderr);
+    assert.match(dry.stdout, /plan login passed over: no-plan/u);
+
+    const { report } = await runDue({ projects: ["lo-noplan"], isDryRun: false, who: "test", timeoutMs: 60_000, now: {}, inject: { cfg: loadConfigIfPresent(), s3: null } });
+    const rituals = report.projects.flatMap((one) => one.rituals);
+    assert.equal(rituals.length, 2);
+    for (const entry of rituals) {
+      assert.equal(entry.action, "started");
+      assert.equal(entry.login, "key");
+      assert.equal(entry.key, print);
+      const started = readLedger(openProject("lo-noplan")).find((one) => one.run === entry.run && one.type === "run.started");
+      assert.deepEqual(started?.login_passed, [{ source: "plan", reason: "no-plan" }]);
+    }
+  } finally {
+    delete process.env.FAKE_AUTH_MODE;
+  }
+  fresh(["lo-noplan"]);
+});

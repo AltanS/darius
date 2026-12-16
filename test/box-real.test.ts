@@ -1066,6 +1066,7 @@ function fakeHarness(tree: Tree, bash: string): string {
     [
       `#!${bash}`,
       'if [ "${1:-}" = --version ]; then echo "2.1.999 (Claude Code)"; exit 0; fi',
+      'if [ "${1:-}" = auth ]; then printf \'{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}\\n\'; exit 0; fi',
       'scratch="$(dirname "$DARIUS_RUN_POLICY")/scratch"',
       'printf "%s\\n" "$PWD" > "$scratch/pwd"',
       `if touch ${join(tree.store, "acme-forged")} 2>/dev/null; then echo yes > "$scratch/forged"; fi`,

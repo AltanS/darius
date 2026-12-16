@@ -400,3 +400,89 @@ test("GET /api/inbox.json answers like the CLI, ?project= narrows it, an unknown
   const post = await respond("POST", new URL("http://host-a:4747/api/inbox.json"), new Headers(), "owner on host-b", APP);
   assert.equal(post.status === 405 || post.status === 404 || post.status === 403, true);
 });
+
+/** Splits a single-quoted shell command emitted by `inbox.act` into argv tokens (dropping the leading `darius`). */
+function parseActArgv(act: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let inSingle = false;
+  for (let index = 0; index < act.length; index += 1) {
+    const ch = act[index] ?? "";
+    if (inSingle) {
+      if (ch === "'" && act.slice(index, index + 4) === "'\\''") {
+        current += "'";
+        index += 3;
+        continue;
+      }
+      if (ch === "'") {
+        inSingle = false;
+        continue;
+      }
+      current += ch;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      continue;
+    }
+    if (/\s/u.test(ch)) {
+      if (current !== "") {
+        tokens.push(current);
+        current = "";
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current !== "") tokens.push(current);
+  assert.equal(tokens[0], "darius", `expected darius command: ${act}`);
+  return tokens.slice(1);
+}
+
+test("every darius inbox action hint parses and executes cleanly both outside a project dir and inside a ritual-only checkout", () => {
+  const ran = darius(["inbox", "--json"]);
+  assert.equal(ran.status, 0, ran.stderr);
+  const body: { items: { kind: string; act: string; project: string | null }[] } = JSON.parse(ran.stdout);
+  assert.ok(body.items.length > 0);
+  // Also test from inside a linked checkout whose marker does NOT own vigil.
+  const ritualOnlyRepo = join(sandbox, "ritual-only-repo");
+  mkdirSync(ritualOnlyRepo, { recursive: true });
+  writeFileSync(join(ritualOnlyRepo, ".darius.toml"), 'v = 3\nproject = "ritual-only-repo"\ntz = "UTC"\nkinds = ["ritual"]\n');
+
+  for (const cwd of [sandbox, ritualOnlyRepo]) {
+    for (const item of body.items) {
+      const argv = parseActArgv(item.act);
+      const result = spawnSync(BIN, argv, { encoding: "utf8", env: { ...process.env }, cwd });
+      assert.notEqual(result.status, 2, `${item.kind} (${item.act}) in ${cwd} failed with usage error: ${result.stderr}`);
+      if (item.kind === "unreadable-project") {
+        assert.equal(result.status, 1, `unreadable project doctor reports unhealthy: ${result.stdout} ${result.stderr}`);
+        assert.match(result.stdout, /FAIL: project broken is unreadable/u);
+      } else {
+        assert.equal(result.status, 0, `${item.kind} (${item.act}) in ${cwd} failed: ${result.stderr}`);
+      }
+    }
+    // Also verify `darius vigil list --project shop` works from both directories.
+    const listed = spawnSync(BIN, ["vigil", "list", "--project", "shop"], { encoding: "utf8", env: { ...process.env }, cwd });
+    assert.equal(listed.status, 0, `vigil list --project shop in ${cwd}: ${listed.stderr}`);
+    assert.match(listed.stdout, /v-flag/u);
+  }
+});
+
+test("inbox vigil detail uses plain words for unknown, pending, and broken failKind values", () => {
+  const plain = openProject("vigil-words", { create: true });
+  for (const [slug, failKind] of [
+    ["v-real-fail", "unknown"],
+    ["v-pending", "pending"],
+    ["v-broken", "broken"],
+  ] as const) {
+    vigil(plain, slug);
+    const item = `vigil/${slug}`;
+    appendLine(plain, { who: "sweep", type: "evidence", item, check: `${item}#0`, exit: 1, outcome: "fail", output_sha: putBlob(plain, "out\n"), duration_ms: 1, at: hoursAgo(2) });
+    appendLine(plain, { who: "sweep", type: "vigil.swept", item, outcome: "failed", fail_kind: failKind, gate: "n/a", checks: [{ index: 0, outcome: "fail", exit: 1, fail_kind: failKind }], at: hoursAgo(2) });
+  }
+  const items = collectInbox({ project: "vigil-words", now: NOW });
+  const bySlug = new Map(items.map((item) => [item.ref.vigil, item.detail]));
+  assert.equal(bySlug.get("v-real-fail"), "a check failed");
+  assert.equal(bySlug.get("v-pending"), "a check is still pending");
+  assert.equal(bySlug.get("v-broken"), "a check could not run (broken)");
+});

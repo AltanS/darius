@@ -56,6 +56,8 @@ export type SkipReason =
   | "key-unreadable"
   | "budget-used-up"
   | "plan-limit"
+  | "no-plan"
+  | "plan-auth"
   | "no-login"
   /** Three equal failures stopped the ritual on this host (0.150.0). Not a failing skip: the candle is the notice, the timer stays quiet, the daily digest lists it, a person who asks gets exit 1. */
   | "ritual-blocked"
@@ -203,6 +205,8 @@ export const FAILING_SKIPS: ReadonlySet<string> = new Set([
   "key-unreadable",
   "budget-used-up",
   "plan-limit",
+  "no-plan",
+  "plan-auth",
   "no-login",
 ]);
 
@@ -211,7 +215,7 @@ export const FAILING_SKIPS: ReadonlySet<string> = new Set([
  * `login.blocked` line sends one notice, so the skips it causes send none, however many
  * rituals wait on it.
  */
-const BLOCK_SKIPS: ReadonlySet<string> = new Set(["key-blocked", "budget-used-up", "plan-limit"]);
+const BLOCK_SKIPS: ReadonlySet<string> = new Set(["key-blocked", "budget-used-up", "plan-limit", "plan-auth"]);
 
 /**
  * Skip details darius writes itself. The others (gate-broken, box-broken, error) can hold
@@ -231,6 +235,7 @@ const OWN_DETAILS: ReadonlySet<string> = new Set([
   "checkout-behind",
   "checkout-stale",
   "no-key",
+  "no-plan",
   "no-login",
 ]);
 

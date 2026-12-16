@@ -83,12 +83,17 @@ test("routeVerb: darius verbs, legacy verbs, the vigil clash, and unknown verbs"
     if (verb === "vigil") continue;
     assert.equal(routeVerb(verb, undefined, isRegistered, RITUAL_ONLY), "legacy", verb);
   }
-  // vigil is not a darius kind yet: its verbs go to the legacy writer even
-  // though darius registers `vigil`. The daily timer's sweep stays native.
-  for (const sub of ["add", "list", "close", "set-body", "show", undefined]) {
+  // vigil is not a darius kind yet: legacy-shared verbs go to the legacy writer even
+  // though darius registers `vigil`. Native-only subverbs and `--project` calls stay native.
+  for (const sub of ["add", "list", "close", "set-body", undefined]) {
     assert.equal(routeVerb("vigil", sub, isRegistered, RITUAL_ONLY), "legacy", String(sub));
   }
-  assert.equal(routeVerb("vigil", "sweep", isRegistered, RITUAL_ONLY), "darius");
+  for (const sub of ["show", "set", "pause", "resume", "sweep"]) {
+    assert.equal(routeVerb("vigil", sub, isRegistered, RITUAL_ONLY), "darius", sub);
+  }
+  for (const sub of ["add", "list", "close", "set-body", "show", "set", "pause", "resume", "sweep", undefined]) {
+    assert.equal(routeVerb("vigil", sub, isRegistered, RITUAL_ONLY, { hasProjectFlag: true }), "darius", `--project ${String(sub)}`);
+  }
   // With vigil owned, vigil verbs go to darius; verbs of no kind still go to legacy.
   for (const sub of ["add", "list", "close", "set-body", "show", "sweep", undefined]) {
     assert.equal(routeVerb("vigil", sub, isRegistered, WITH_VIGIL), "darius", String(sub));
@@ -132,6 +137,15 @@ test("vigil add|list|close go to the legacy CLI; vigil sweep does not", () => {
   const sweep = darius(["vigil", "sweep", "--project", "no-such-project", "--json"]);
   assert.doesNotMatch(sweep.stdout, /"argv"/u);
   assert.doesNotMatch(sweep.stderr, /fake legacy/u);
+
+  const show = darius(["vigil", "show", "a-vigil", "--project", "no-such-project"]);
+  assert.doesNotMatch(show.stdout, /"argv"/u);
+  assert.doesNotMatch(show.stderr, /fake legacy/u);
+
+  const listProject = darius(["vigil", "list", "--project", "no-such-project"]);
+  assert.equal(listProject.status, 0, listProject.stderr);
+  assert.doesNotMatch(listProject.stdout, /"argv"/u);
+  assert.doesNotMatch(listProject.stderr, /fake legacy/u);
 });
 
 /** A repo with a v3 marker whose `kinds` line is `kindsLine` (none when empty). */

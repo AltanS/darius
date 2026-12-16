@@ -77,7 +77,7 @@ export function isSelftestProject(name: string): boolean {
 const NOISE_WHO: ReadonlySet<string> = new Set(["import", "acceptance"]);
 
 /** The outcomes the web app paints as a failure (`BAD_OUTCOMES` in web/app/lib/tone.ts, `outcomeTone` "bad"). */
-const BAD_OUTCOMES: ReadonlySet<string> = new Set(["failed", "refused", "error", "box-broken", "gate-broken", "harness-unchecked", "profile-invalid", "subagents-unproven", "tool-missing", "no-key", "key-blocked", "key-unreadable", "budget-used-up", "plan-limit", "no-login", "ritual-blocked"]);
+const BAD_OUTCOMES: ReadonlySet<string> = new Set(["failed", "refused", "error", "box-broken", "gate-broken", "harness-unchecked", "profile-invalid", "subagents-unproven", "tool-missing", "no-key", "key-blocked", "key-unreadable", "budget-used-up", "plan-limit", "no-plan", "plan-auth", "no-login", "ritual-blocked"]);
 
 export interface InboxRef {
   run?: string;
@@ -319,6 +319,13 @@ interface VigilFacts {
   titles: Map<string, string>;
 }
 
+/** Plain wording for a flagged vigil's failKind, matching docs/glossary.md and vigil-candle.ts. */
+function vigilFlagDetail(failKind: string | undefined): string {
+  if (failKind === "pending") return "a check is still pending";
+  if (failKind === "broken") return "a check could not run (broken)";
+  return "a check failed";
+}
+
 function vigilItems(project: Project, ledger: readonly LedgerLine[], ctx: Context): VigilFacts {
   const name = project.name;
   const facts: VigilFacts = { items: [], flagged: new Set(), titles: new Map() };
@@ -348,7 +355,7 @@ function vigilItems(project: Project, ledger: readonly LedgerLine[], ctx: Contex
       kind: "vigil",
       project: name,
       title: inboxLine(doc.header.title),
-      detail: `its check is flagged (${status.failKind ?? "unknown"})`,
+      detail: vigilFlagDetail(status.failKind),
       severity: "medium",
       since: swept?.at ?? lines.at(-1)?.at ?? ctx.now.toISOString(),
       ref: { vigil: slug },

@@ -57,6 +57,7 @@ writeFileSync(
   `#!${BASH}
 set -euo pipefail
 if [ "\${1:-}" = --version ]; then printf '2.1.999 (Claude Code)\\n'; exit 0; fi
+if [ "\${1:-}" = auth ]; then printf '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}\\n'; exit 0; fi
 case "\${FAKE_CLAUDE_MODE:-complete}" in
   complete)
     result="\${FAKE_CLAUDE_RESULT:-}"

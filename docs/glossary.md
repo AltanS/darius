@@ -548,12 +548,15 @@ run-due report. The web app words them in health reasons and in the word of a ru
 | "darius cannot read the key file on this machine. Set the key again in Settings, Keys." | key-unreadable | darius cannot read the key file. |
 | "The key spent its monthly budget. Raise the budget in Settings, Keys, or wait for the reset day." | budget-used-up | The key spent its monthly budget. |
 | "The Claude plan is at its usage limit on this machine. The ritual starts again after the limit resets." | plan-limit | The Claude plan login of this host is at its usage limit, until its reset. |
+| "This machine has no Claude plan login. Log in with claude, or run darius login set key." | no-plan | This host has no Claude plan login (`claude auth status` reports not logged in). |
+| "The Claude plan login failed authentication on this machine. Log in with claude, then run darius key unblock plan." | plan-auth | The Claude plan login failed authentication on this host, until unblocked or 24 hours pass. |
 | "The login order names no login that this harness offers. Set another order in Settings, Keys, or with darius login set." | no-login | No source of the login order is offered by the harness (0.147.0). |
 
 `ritual-blocked` (0.150.0) is a skip too, but not a failing one: the web app words it ("Three runs in a row failed for the same reason, so darius stopped this ritual on this machine. Fix the cause, then run darius ritual unblock."), the timer stays quiet, and the daily digest lists it.
 
 In a list of reasons of a workspace the web app uses the short phrases "no key set", "key blocked",
-"key unreadable", "key budget used up", "plan limit reached" and "no login offered".
+"key unreadable", "key budget used up", "plan limit reached", "no plan login", "plan login failed"
+and "no login offered".
 
 **Run failure reasons** (`failure` on `run.completed`, 0.146.0). The page of a failed run shows the
 sentence.

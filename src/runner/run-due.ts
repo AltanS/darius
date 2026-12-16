@@ -147,8 +147,9 @@ import { followUpSection, parentResult, type FollowUp } from "./follow-up.ts";
 import { boxReadiness, type BoxReadiness } from "./box-check.ts";
 import { harnessReadiness, type Readiness } from "./harness-check.ts";
 import { acknowledgeRun, recordHold } from "./hold.ts";
-import { classifyFailure, decideReason, isRitualLevel, type FailureClass, type RunReason } from "./failure.ts";
-import { boxLogin, boxSecretInput, decideLogin, harnessEnv, HARNESS_PROVIDER, loginDrops, loginKey, recordLoginFailure, runLimitUsd, settleLogin, type LoginDecision, type LoginFrom, type PassedOver, type RunLogin } from "./login.ts";
+import { authFailure, classifyFailure, decideReason, isRitualLevel, type FailureClass, type RunReason } from "./failure.ts";
+import { boxLogin, boxSecretInput, decideLogin, harnessEnv, HARNESS_PROVIDER, loginDrops, loginKey, recordLoginFailure, recordPlanAuthFailure, runLimitUsd, settleLogin, type LoginDecision, type LoginFrom, type PassedOver, type RunLogin } from "./login.ts";
+import { PLAN_LOGIN_UNKNOWN, readPlanLogin, type PlanLogin } from "./plan-login.ts";
 import { withRunSandbox, type RunSandbox, type SandboxRequest } from "./box-launch.ts";
 import { buildEnv, fenced, followUpRitual, gateCommand, preflightGate, writeRunFiles, type OrderPrompt, type PromptInput } from "./launch.ts";
 import { readSessionNote, resumeMessage, writeSessionNote } from "./resume.ts";
@@ -378,8 +379,8 @@ interface ProjectContext {
   options: RunDueOptions;
   /** What the checkout's marker said at the start of this project's batch. Absent without a checkout here. */
   repo?: RepoState;
-  /** Shared by every project of the batch: one version check per harness, one box gate, one behind check per checkout, and the report that lists the checks. */
-  batch: { readiness: Map<string, Readiness>; box?: BoxReadiness; behind: Map<string, BehindCheck>; report: BatchReport };
+  /** Shared by every project of the batch: one version check per harness, one plan login probe, one box gate, one behind check per checkout, and the report that lists the checks. */
+  batch: { readiness: Map<string, Readiness>; planLogin?: PlanLogin; box?: BoxReadiness; behind: Map<string, BehindCheck>; report: BatchReport };
   /** The refusal line when the sync before the batch was refused for the compat floor (0.126.0). */
   outdated?: string;
   /** How the sync before the batch ended: "ok", "offline", "lease-held", "no-remote", "darius-outdated"; absent in a dry run. */
@@ -640,27 +641,7 @@ function brokenAction(surface: SurfaceId): string {
   return surface === "hc" ? "the hc terminal was killed" : "the herdr tab was closed";
 }
 
-/** The harness's own words for a bad login, for a result without `api_error_status`. */
-const AUTH_TEXT = /\b401\b[^\n]{0,80}\b(?:OAuth|token|authenticat)|Failed to authenticate|Invalid API key|Please run \/login/iu;
-
-/**
- * The harness's error text when the run failed on its login (0.136.0), else
- * undefined. Claude Code's result JSON carries `api_error_status`; stdout
- * and stderr are read too, for a harness or version that has no such field.
- */
-export function authFailure(launch: Pick<LaunchResult, "stdout" | "stderrTail">, facts: ResultFacts): string | undefined {
-  const result = facts.result;
-  const status = result?.api_error_status;
-  const text = isJsonText(result?.result) ? result.result : "";
-  if (status === 401 || status === 403) return text !== "" ? text : `API error ${String(status)}`;
-  // A session that did its work may quote such words; only a run that ended on an error is read for them.
-  if (result !== null && result.is_error !== true) return undefined;
-  for (const source of [text, launch.stdout.slice(-8192), launch.stderrTail ?? ""]) {
-    const match = AUTH_TEXT.exec(source);
-    if (match !== null) return source.slice(Math.max(0, match.index - 40), match.index + 160).trim();
-  }
-  return undefined;
-}
+export { authFailure };
 
 /** What finalizeRun knows about the launch that ended. */
 interface EndedLaunch {
@@ -1411,7 +1392,11 @@ async function launchRun(ctx: ProjectContext, target: RunTarget, prepared: Prepa
   const blockNote = reason === undefined || !isRitualLevel(reason) ? undefined : blockNoteOf(ctx, doc, reason);
   const herdrEnv = surface === "herdr" && login.kind === "plan" && !sandbox.isBox ? HERDR_PLAN_ENV_WARNING : undefined;
   const cost = recordCost(ctx, target, { facts, launch, resumed: prepared.sessionId });
-  const notes = [herdrEnv, watchNote, cost.warning, failed === undefined ? undefined : await recordFailure(ctx, login, failed), blockNote].filter((note) => note !== undefined);
+  const planAuthNote =
+    failed === undefined && reason === "auth-failed" && login.kind === "plan"
+      ? recordPlanAuthFailure(login, "The Claude plan login failed authentication on this host.", { now: clockNow(ctx), who: ctx.options.who })
+      : undefined;
+  const notes = [herdrEnv, watchNote, cost.warning, failed === undefined ? undefined : await recordFailure(ctx, login, failed), planAuthNote, blockNote].filter((note) => note !== undefined);
   if (launch.boxBroken !== undefined) {
     // The tab is closed (the terminal killed) and the run is failed (finalizeRun): a box the surface cannot prove never runs on.
     appendRunLog(prepared.files.dir, `box: ${brokenAction(surface)}, ${launch.boxBroken}`);
@@ -1728,6 +1713,71 @@ function orderTargetOf(
   return { order };
 }
 
+/** Reads this host's Claude plan login once per batch. Non-claude harnesses return unknown. */
+function batchPlanLogin(ctx: ProjectContext, harness: HarnessAdapter): PlanLogin {
+  if (harness.id !== "claude") return PLAN_LOGIN_UNKNOWN;
+  ctx.batch.planLogin ??= readPlanLogin({ bin: harnessBin(ctx, harness) });
+  return ctx.batch.planLogin;
+}
+
+/** What `launchDecidedRitual` needs after `decideLogin` succeeds. */
+interface ResolvedLaunch {
+  slug: string;
+  doc: Document<Ritual>;
+  runDir: string;
+  where: { dir: string; from: string };
+  order?: OrderTarget | undefined;
+  repoRitual?: RepoRitual | undefined;
+  timeoutMs: number;
+  isByHand: boolean;
+  resolution: Resolution;
+  decided: Extract<LoginDecision, { ok: true }>;
+  warnings: string[];
+}
+
+/** Resolves surface, watch, gates and starts one ritual with the decided login. */
+async function launchDecidedRitual(ctx: ProjectContext, input: ResolvedLaunch): Promise<RitualEntry> {
+  const { slug, doc, runDir, where, order, repoRitual, timeoutMs, isByHand, resolution, decided } = input;
+  const { followUp } = ctx.options;
+  const { login } = decided;
+  const warnings = [...input.warnings];
+  if (login.kind === "plan" && login.warning !== undefined) warnings.push(login.warning);
+  const chosen = followUp === undefined ? await chooseSurface(resolution.profile, login) : await followUpSurface(followUp, doc.header, resolution.profile, login);
+  if ("refused" in chosen) return skipped(slug, "not-followable", chosen.refused);
+  const surface = chosen;
+  // 0.148.0: a viewer in hc, for a run that is headless once the surface is settled; the other surfaces ignore it.
+  const watchChoice = chooseWatch({ watch: resolution.profile.watch, project: ctx.project.name, defaults: readWatchDefaults() });
+  const watch = decideWatch(watchChoice, surface.surface);
+  // `sandbox = "off"` in the marker: this ritual runs unboxed, so the box check does not gate it.
+  const boxed: BoxReadiness = repoRitual?.sandbox === "off" ? { ready: true } : await boxGate(ctx);
+  if (!boxed.ready) return skipped(slug, "box-broken", boxed.detail);
+  const ready = await readiness(ctx, resolution.harness, login);
+  if (!ready.ready) return skipped(slug, ready.isBoxBroken === true ? "box-broken" : "harness-unchecked", ready.detail);
+  if (ctx.options.isDryRun) {
+    const pending = [boxed.pending, ready.pending].filter((note) => note !== undefined);
+    const dryWarnings = [...warnings, ...pending];
+    const entry: RitualEntry = { ...launchFacts(resolution, surface, dryWarnings), ...loginFacts(decided, resolution.profile.maxUsd), watch: watch.value, watchFrom: watch.from, slug, action: "would-start" };
+    if (followUp !== undefined) {
+      entry.followUpOf = followUp.parent;
+      entry.detail = followUpDetail(surface.surface, where.dir);
+    }
+    return entry;
+  }
+  // Last, so the fetch runs only for a run that would start now (0.126.0).
+  if (!isByHand && where.from !== "store") {
+    const line = behindLine(ctx.project.name, await behindOf(ctx, where.dir));
+    if (line !== null && ctx.cfg?.run.behind === "refuse") return skipped(slug, "checkout-behind", `${line}: pull it, or set [run] behind = "warn"`);
+  }
+  const proven = withSubagentProof(doc, ready, resolution.harness);
+  if (proven === null) {
+    const retry = `darius harness check ${resolution.harness.id}`;
+    return skipped(slug, "subagents-unproven", `an act ritual with subagents needs the gate check of ${resolution.harness.id} ${ready.version} to prove them on this host; run ${retry}`);
+  }
+  const target: Omit<RunTarget, "run"> = { doc: proven.doc, cwd: runDir, resolution, surface, warnings: [...warnings, ...proven.warnings], timeoutMs, box: boxKeys(repoRitual), login, loginFrom: decided.from, passedOver: decided.passedOver, watch, collie: isCollieOn(ctx.host) };
+  if (order !== undefined) target.order = order;
+  return await runRitual(ctx, target);
+}
+
 async function handleRitual(ctx: ProjectContext, slug: string): Promise<RitualEntry | null> {
   const stored = ctx.project.readItem<Ritual>("ritual", slug);
   if (stored === null) return null;
@@ -1784,47 +1834,33 @@ async function handleRitual(ctx: ProjectContext, slug: string): Promise<RitualEn
       return skipped(slug, "not-followable", `profile ${name} has permissions gated, and its allowlist would refuse the granted lines; name a profile with permissions = "skip" in [defaults] follow_up of .darius.toml`);
     }
     // 0.146.0: the login is decided before anything that can cost a model call, the gate check included.
-    const decided = await decideLogin({ login: resolution.profile.login, maxUsd: resolution.profile.maxUsd, project: ctx.project.name, now: ctx.now, offered: resolution.harness.logins });
+    const planLogin = (): PlanLogin => batchPlanLogin(ctx, resolution.harness);
+    const decided = await decideLogin({ login: resolution.profile.login, maxUsd: resolution.profile.maxUsd, project: ctx.project.name, now: ctx.now, offered: resolution.harness.logins, planLogin });
     // 0.146.2: the decision only reads. A dry run shows it and never settles it, so it writes no line.
     if (!ctx.options.isDryRun) settleLogin(decided, { now: ctx.now, who: ctx.options.who });
     queueAlerts(ctx, decided.alerts);
     if (!decided.ok) return skipped(slug, decided.reason, decided.detail);
-    const { login } = decided;
-    if (login.kind === "plan" && login.warning !== undefined) markerWarnings.push(login.warning);
-    const chosen = followUp === undefined ? await chooseSurface(resolution.profile, login) : await followUpSurface(followUp, doc.header, resolution.profile, login);
-    if ("refused" in chosen) return skipped(slug, "not-followable", chosen.refused);
-    const surface = chosen;
-    // 0.148.0: a viewer in hc, for a run that is headless once the surface is settled; the other surfaces ignore it.
-    const watchChoice = chooseWatch({ watch: resolution.profile.watch, project: ctx.project.name, defaults: readWatchDefaults() });
-    const watch = decideWatch(watchChoice, surface.surface);
-    // `sandbox = "off"` in the marker: this ritual runs unboxed, so the box check does not gate it.
-    const boxed: BoxReadiness = repoRitual?.sandbox === "off" ? { ready: true } : await boxGate(ctx);
-    if (!boxed.ready) return skipped(slug, "box-broken", boxed.detail);
-    const ready = await readiness(ctx, resolution.harness, login);
-    if (!ready.ready) return skipped(slug, ready.isBoxBroken === true ? "box-broken" : "harness-unchecked", ready.detail);
-    if (ctx.options.isDryRun) {
-      const pending = [boxed.pending, ready.pending].filter((note) => note !== undefined);
-      const warnings = [...markerWarnings, ...pending];
-      const entry: RitualEntry = { ...launchFacts(resolution, surface, warnings), ...loginFacts(decided, resolution.profile.maxUsd), watch: watch.value, watchFrom: watch.from, slug, action: "would-start" };
-      if (followUp !== undefined) {
-        entry.followUpOf = followUp.parent;
-        entry.detail = followUpDetail(surface.surface, where.dir);
-      }
-      return entry;
-    }
-    // Last, so the fetch runs only for a run that would start now (0.126.0).
-    if (!isByHand && where.from !== "store") {
-      const line = behindLine(ctx.project.name, await behindOf(ctx, where.dir));
-      if (line !== null && ctx.cfg?.run.behind === "refuse") return skipped(slug, "checkout-behind", `${line}: pull it, or set [run] behind = "warn"`);
-    }
-    const proven = withSubagentProof(doc, ready, resolution.harness);
-    if (proven === null) {
-      const retry = `darius harness check ${resolution.harness.id}`;
-      return skipped(slug, "subagents-unproven", `an act ritual with subagents needs the gate check of ${resolution.harness.id} ${ready.version} to prove them on this host; run ${retry}`);
-    }
-    const target: Omit<RunTarget, "run"> = { doc: proven.doc, cwd: runDir, resolution, surface, warnings: [...markerWarnings, ...proven.warnings], timeoutMs, box: boxKeys(repoRitual), login, loginFrom: decided.from, passedOver: decided.passedOver, watch, collie: isCollieOn(ctx.host) };
-    if (order !== undefined) target.order = order;
-    return await runRitual(ctx, target);
+    const baseLaunch = { slug, doc, runDir, where, order, repoRitual, timeoutMs, isByHand, resolution };
+    const first = await launchDecidedRitual(ctx, { ...baseLaunch, decided, warnings: markerWarnings });
+    // When a plan login fails authentication at runtime (expired OAuth session) and the login order names another
+    // source (such as key), the failure blocked plan on this host; retry once with the next login in the order.
+    const canFallback =
+      !ctx.options.isDryRun &&
+      resume === undefined &&
+      first.action === "started" &&
+      first.end === "failed" &&
+      first.runReason === "auth-failed" &&
+      decided.login.kind === "plan" &&
+      decided.order !== null &&
+      decided.order.some((source) => source !== "plan");
+    if (!canFallback) return first;
+    const nowAt = clockNow(ctx);
+    const fallback = await decideLogin({ login: resolution.profile.login, maxUsd: resolution.profile.maxUsd, project: ctx.project.name, now: nowAt, offered: resolution.harness.logins, planLogin });
+    settleLogin(fallback, { now: nowAt, who: ctx.options.who });
+    queueAlerts(ctx, fallback.alerts);
+    if (!fallback.ok || fallback.login.kind === decided.login.kind) return first;
+    const note = `login-fallback: plan login failed authentication (run ${first.run ?? "?"}); fell back to ${fallback.login.kind}`;
+    return await launchDecidedRitual(ctx, { ...baseLaunch, decided: fallback, warnings: [...markerWarnings, note] });
   } catch (cause) {
     return skipped(slug, "error", errorMessage(cause));
   }

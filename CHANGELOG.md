@@ -2,6 +2,17 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.172.2] - 2026-12-16
+
+Fix: plan/key login fallback, inbox vigil and doctor routing, clear vigil flag wording, and GitHub Pages docs CI gating.
+
+### Fixed
+
+- **Claude plan login detection and `plan, key` auth-failure fallback (`src/runner/login.ts`, `src/runner/run-due.ts`, `src/core/keys.ts`, `src/runner/failure.ts`, `src/runner/harness-check.ts`, `src/core/alerts.ts`, `src/web/health.ts`, `web/`).** `planDecision()` now checks `readPlanLogin()` so absent plan logins skip cleanly (`no-plan`) and fall through to `key` in `plan, key` orders. Runtime plan `auth-failed` runs record a 24-hour `plan-auth` block (clearable with `darius key unblock plan`), retry once immediately on the next login source in the order, and stop subsequent rituals in the batch from looping into repeated `auth-failed` runs.
+- **Native `darius vigil` and `darius doctor --project` routing (`src/core/kinds.ts`, `src/core/paths.ts`, `src/cli.ts`, `src/core/keys.ts`).** Routed `vigil show|set|pause|resume|sweep` and `--project`-scoped `vigil` commands to native darius (preserving the single-writer guard for `.tracker/`-owned projects), added `runDoctorForProject()` so `darius doctor --project <name>` works cleanly from any directory, and isolated per-project read errors in `readMonthSpend()` so one corrupt project ledger cannot crash `darius key list`.
+- **Plain vigil failure wording in inbox and web UI (`src/core/inbox.ts`, `web/app/lib/view.ts`, `web/build/`).** Replaced the raw `(unknown)` fail-kind wording on flagged vigils with plain descriptions (`a check failed`, `a check is still pending`, `a check could not run (broken)`).
+- **Docs Site CI workflow when GitHub Pages is disabled (`.github/workflows/docs.yml`).** Split into `build` and `deploy` jobs so `scripts/build_docs_site.py --check-leaks --out site` always runs on `main` pushes while GitHub Pages upload and deploy run only when Pages is enabled or explicitly triggered.
+
 ## [0.172.1] - 2026-12-16
 
 Rollout: enable Control Plane LLM proxy on tailnet-authenticated workers without a Bearer token.
