@@ -20,6 +20,7 @@ import { isBooleanFlag, parseArgs, readStdin } from "./cli/args.ts";
 import { registerCommands } from "./cli/commands.ts";
 import { commandHelp, getCommand, listCommands, register, UsageError, type Command, type ParsedArgs } from "./cli/registry.ts";
 import { isInteractive } from "./cli/tui.ts";
+import { summarizeSkillState } from "./cli/skill.ts";
 import { DEFAULT_KINDS, kindOfVerb, LEGACY_VERBS, routeVerb } from "./core/kinds.ts";
 import { rebuildTrackerIndex, runLegacy } from "./core/legacy-entry.ts";
 import { writeJsonAnswer, withJsonErrors, wantsJson } from "./core/json-errors.ts";
@@ -624,6 +625,18 @@ async function runDoctorForProject(argv: string[]): Promise<number> {
  * the verb runs, then the change is captured, also when the verb ends the
  * process itself.
  */
+function warnOutdatedSkillsOnStatus(argv: readonly string[], code: number): void {
+  if (code !== 0 || argv[0] !== "status" || argv.includes("--json")) return;
+  try {
+    const summary = summarizeSkillState();
+    if (summary.source === "user" && summary.needsRefresh) {
+      process.stderr.write(`darius: Claude Code skills need refresh (${summary.label})\n`);
+    }
+  } catch {
+    // `darius status` never fails over a skill freshness check.
+  }
+}
+
 async function runLegacyVerb(argv: string[], owned: OwnedKinds): Promise<number> {
   const route = treeRoute(argv[0] ?? "", owned, process.cwd());
   if (route.mode === "refuse") {
@@ -664,6 +677,7 @@ async function runLegacyVerb(argv: string[], owned: OwnedKinds): Promise<number>
   const storeTree = route.where !== null;
   process.once("exit", (code) => {
     finish();
+    warnOutdatedSkillsOnStatus(argv, code);
     if (code === 1 && !storeTree && argv[0] !== "delegation" && findTrackerDir(process.cwd()) === null) {
       console.error(`darius: ${noTreeReason(process.cwd())}. To start a tracker in this directory instead: darius init`);
     }

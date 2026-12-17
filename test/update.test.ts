@@ -34,6 +34,10 @@ import {
   toTag,
   versionDir,
 } from "../src/core/app.ts";
+import { registerCommands } from "../src/cli/commands.ts";
+import { listCommands } from "../src/cli/registry.ts";
+import { readStamp } from "../src/cli/skill.ts";
+import { VERSION } from "../src/version.ts";
 import {
   hostLine,
   parseProbe,
@@ -801,4 +805,39 @@ test("flipCurrent replaces a leftover current.new link to a folder and keeps the
   assert.equal(readlinkSync(join(app, "current")), join("versions", "v1.1.0"));
   assert.equal(existsSync(join(app, "current.new")), false);
   assert.equal(readFileSync(join(app, "versions", "v1.0.0", "keep"), "utf8"), "keep\n");
+});
+
+test("update passes ✓ skill setup lines, flags stale skills on --check, and refreshes them even when already up to date", async () => {
+  assert.deepEqual(
+    setupNotes("✓ cli     linked\n✓ skill   installed /x/darius-v2/SKILL.md\n· systemd  skipped"),
+    ["skill: installed /x/darius-v2/SKILL.md"],
+  );
+  if (listCommands().length === 0) registerCommands();
+
+  const h = host(MINORS, "v0.2.0");
+  const claude = join(h.home, ".claude");
+  const mainSkill = join(claude, "skills", "darius", "SKILL.md");
+  mkdirSync(join(claude, "skills", "darius"), { recursive: true });
+  writeFileSync(mainSkill, "old text\n<!-- darius-skill 0.1.0 0123456789ab -->\n");
+
+  const checked = await runUpdate(request({ check: true }), deps(h, true, { claudeDir: claude }));
+  assert.equal(checked.code, 0);
+  assert.equal(checked.report.outcome, "up-to-date");
+  assert.equal(checked.report.notes.length, 1);
+  assert.match(checked.report.notes[0] ?? "", /^skills:.*missing.*darius update or darius skill install/u);
+  assert.match(updateLines(checked.report).join("\n"), /skills:/u);
+
+  const refreshed = await runUpdate(request(), deps(h, true, { claudeDir: claude }));
+  assert.equal(refreshed.code, 0);
+  assert.equal(refreshed.report.outcome, "up-to-date");
+  assert.equal(refreshed.report.notes.length, 1);
+  assert.match(refreshed.report.notes[0] ?? "", /^skill: installed .*darius-v2\/SKILL\.md.*refreshed .*darius\/SKILL\.md/u);
+  assert.equal(readStamp(readFileSync(mainSkill, "utf8"))?.version, VERSION);
+  assert.ok(existsSync(join(claude, "skills", "darius-v2", "SKILL.md")));
+  assert.ok(existsSync(join(claude, "skills", "darius-crystal-compiler", "SKILL.md")));
+
+  const second = await runUpdate(request(), deps(h, true, { claudeDir: claude }));
+  assert.equal(second.code, 0);
+  assert.deepEqual(second.report.notes, []);
+  assert.deepEqual(updateLines(second.report), ["· up to date (0.2.0)"]);
 });

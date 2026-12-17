@@ -17,6 +17,7 @@ import {
 } from "../contracts/console.ts";
 import { parseModelProvider } from "../control-plane/model-routing.ts";
 import { VERSION } from "../../version.ts";
+import { summarizeSkillState, type SkillSummary } from "../../cli/skill.ts";
 import {
   consoleConfigPath,
   loadConsoleConfig,
@@ -98,6 +99,7 @@ export interface ConsoleSessionContext {
   readonly saveSecret: (slot: string, secret: string) => void;
   readonly removeSecret: (slot: string) => boolean;
   readonly backend: ConsoleBackend;
+  readonly skillSummary?: () => SkillSummary | null;
 }
 
 export interface ConsoleCommandResult {
@@ -201,7 +203,16 @@ interface FormatStatusInput {
   readonly workspaces: readonly RemoteWorkspaceSummary[] | null;
   readonly overrides: readonly RemoteModelOverrideSummary[] | null;
   readonly workersOverview: RemoteWorkersOverview | null;
+  readonly skillSummary: SkillSummary | null;
   readonly interactive: boolean;
+}
+
+function defaultSkillSummary(): SkillSummary | null {
+  try {
+    return summarizeSkillState();
+  } catch {
+    return null;
+  }
 }
 
 function summarizeWorkers(dash: DashboardSnapshot | null, overview: RemoteWorkersOverview | null): string {
@@ -225,7 +236,7 @@ function summarizeModels(overrides: readonly RemoteModelOverrideSummary[] | null
 }
 
 function formatStatus(input: FormatStatusInput): readonly string[] {
-  const { cfg, dash, remoteKeys, workspaces, overrides, workersOverview, interactive } = input;
+  const { cfg, dash, remoteKeys, workspaces, overrides, workersOverview, skillSummary, interactive } = input;
   const providerSet = new Set<string>(cfg.auth.providersConfigured);
   const remoteProviders = new Set<string>();
   if (remoteKeys !== null) {
@@ -278,6 +289,14 @@ function formatStatus(input: FormatStatusInput): readonly string[] {
       cfg.backup.bucket === null
         ? style.dim("not configured (/backup set <bucket>)")
         : `s3://${cfg.backup.bucket}/${cfg.backup.prefix}`;
+    const skillLine =
+      skillSummary === null
+        ? style.dim("unknown")
+        : !skillSummary.installed
+          ? style.dim(skillSummary.label)
+          : skillSummary.needsRefresh
+            ? style.yellow(skillSummary.label)
+            : style.green(skillSummary.label);
 
     const rows: BannerRow[] = [
       { label: "Control Plane", value: `${targetUrl}  ${onlineBadge}` },
@@ -289,6 +308,7 @@ function formatStatus(input: FormatStatusInput): readonly string[] {
       { label: "Models", value: modelLine },
       { label: "Chat focus", value: chatFocusLine },
       { label: "Backups", value: backupLine },
+      { label: "Skills", value: skillLine },
     ];
     return renderBoxCard(`darius console v${VERSION}`, rows, style);
   }
@@ -328,6 +348,7 @@ function formatStatus(input: FormatStatusInput): readonly string[] {
     `  models:     ${modelsSummary}`,
     `  workspaces: ${workspacesLine}`,
     `  backups:    ${backup}`,
+    ...(skillSummary === null ? [] : [`  skills:     ${skillSummary.label}`]),
     `  config:     ${consoleConfigPath()}`,
   ];
 
@@ -1214,6 +1235,7 @@ export async function executeConsoleLine(line: string, ctx: ConsoleSessionContex
           workspaces,
           overrides,
           workersOverview,
+          skillSummary: ctx.skillSummary === undefined ? defaultSkillSummary() : ctx.skillSummary(),
           interactive: ctx.interactive === true,
         }),
         exit: false,

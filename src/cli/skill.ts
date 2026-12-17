@@ -1,13 +1,13 @@
 /**
  * `darius skill [install|uninstall|status|hook]`: teach a Claude Code session
- * darius with one generated skill file and 12 static procedure skills
+ * darius with one generated skill file and 14 static procedure skills
  * (docs/concept.md, "Claude Code sessions and skills").
  *
  *   darius skill              print the generated SKILL.md text (also `darius --skill`)
- *   darius skill install      write 13 stamped files under <claude>, which is
+ *   darius skill install      write 15 stamped files under <claude>, which is
  *                             $CLAUDE_CONFIG_DIR, else ~/.claude:
  *                               skills/darius/SKILL.md          generated
- *                               skills/darius-<name>/SKILL.md   12 procedure skills
+ *                               skills/darius-<name>/SKILL.md   14 procedure skills
  *                             The static text lives in `skills/` of this repo
  *                             (see skills/README.md). No write when a file is
  *                             the same. A file there without a darius stamp is
@@ -75,7 +75,7 @@ export const TRACKER_VERB_GROUPS: readonly (readonly [string, string])[] = [
 
 const HEAD = `---
 name: darius
-description: darius, the one project tracker CLI. Use for milestones, specs, tasks, worklogs, vigils, rituals, runs, or what is next or due in a repo with a .tracker/ or a .darius.toml.
+description: darius CLI: v1 tracker (milestones, specs, worklogs, vigils, rituals) and v2 Control Plane (console, Djinns, Candles, M4 fast paths and replay).
 ---
 
 # darius
@@ -84,30 +84,27 @@ darius owns every tracker verb. Rituals and runs live in the darius store; the r
 
 ## Rules
 
-- Never edit files under ~/.local/share/darius by hand, except spec text in the tracker tree. Marks, statuses, the index, worklogs and vigils take darius verbs.
+- Never edit ~/.local/share/darius by hand, except spec text; marks, statuses, index, worklogs and vigils take darius verbs.
 - \`kinds\` in .darius.toml says what the store owns (default: rituals only). With \`vigil\`, vigils are store items; imported open ones are heavy (the sweep skips them) until \`vigil set <slug> --no-heavy\`. With \`milestone\`, the tracker tree is in the store and the checkout has no .tracker; \`darius root\` prints the tree. Spec paths are tracker-relative (\`M1-x/01-y.md\`); \`.tracker/...\` still works. None of it is in git.
-- A real .tracker/ folder in git is moved by \`darius onboard\`: \`onboard scan\` first, \`onboard\` only when the operator asks.
-- Read tracker state only through the CLI (\`status\`, \`list\`, \`show <spec> --json\`), never the index, a README or a spec file.
+- A .tracker/ folder in git is moved by \`darius onboard\`: run \`onboard scan\` first, \`onboard\` only when asked.
+- Read tracker state via CLI (\`status\`, \`list\`, \`show <spec> --json\`), never the index, README or spec files.
 - A \`depends_on\` entry is a spec path, or \`02\`, \`02-name\` in the same milestone.
-- "Shipped, but check X once Y happens" is a vigil. Arm it at once with its checklist: \`vigil add <slug> --name N --until "Y" --stdin\`. An armed vigil with no executable \`Command:\` fails \`doctor\`.
-- A worklog is distilled, never deleted. \`/darius-dream\` submits stubs only with \`worklog distill <file> --stdin\`, never \`--force\`. Report an ineligible file and why; do not fix it.
-- A secret in a worklog: stop, tell the user, rotate it. Never write one.
-- The main thread drives the Work Loop through \`/darius-work\`. An architect main model writes specs itself (at most 5 items each), not a worker.
-- One project per folder: \`darius root\` names it. An item that \`list\`, \`show\` or \`run show\` does not know here belongs to another project: say so and ask which. Never search ~/.local/share/darius or the disk for it, never \`cd\` into another repo or \`mv\` a store folder. \`due --all-projects\` is the one cross-project read.
-- Run darius inside the repo; a repo without .darius.toml or .tracker/ needs \`darius init\`.
-- In a v3 project rituals are defined in .darius.toml: edit it and commit, then \`ritual reconcile\`. \`ritual set\` changes only host, owner, tags and due. Add to a policy with \`may_extra\` and \`hold_extra\`; \`marker check --resolved <slug>\` prints the effective policy. Pass input to the skill with \`args\` (one line), not procedure.
-- Pass --json where a verb takes it and read stdout. Pass a ritual or vigil body over --stdin and run findings over --findings-stdin with a quoted heredoc (<<'EOF').
+- "Shipped, check X when Y" is a vigil: \`vigil add <slug> --name N --until "Y" --stdin\`. No executable \`Command:\` fails \`doctor\`.
+- Distill worklogs, never delete. \`/darius-dream\` uses \`worklog distill <file> --stdin\`, never \`--force\`. Report ineligible files; do not fix.
+- Secret in a worklog: stop, tell the user, rotate. Never write one.
+- Main thread runs \`/darius-work\`. Architect model writes specs (max 5 items), not workers.
+- One project per folder (\`darius root\`). Unknown items belong to another project: ask which. Never search ~/.local/share/darius or disk, \`cd\` into other repos, or \`mv\` store folders. \`due --all-projects\` is the only cross-project read.
+- Run darius inside the repo; without .darius.toml or .tracker/ run \`darius init\`.
+- v3 rituals live in .darius.toml: edit, commit, \`ritual reconcile\`. \`ritual set\` edits host, owner, tags, due only. Extend policy with \`may_extra\` and \`hold_extra\`; inspect via \`marker check --resolved <slug>\`. Pass input to the skill with \`args\` (one line).
+- Use --json where supported. Pass bodies via --stdin and findings via --findings-stdin with <<'EOF'.
 
 ## Prose
 
-Worklog entries, findings, handoff and vigil bodies: short factual sentences. Name the thing, its state, the next step. At most 8 lines per entry. Findings: at most 4000 characters; the result block holds the items.
+Worklogs, findings, handoff and vigils: short factual sentences (max 8 lines; findings max 4000 chars, items in result block).
 
 ## Exit codes
 
-- 0: done.
-- 1: refused or failed. Read stderr. Never fall back to editing files.
-- 2: usage error. Fix the command line.
-- 3: inconclusive. Stop and report.
+- 0: done. 1: refused/failed (read stderr, never edit files). 2: usage error. 3: inconclusive (stop, report).
 
 ## Verbs
 `;
@@ -118,13 +115,19 @@ function trackerVerbs(): string {
 }
 
 const TAIL = `
-\`run now\` starts a ritual unattended and refuses mode off; for that: \`run start\`, work, \`run complete\`.
-\`run follow-up <run> --approve N|--item KEY\` (a new run of question N's lines or item KEY's proposal) and \`finding close|reopen|reset\` are for a person.
-A candle needs the operator to decide or follow up; a finding is for the record. More: \`/darius-candle\`. Delivery: \`candle_deliver\`, \`--deliver\`; \`none\` is the app only. Reports: \`report_deliver\`.
-- Every 7 days: a ritual (\`cadence = "1w"\`); its skill ends with a result item \`"candle": true\`, a stable \`key\`, state \`needs-decision\`.
-- One check in 7 days: \`vigil add xyz --in 7d --candle high --stdin < body.md\`. A pass closes it, a fail lights the candle. Needs \`vigil\` in \`kinds\`.
-- A script: \`candle light <key> --title T --severity S\`. A run never lights, answers, accepts or blows out by command; it reports in the result block. \`candle list|show\` read.
-On the wrong host \`run now|resume|follow-up\` refuse with an \`ssh <host> darius ...\` command; a person may add \`--on <host>\`, a run never does.
+\`run now\` runs a ritual unattended (refuses off; use \`run start\`, work, \`run complete\`).
+\`run follow-up <run> --approve N|--item KEY\` and \`finding close|reopen|reset\` are for a person.
+A candle needs a decision; a finding is for the record. More: \`/darius-candle\`. Delivery: \`candle_deliver\`, \`--deliver\`; \`none\` is the app only. Reports: \`report_deliver\`.
+- Weekly check: ritual (\`cadence = "1w"\`) ending with \`"candle": true\`, a stable \`key\`, state \`needs-decision\`.
+- One-off check: \`vigil add xyz --in 7d --candle high --stdin < body.md\`. Pass closes it; fail lights the candle. Needs \`vigil\` in \`kinds\`.
+- Script: \`candle light <key> --title T --severity S\`. A run never lights, answers, accepts or blows out by command; it reports in the result block. \`candle list|show\` read.
+Wrong host: \`run now|resume|follow-up\` refuse with \`ssh <host> darius ...\`; people may pass \`--on <host>\`, runs never do.
+
+## v2 Control Plane & M4
+
+- \`darius console [status | --exec "<cmd>"]\` connects to the v2 Control Plane (\`/status\`, \`/auth\`, \`/model\`, \`/ws\`, \`/djinn\`, \`/candles\`, \`/workers\`, \`/memory\`, \`/db\`, \`/backup\`).
+- Task Djinns run zero-secret sandboxed branches (\`darius/...\`) with encrypted Run Journal replay (\`resume\`/\`fork\`/\`thaw\`), \`exit 75\` pinned fast paths, 3-level causal taint (\`$h:...\` handles, \`darius/tainted/...\` branches), Bay single-use approvals, and passkeys.
+- Procedures: \`/darius-v2\` (console, replay, taint, approvals) and \`/darius-crystal-compiler\` (compile & verify fast paths).
 
 ## Backups
 
@@ -184,7 +187,7 @@ export function skillPath(dir: string = claudeDir()): string {
   return join(dir, "skills", "darius", "SKILL.md");
 }
 
-/** The 12 procedure skills: the 11 of the tracker plugin, and candle (0.113.0). Each is `skills/<name>.md` in this repo. */
+/** The 14 procedure skills: 11 tracker, candle (0.113.0), v2 and crystal-compiler (0.173.1). Each is `skills/<name>.md` in this repo. */
 export const PROCEDURE_SKILLS: readonly string[] = [
   "work",
   "work-plan",
@@ -198,6 +201,8 @@ export const PROCEDURE_SKILLS: readonly string[] = [
   "worklog",
   "structural-review",
   "candle",
+  "v2",
+  "crystal-compiler",
 ];
 
 /** The static skill text: `skills/` at the root of this checkout or install, found from this module. */
@@ -214,7 +219,7 @@ export interface ManagedFile {
 }
 
 /**
- * The 13 files of the set, in order: the generated skill, then the 12
+ * The 15 files of the set, in order: the generated skill, then the 14
  * procedure skills. Throws when a static source file is missing.
  */
 export function managedFiles(
@@ -559,6 +564,98 @@ export function skillStatus(files: readonly ManagedFile[] = managedFiles(), dir:
   return entries;
 }
 
+/** Compact summary of installed Claude Code skills for `darius console status`, `darius status`, and `darius update --check`. */
+export interface SkillSummary {
+  readonly installed: boolean;
+  readonly source: "user" | "plugin" | null;
+  readonly total: number;
+  readonly ok: number;
+  readonly outdated: number;
+  readonly missing: number;
+  readonly edited: number;
+  readonly unstamped: number;
+  readonly needsRefresh: boolean;
+  readonly label: string;
+}
+
+/** Summarizes the installed Claude Code skill set under `dir` without writing anything. */
+export function summarizeSkillState(
+  dir: string = claudeDir(),
+  commands: readonly SkillVerb[] = listCommands(),
+  version: string = VERSION,
+  sourceDir: string = skillSourceDir(),
+): SkillSummary {
+  const found = skillSource(dir);
+  const files = managedFiles(commands, dir, version, sourceDir);
+  const entries = skillStatus(files, dir);
+  const total = entries.length;
+  let ok = 0;
+  let outdated = 0;
+  let missing = 0;
+  let edited = 0;
+  let unstamped = 0;
+  for (const entry of entries) {
+    if (entry.state === "ok") ok += 1;
+    else if (entry.state === "outdated") outdated += 1;
+    else if (entry.state === "missing") missing += 1;
+    else if (entry.state === "edited") edited += 1;
+    else if (entry.state === "unstamped") unstamped += 1;
+  }
+  if (found === null) {
+    return {
+      installed: false,
+      source: null,
+      total,
+      ok,
+      outdated,
+      missing,
+      edited,
+      unstamped,
+      needsRefresh: false,
+      label: "not installed (run darius skill install)",
+    };
+  }
+  if (found.kind === "plugin") {
+    const genState = entries[0]?.state ?? "missing";
+    const needsRefresh = genState === "outdated";
+    const label = genState === "ok" ? `ok (plugin, v${version})` : `${genState} (plugin)`;
+    return { installed: true, source: "plugin", total, ok, outdated, missing, edited, unstamped, needsRefresh, label };
+  }
+  const needsRefresh = outdated > 0 || missing > 0;
+  if (ok === total) {
+    return {
+      installed: true,
+      source: "user",
+      total,
+      ok,
+      outdated,
+      missing,
+      edited,
+      unstamped,
+      needsRefresh: false,
+      label: `ok (${String(ok)}/${String(total)}, v${version})`,
+    };
+  }
+  const parts: string[] = [];
+  if (outdated > 0) parts.push(`${String(outdated)} outdated`);
+  if (missing > 0) parts.push(`${String(missing)} missing`);
+  if (edited > 0) parts.push(`${String(edited)} edited`);
+  if (unstamped > 0) parts.push(`${String(unstamped)} unstamped`);
+  const action = needsRefresh ? "; run darius skill install" : "";
+  return {
+    installed: true,
+    source: "user",
+    total,
+    ok,
+    outdated,
+    missing,
+    edited,
+    unstamped,
+    needsRefresh,
+    label: `${parts.join(", ")} (${String(ok)}/${String(total)} ok${action})`,
+  };
+}
+
 /**
  * `darius skill status`: one line per file, then one per hook. Exit 0 when a session learns
  * darius here, else exit 1 and the fix. The hook lines never change the exit code.
@@ -606,7 +703,7 @@ export const skillCommand: Command = {
   name: "skill",
   flags: [],
   summary:
-    "print the Claude Code skill for darius; install | uninstall the skill and 12 procedure skills; status lists them and checks the hooks; hook prints the SessionStart, Stop and PostToolUse hooks",
+    "print the Claude Code skill for darius; install | uninstall the skill and 14 procedure skills; status lists them and checks the hooks; hook prints the SessionStart, Stop and PostToolUse hooks",
   async run(args: ParsedArgs): Promise<number> {
     const verb = args.positional[0];
     switch (verb) {

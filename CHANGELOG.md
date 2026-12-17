@@ -2,6 +2,15 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.173.1] - 2026-12-17
+
+Skills and status freshness: teach v2 Control Plane and M4 capabilities in `darius --skill`, ship `darius-v2` and `darius-crystal-compiler` as managed procedure skills, and check or refresh skills from `darius console status`, `darius status`, and `darius update`.
+
+### Added
+
+- **v2 and M4 Claude Code skill coverage (`src/cli/skill.ts`, `skills/v2.md`, `skills/crystal-compiler.md`, `skills/README.md`).** Updated `darius --skill` (generated `SKILL.md`) with a v2 Control Plane and M4 section covering `darius console`, encrypted Run Journal replay (`resume`/`fork`/`thaw`), `exit 75` pinned fast paths, 3-level causal taint (`$h:...` handles, `darius/tainted/...` branches), Bay single-use approvals, and passkeys. Added `darius-v2` and `darius-crystal-compiler` to `PROCEDURE_SKILLS` (now 15 managed files total) so `darius skill install` and `darius update` install and refresh them automatically.
+- **Skill freshness reporting and up-to-date refresh (`src/cli/skill.ts`, `src/v2/console/app.ts`, `src/cli.ts`, `src/cli/update.ts`).** Added `summarizeSkillState()` and wired skill status into `darius console status` (both interactive card and plain text), stderr refresh notices on `darius status` when user-level skills are outdated or missing, read-only stale skill notes on `darius update --check`, visible `✓ skill` setup notes on version upgrades, and automatic stamped skill refresh on `darius update` even when the binary is already up to date.
+
 ## [0.173.0] - 2026-12-17
 
 Milestone M4: autonomous compute membrane, encrypted Run Journal, World Continuum bundles and HTTP cassettes, pinned `exit 75` fast-path deopt with external Crystal Compiler skill, split-brain causal capability kernel, WebAuthn passkeys, and live v2 membrane hardening.

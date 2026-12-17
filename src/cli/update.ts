@@ -75,13 +75,14 @@ import {
   type UpdateOutcome,
 } from "../core/app.ts";
 import type { JsonValue } from "../core/model.ts";
-import { appDir } from "../core/paths.ts";
+import { appDir, claudeDir } from "../core/paths.ts";
 import { ssh as sshRun, sshProgram, SSH_FAILED, type Ran } from "../core/ssh.ts";
 import { healthAddress } from "../core/web-bind.ts";
 import { errorMessage } from "../runtime.ts";
 import { VERSION } from "../version.ts";
-import { UsageError, type Command, type ParsedArgs } from "./registry.ts";
+import { listCommands, UsageError, type Command, type ParsedArgs } from "./registry.ts";
 import { realSystemctl, timerPlan, timerStates, userUnitDir, type SystemctlRunner, type TimerPlan } from "./setup.ts";
+import { findPluginSkill, managedFiles, refreshSkillFiles, summarizeSkillState } from "./skill.ts";
 
 const USAGE =
   "usage: darius update [vX.Y.Z] [--check] [--major] [--source URL] [--json]\n" +
@@ -112,6 +113,8 @@ export interface UpdateDeps {
   now: () => Date;
   /** The ssh program for `--hosts`: `DARIUS_SSH`, else `ssh`. */
   ssh: string;
+  /** Optional override for `<claude>` dir in tests; defaults to `claudeDir(home)`. */
+  claudeDir?: string;
 }
 
 async function httpHealth(url: string, timeoutMs: number): Promise<boolean> {
@@ -193,10 +196,16 @@ export function updateLines(report: UpdateReport): string[] {
       for (const note of report.notes) lines.push(`· ${note}`);
       return lines;
     }
-    case "up-to-date":
-      return [`· up to date (${to})`];
-    case "available":
-      return [`current  ${from}`, `newest   ${to}`, `· ${report.detail}`];
+    case "up-to-date": {
+      const lines = [`· up to date (${to})`];
+      for (const note of report.notes) lines.push(`· ${note}`);
+      return lines;
+    }
+    case "available": {
+      const lines = [`current  ${from}`, `newest   ${to}`, `· ${report.detail}`];
+      for (const note of report.notes) lines.push(`· ${note}`);
+      return lines;
+    }
     default:
       return [`! ${report.detail}`];
   }
@@ -361,17 +370,48 @@ interface Activation {
   notes: string[];
 }
 
-/** The setup steps whose line an update passes on (0.132.0): `sandbox`, on a host where the box is on by default. */
+/** The setup steps whose line an update passes on (0.132.0): `sandbox` always, and `skill` when setup actually installed or refreshed files (`✓`). */
 const NOTED_STEPS: ReadonlySet<string> = new Set(["sandbox"]);
 
 /** The detail of each noted step in setup's output (`<mark> <what>  <detail>`, src/cli/setup.ts). */
 export function setupNotes(stdout: string): string[] {
   const notes: string[] = [];
   for (const line of stdout.split("\n")) {
-    const match = /^[·✓!] (\S+) +(\S.*)$/u.exec(line.trim());
-    if (match?.[1] !== undefined && match[2] !== undefined && NOTED_STEPS.has(match[1])) notes.push(`${match[1]}: ${match[2]}`);
+    const match = /^([·✓!]) (\S+) +(\S.*)$/u.exec(line.trim());
+    if (match?.[1] === undefined || match[2] === undefined || match[3] === undefined) continue;
+    if (NOTED_STEPS.has(match[2]) || (match[2] === "skill" && match[1] === "✓")) {
+      notes.push(`${match[2]}: ${match[3]}`);
+    }
   }
   return notes;
+}
+
+/** Refreshes stamped Claude Code skills when `darius update` finds this host already on the target version. */
+function refreshSkillsOnUpToDate(deps: UpdateDeps): string[] {
+  const commands = listCommands();
+  if (commands.length === 0) return [];
+  try {
+    const dir = deps.claudeDir ?? claudeDir(deps.home);
+    const refreshed = refreshSkillFiles(managedFiles(commands, dir), findPluginSkill(dir));
+    return refreshed.skipped ? [] : [`skill: ${refreshed.detail}`];
+  } catch {
+    return [];
+  }
+}
+
+/** Read-only skill freshness note for `darius update --check` when user-level skills need refresh. */
+function skillCheckNotes(deps: UpdateDeps): string[] {
+  const commands = listCommands();
+  if (commands.length === 0) return [];
+  try {
+    const dir = deps.claudeDir ?? claudeDir(deps.home);
+    const summary = summarizeSkillState(dir, commands);
+    return summary.source === "user" && summary.needsRefresh
+      ? [`skills: ${summary.label} (run darius update or darius skill install)`]
+      : [];
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -415,21 +455,31 @@ function record(deps: UpdateDeps, from: string, to: string, outcome: UpdateOutco
   writeUpdateRecord(deps.app, { from: tagVersion(from), to: tagVersion(to), at: deps.now().toISOString(), outcome, detail });
 }
 
-function checkOnly(request: UpdateRequest, from: string, source: string): UpdateResult {
+function checkOnly(request: UpdateRequest, from: string, source: string, deps: UpdateDeps): UpdateResult {
   const listed = remoteTags(source);
   if (!listed.ok) return result(3, "unreachable", from, undefined, `cannot reach ${source}: ${listed.detail}`);
   const newest = newestTag(listed.tags);
   if (newest === undefined) return result(1, "failed", from, undefined, `${source} has no vX.Y.Z tag`);
-  if (compareTags(newest, from) <= 0) return result(0, "up-to-date", from, from, "");
+  if (compareTags(newest, from) <= 0) {
+    const outcome = result(0, "up-to-date", from, from, "");
+    outcome.report.notes = skillCheckNotes(deps);
+    return outcome;
+  }
   const detail = isMajorStep(from, newest) && !request.major ? majorRefusal(from, newest, listed.tags) : "run darius update to take it";
-  return result(0, "available", from, newest, detail);
+  const outcome = result(0, "available", from, newest, detail);
+  outcome.report.notes = skillCheckNotes(deps);
+  return outcome;
 }
 
 async function updateLocked(request: UpdateRequest, from: string, source: string, deps: UpdateDeps): Promise<UpdateResult> {
   const target = findTarget(request, from, source, deps.app);
   if (!target.ok) return target.outcome;
   const to = target.tag;
-  if (to === from) return result(0, "up-to-date", from, to, "");
+  if (to === from) {
+    const outcome = result(0, "up-to-date", from, to, "");
+    outcome.report.notes = refreshSkillsOnUpToDate(deps);
+    return outcome;
+  }
   if (isMajorStep(from, to) && !request.major) return result(1, "refused", from, to, majorRefusal(from, to, target.tags));
   const older = compareTags(to, from) < 0 ? `${tagVersion(to)} is older than ${tagVersion(from)}: a rollback by hand` : "";
 
@@ -484,7 +534,7 @@ export async function runUpdate(request: UpdateRequest, deps: UpdateDeps): Promi
   }
   const from = currentTag(deps.app) ?? kind.tag;
   const source = resolveSource(request.source, deps.app);
-  if (request.check) return checkOnly(request, from, source);
+  if (request.check) return checkOnly(request, from, source, deps);
 
   const lock = takeUpdateLock(deps.app);
   if (lock.held) return result(1, "refused", from, request.target, `another update runs (pid ${lock.pid}); try again when it ends`);

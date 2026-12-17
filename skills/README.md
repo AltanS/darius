@@ -1,8 +1,8 @@
 # skills/
 
-Static text of the Claude Code procedure skills that darius installs for the v1 CLI and tracker workflow. These skills stay active during the transition to the v2 Control Plane (see [`docs/v2/architecture.md`](../docs/v2/architecture.md) and [`docs/v2/cutover.md`](../docs/v2/cutover.md)).
+Static text of the Claude Code procedure skills that darius installs for both the v1 CLI/tracker workflow and the v2 Control Plane (see [`docs/v2/architecture.md`](../docs/v2/architecture.md) and [`docs/v2/cutover.md`](../docs/v2/cutover.md)).
 
-- `<name>.md` is the procedure skill `darius-<name>` (12 files: work, work-plan, work-verify, commit, sync, archive, wrap-up, enrich, dream, worklog, structural-review, candle). `candle` is not a tracker skill: it holds the candle recipes and how to choose between a candle, a finding, a vigil and a ritual (0.113.0).
+- `<name>.md` is the procedure skill `darius-<name>` (14 files: work, work-plan, work-verify, commit, sync, archive, wrap-up, enrich, dream, worklog, structural-review, candle, v2, crystal-compiler). `candle` holds the candle recipes (0.113.0); `v2` teaches `darius console`, Djinns, and M4 autonomous membrane workflows; `crystal-compiler` teaches held-out fast-path compilation (0.173.1).
 
 `darius skill install` copies each file to `~/.claude/skills/darius-<name>/SKILL.md` and adds a stamp as the last line. `darius setup` refreshes every stamped file, so `darius update` keeps every host current. The `darius` skill itself is generated from the command registry, not kept here. There is no darius agent since 0.71.0; install and setup remove a stamped `~/.claude/agents/darius.md`.
 

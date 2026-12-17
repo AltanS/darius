@@ -1,5 +1,5 @@
 /**
- * The skill set: the generated skill and 12 static procedure skills. The
+ * The skill set: the generated skill and 14 static procedure skills. The
  * darius agent was retired in 0.71.0: install and setup remove a stamped
  * agents/darius.md and leave any other. Install, uninstall, status and the
  * setup refresh, each in a throwaway CLAUDE_CONFIG_DIR.
@@ -71,7 +71,7 @@ interface Entry {
   version: string | null;
 }
 
-test("the repo holds the static text: 12 skills and no agent, with no em dash and no plugin name left", () => {
+test("the repo holds the static text: 14 skills and no agent, with no em dash and no plugin name left", () => {
   const dir = skillSourceDir();
   for (const name of PROCEDURE_SKILLS) {
     const text = readFileSync(join(dir, `${name}.md`), "utf8");
@@ -112,12 +112,26 @@ test("the candle skill holds both recipes, the delivery options and what a run n
   }
 });
 
-test("install writes 13 stamped files and no agent; a second install writes none", () => {
+test("the v2 and crystal-compiler skills document console, replay, fast paths, taint, and approvals", () => {
+  const v2 = readFileSync(join(skillSourceDir(), "v2.md"), "utf8");
+  assert.match(v2, /^---\nname: darius-v2\n/u);
+  for (const part of ["darius console status", "/v2/runs/:id/journal", "exit 75", "untrusted_external", "/v2/approvals/:id/execute", "/v2/auth/passkeys/*"]) {
+    assert.ok(v2.includes(part), `v2.md missing: ${part}`);
+  }
+  const cc = readFileSync(join(skillSourceDir(), "crystal-compiler.md"), "utf8");
+  assert.match(cc, /^---\nname: darius-crystal-compiler\n/u);
+  for (const part of ["splitTrainAndHeldOut", "evaluateCandidateFastPath", "buildPromotionCandleProposal", "Exit `75`"]) {
+    assert.ok(cc.includes(part), `crystal-compiler.md missing: ${part}`);
+  }
+});
+
+test("install writes 15 stamped files and no agent; a second install writes none", () => {
   const { claude, env } = sandbox();
   const first = darius(env, ["skill", "install", "--json"]);
   assert.equal(first.code, 0, first.stderr);
   const files = JSON.parse(first.stdout).files;
-  assert.equal(files.length, 13);
+  assert.equal(files.length, SKILL_NAMES.length);
+  assert.equal(files.length, 15);
   assert.ok(files.every((entry: { result: string }) => entry.result === "written"));
   for (const path of allPaths(claude)) {
     assert.ok(existsSync(path), path);
@@ -164,7 +178,7 @@ test("install leaves an agents/darius.md that is not darius-owned alone, exit 0"
   assert.equal(readFileSync(agent, "utf8"), "my own agent\n");
 });
 
-test("uninstall removes the 13 files and their dirs, also an old stamped agent, keeps agents/, and leaves an unstamped file", () => {
+test("uninstall removes the 15 files and their dirs, also an old stamped agent, keeps agents/, and leaves an unstamped file", () => {
   const { claude, env } = sandbox();
   darius(env, ["skill", "install"]);
   const oldAgent = writeOldAgent(claude);
@@ -182,24 +196,25 @@ test("uninstall removes the 13 files and their dirs, also an old stamped agent, 
   darius(clean.env, ["skill", "install"]);
   const removed = darius(clean.env, ["skill", "uninstall", "--json"]);
   assert.equal(removed.code, 0, removed.stderr);
-  assert.equal(JSON.parse(removed.stdout).files.filter((entry: { result: string }) => entry.result === "removed").length, 13);
+  assert.equal(JSON.parse(removed.stdout).files.filter((entry: { result: string }) => entry.result === "removed").length, SKILL_NAMES.length);
   assert.deepEqual(readdirSync(join(clean.claude, "skills")), []);
 });
 
-test("status lists 13 files, one line each, all ok after install; --json is an array", () => {
+test("status lists 15 files, one line each, all ok after install; --json is an array", () => {
   const { env } = sandbox();
   darius(env, ["skill", "install"]);
+  const count = SKILL_NAMES.length;
   for (const runtime of ["node", "bun"]) {
     const plain = darius(env, ["skill", "status"], runtime);
     assert.equal(plain.code, 0, plain.stderr);
     const lines = plain.stdout.trim().split("\n");
-    assert.equal(lines.length, 13 + 3 + 1, "13 files, 3 hooks, the fix line");
-    assert.ok(lines.slice(0, 13).every((line) => line.startsWith("ok ")), plain.stdout);
-    assert.match(lines[13] ?? "", /^missing +hook SessionStart +.*settings\.json$/u);
+    assert.equal(lines.length, count + 3 + 1, `${String(count)} files, 3 hooks, the fix line`);
+    assert.ok(lines.slice(0, count).every((line) => line.startsWith("ok ")), plain.stdout);
+    assert.match(lines[count] ?? "", /^missing +hook SessionStart +.*settings\.json$/u);
     const entries: Entry[] = JSON.parse(darius(env, ["skill", "status", "--json"], runtime).stdout);
     assert.ok(Array.isArray(entries));
     assert.deepEqual(entries.map((entry) => entry.name), [...SKILL_NAMES, "hook SessionStart", "hook Stop", "hook PostToolUse"]);
-    assert.ok(entries.slice(0, 13).every((entry) => entry.state === "ok" && entry.version === VERSION));
+    assert.ok(entries.slice(0, count).every((entry) => entry.state === "ok" && entry.version === VERSION));
   }
 });
 
@@ -401,4 +416,26 @@ test("setup, install and uninstall remove the stale stamped skill of the first n
   writeFileSync(join(old, "SKILL.md"), "my own skill\n");
   step();
   assert.equal(readFileSync(join(old, "SKILL.md"), "utf8"), "my own skill\n");
+});
+
+test("darius status warns on stderr when installed skills are outdated or missing, and stays silent when current", () => {
+  const { root, claude, env } = sandbox();
+  const repo = join(root, "repo");
+  mkdirSync(repo, { recursive: true });
+  assert.equal(spawnSync(BIN, ["init", "--project", "skill-warn-demo"], { cwd: repo, env: { ...env, DARIUS_RUNTIME: "node" }, encoding: "utf8" }).status, 0);
+  darius(env, ["skill", "install"]);
+
+  const okStatus = spawnSync(BIN, ["status"], { cwd: repo, env: { ...env, DARIUS_RUNTIME: "node" }, encoding: "utf8" });
+  assert.equal(okStatus.status, 0, okStatus.stderr);
+  assert.doesNotMatch(okStatus.stderr, /skills need refresh/u);
+
+  const v2Path = join(claude, "skills", "darius-v2", "SKILL.md");
+  rmSync(v2Path);
+  const missingStatus = spawnSync(BIN, ["status"], { cwd: repo, env: { ...env, DARIUS_RUNTIME: "node" }, encoding: "utf8" });
+  assert.equal(missingStatus.status, 0, missingStatus.stderr);
+  assert.match(missingStatus.stderr, /Claude Code skills need refresh.*1 missing.*darius skill install/u);
+
+  const jsonStatus = spawnSync(BIN, ["status", "--json"], { cwd: repo, env: { ...env, DARIUS_RUNTIME: "node" }, encoding: "utf8" });
+  assert.equal(jsonStatus.status, 0, jsonStatus.stderr);
+  assert.doesNotMatch(jsonStatus.stderr, /skills need refresh/u);
 });

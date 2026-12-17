@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { briefLine } from "../src/cli/due.ts";
-import { readStamp, renderSkill, SKILL_MAX_BYTES, TRACKER_VERB_GROUPS } from "../src/cli/skill.ts";
+import { PROCEDURE_SKILLS, readStamp, renderSkill, SKILL_MAX_BYTES, TRACKER_VERB_GROUPS } from "../src/cli/skill.ts";
 import { LEGACY_VERBS } from "../src/core/kinds.ts";
 import { VERSION } from "../src/version.ts";
 
@@ -99,6 +99,18 @@ test("the skill names both candle recipes, the choice and the rule for a run", (
   assert.match(text, /`\/darius-candle`/u);
 });
 
+test("the skill teaches v2 Control Plane and M4 capabilities and procedure skills", () => {
+  const { env } = sandbox();
+  const text = darius(env, ["skill"]).stdout;
+  assert.match(text, /^## v2 Control Plane & M4$/mu);
+  assert.match(text, /`darius console \[status \| --exec "<cmd>"\]`/u);
+  assert.match(text, /Run Journal replay/u);
+  assert.match(text, /`exit 75` pinned fast paths/u);
+  assert.match(text, /3-level causal taint/u);
+  assert.match(text, /`\/darius-v2`/u);
+  assert.match(text, /`\/darius-crystal-compiler`/u);
+});
+
 test("the verb table lists the session verbs only, in registry order", () => {
   const { env } = sandbox();
   const text = darius(env, ["skill"]).stdout;
@@ -145,7 +157,7 @@ test("skill status: exit 1 and the fix with no skill, exit 0 for a user-level or
   assert.equal(fromPlugin.code, 0, fromPlugin.stderr);
   const [generated, ...others] = JSON.parse(fromPlugin.stdout);
   assert.deepEqual(generated, { name: "darius", path: join(plugin, "skills", "darius", "SKILL.md"), state: "ok", version: VERSION, source: "plugin" });
-  assert.equal(others.length, 12 + 3, "12 files and 3 hooks");
+  assert.equal(others.length, PROCEDURE_SKILLS.length + 3, `${String(PROCEDURE_SKILLS.length)} files and 3 hooks`);
   assert.ok(others.every((entry: { state: string; source: string }) => entry.state === "missing" && entry.source === "user"));
   const setup = JSON.parse(darius(env, ["setup", "--json"]).stdout);
   const step = setup.steps.find((entry: { what: string }) => entry.what === "skill");

@@ -42,6 +42,7 @@ import { isString } from "../src/v2/contracts/json.ts";
 
 const sandbox = mkdtempSync(join(tmpdir(), "darius-v2-console-"));
 process.env.DARIUS_CONFIG_DIR = sandbox;
+process.env.CLAUDE_CONFIG_DIR = join(sandbox, "claude");
 test.after(() => rmSync(sandbox, { recursive: true, force: true }));
 
 test("ConsoleConfig validates local and remote modes and rejects secret leaks", () => {
@@ -209,6 +210,7 @@ test("executeConsoleLine runs /status, /db, /backup, /auth, /djinn, /candles, an
   const statusRes = await executeConsoleLine("/status", ctx);
   assert.equal(statusRes.exit, false);
   assert.match(statusRes.lines.join("\n"), /2 workers, 1 djinns, 1 lit candles/);
+  assert.match(statusRes.lines.join("\n"), /skills:\s+not installed \(run darius skill install\)/);
 
   const dbRes = await executeConsoleLine("/db remote https://darius.example.internal", ctx);
   assert.match(dbRes.lines[0] ?? "", /Switched to remote mode/);
@@ -517,6 +519,7 @@ test("interactive /auth key gemini queries live Gemini models, lets operator pic
   assert.match(plainCard, /Scheduler\s+central single-dispatch/);
   assert.match(plainCard, /Workers\s+1 online: workstation-1 \[container, microvm\]/);
   assert.match(plainCard, /Chat focus\s+darius/);
+  assert.match(plainCard, /Skills\s+not installed \(run darius skill install\)/);
   assert.match(plainCard, /balanced -> gemini-2\.5-pro/);
   assert.ok(seenTitles.some((t) => t.includes("Select default (balanced) model for gemini")));
 
