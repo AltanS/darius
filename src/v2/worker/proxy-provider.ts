@@ -20,7 +20,9 @@ export interface ControlPlaneProxyProviderOptions {
   readonly authToken?: string | null;
   readonly runId: string;
   readonly workspaceId: string;
+  readonly attempt?: number;
   readonly requestedModel?: string;
+  readonly getExternalTaintEventIds?: () => readonly string[];
   readonly fetchFn?: typeof fetch;
 }
 
@@ -52,9 +54,23 @@ interface ProxyStepMessage {
 interface ProxyStepPayload {
   runId: string;
   workspaceId: string;
+  attempt?: number;
   messages: readonly ProxyStepMessage[];
   requestedModel?: string;
   tools?: readonly { name: string; description: string; parameters: Record<string, JsonValue> }[];
+  externalTaintEventIds?: readonly string[];
+}
+
+function collectUniqueEventIds(rawIds: readonly string[]): readonly string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of rawIds) {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
 }
 
 /** Build a PiModelProvider that proxies every model turn through the Control Plane. */
@@ -93,6 +109,9 @@ export function createControlPlaneProxyProvider(opts: ControlPlaneProxyProviderO
         workspaceId: opts.workspaceId,
         messages: formattedMessages,
       };
+      if (opts.attempt !== undefined) {
+        payload.attempt = opts.attempt;
+      }
       if (opts.requestedModel !== undefined) {
         payload.requestedModel = opts.requestedModel;
       }
@@ -102,6 +121,12 @@ export function createControlPlaneProxyProvider(opts: ControlPlaneProxyProviderO
           description: t.description,
           parameters: t.parameters,
         }));
+      }
+      if (opts.getExternalTaintEventIds !== undefined) {
+        const taintIds = collectUniqueEventIds(opts.getExternalTaintEventIds());
+        if (taintIds.length > 0) {
+          payload.externalTaintEventIds = taintIds;
+        }
       }
 
       const res = await doFetch(`${base}/v2/worker/llm-step`, {

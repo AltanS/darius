@@ -33,10 +33,10 @@ Only a verified human operator (`approve` scope) can `answer`, `accept`, or put 
 
 ### 4. Central Postgres and Immutable Event Log with DuckDB
 
-One central PostgreSQL 17 database (`sql/v2/001_initial.sql`, `002_store_persistence_columns.sql`, `003_model_routing.sql`) stores all operational state:
+One central PostgreSQL 17 database (`sql/v2/001_initial.sql` through `005_m4_autonomous_membrane.sql`) stores all operational state:
 
-- Fleet and auth: `workspaces`, `workspace_repos`, `workers`, `workspace_keys`, `workspace_model_overrides`, `api_tokens`, `capability_policies`, `spend_ledger`, `mcp_event_edges`.
-- Execution and decisions: `djinns`, `djinn_messages`, `jobs`, `runs`, `run_steps`, `candles`, `approvals`, `events`.
+- Fleet and auth: `workspaces`, `workspace_repos`, `workers`, `workspace_keys`, `workspace_model_overrides`, `api_tokens`, `capability_policies`, `spend_ledger`, `mcp_event_edges`, `webauthn_credentials`.
+- Execution and decisions: `djinns`, `djinn_messages`, `jobs`, `runs`, `run_steps`, `run_journal`, `run_blobs`, `candles`, `approvals`, `events`.
 - Tracker: `milestones`, `specs`, `spec_deps`, `spec_checks`, `worklog_threads`, `worklog_entries`, `spec_claims`.
 
 The append-only `events` table flushes losslessly (`src/v2/memory/event-sink.ts`) to Hive-partitioned object storage (`<prefix><workspaceId>/dt=<YYYY-MM-DD>/events-<firstSeq>-<lastSeq>.parquet` via DuckDB CLI with ZSTD compression, or `.ndjson` fallback).
@@ -118,6 +118,69 @@ Supported slash commands (`src/v2/contracts/console.ts`):
 - `/workspaces` or `/ws [workspace]`: list synced workspaces or switch active chat focus.
 - `/workers`: inspect connected Machine Workers, drivers, heartbeats, and central scheduler status.
 - `/help` (or `/?`) and `/quit` (or `/exit`, `/q`).
+
+## M4 Autonomous Membrane Primitives
+
+Migration `sql/v2/005_m4_autonomous_membrane.sql` adds the M4 autonomous membrane layer on top of the six core primitives. It hardens operator approvals, isolates untrusted external data, journals every worker turn encrypted at rest, enables cross-host resume and speculative forks, and supports human-pinned fast paths.
+
+### 1. Browser CSRF Guard and WebAuthn Passkey Step-Up
+
+- **Fail-closed CSRF guard (`src/v2/control-plane/csrf.ts`):** Every mutating request checks `Sec-Fetch-Site`, `Origin`, and `Referer`. Ambient tailnet and cookie mutations require `application/json` or `application/octet-stream` and reject browser-simple media types such as `text/plain` or form encodings.
+- **Approver devices and passkey step-up (`src/v2/control-plane/auth.ts`, `src/v2/control-plane/webauthn.ts`):** Operators can split day-to-day workstations (`workstation-1`, `laptop-1`) from approver devices (`phone-1`) and require single-use FIDO2/WebAuthn assertions (`ES256` P-256 or `EdDSA` Ed25519) bound to the canonical SHA-256 hash of each approval payload. Passkey step-up protects all five approval routes: `POST /v2/candles/action`, `POST /v2/approvals/:id/resolve`, `POST /v2/workspaces/:ws/model-overrides`, `POST /v2/workspaces/:ws/jobs/:slug/fast-path`, and `POST /v2/mcp/events/edges`.
+- **Bootstrap and subsequent enrollment:** Enrolling the first passkey requires a server-side bootstrap secret. Enrolling every additional passkey requires a fresh WebAuthn assertion signed by an already enrolled passkey.
+
+### 2. Causal Capability Kernel and Bay Declassification Executor
+
+- **Monotonic trust lattice (`src/v2/control-plane/causal-kernel.ts`):** Data carries a three-level causal trust label: `trusted < untrusted_internal < untrusted_external`. Memory queries (`POST /v2/memory/query`) support an explicit `dataset` selector (`trusted_only` or `all_untrusted`).
+- **Opaque handles and quarantine extractor:** Untrusted external payloads live behind content-addressed opaque handles (`$h:<id>`) in `OpaqueHandleStore`. Models see only structural metadata (`contentType`, `byteLength`, `trustLabel`, `allowedSinks`). A disposable zero-tool Quarantine Extractor (`runQuarantineExtractor`) extracts strictly bounded schemas (`enum`, `boolean`, `integer`, `repo_verified_ref`) while rejecting unbounded `string` fields and enforcing call caps.
+- **Live `taint.sealed` containment:** Once a run dereferences `untrusted_external` content, Bay seals the run and sends a `taint.sealed` frame to the active worker. The worker locks its `http_fetch` executor to exact `fixedAllowedUrls` (blocking all mutating HTTP methods and arbitrary query strings) and forces git commits onto `darius/tainted/...` branches with `Darius-Trust-Label` and `Darius-Source-Events` trailers.
+- **Bay-side single-use declassification (`src/v2/control-plane/bay-executor.ts`):** Approval-gated external writes execute directly from Control Plane RAM via `POST /v2/approvals/:id/execute`. Raw write credentials never leave Bay. Bay verifies human approval status, current run `attempt`, expiry, exact canonical `payloadSha256`, domain allowlists, SSRF protections, and manual redirect hops, consumes the approval atomically once, and logs a causal audit event.
+
+### 3. Encrypted Run Journal, World Bundles, HTTP Cassettes, and Cross-Host Teleport
+
+- **Attempt-fenced LLM proxy and encrypted journal (`src/v2/control-plane/run-journal.ts`):** Every `POST /v2/worker/llm-step` call checks `run.attempt` (returning HTTP 409 on stale attempts), adds authoritative spend to `runs.cost_usd` atomically on Bay, and writes an AES-256-GCM context-bound turn entry to `run_journal` (AAD bound to workspace, run, attempt, turn, and kind).
+- **World bundles and HTTP cassettes (`src/v2/worker/git-bundle.ts`, `src/v2/worker/http-fetch.ts`):** After each turn, the worker commits WIP state on the run branch, creates a git bundle that includes unpushed local commits, serializes recorded `http_fetch` responses into a cassette, uploads both encrypted to `/v2/runs/:runId/blobs`, and emits `run.checkpointed`.
+- **Cross-host resume and offline thaw (`src/v2/worker/thaw.ts`):** Calling `POST /v2/runs/:runId/resume` increments `attempt`, fences out stale workers on both HTTP and WebSocket frames, and dispatches `job.thaw` to an online worker. The new worker hydrates the git bundle and cassette from Bay, replays recorded HTTP calls offline in `strict_replay` mode, and finishes the run without any remote git push. Operators can also inspect a checkpoint locally inside a sealed `--network=none` container via `prepareOfflineThawSession`.
+
+### 4. Speculative N-Way Forks and Base-Commit Oracles
+
+- **Speculative forks (`POST /v2/runs/:runId/fork`):** Bay prepares 1 to 8 isolated child runs from `forkFromTurn` on unique `darius/fork-<parentRunId>-<n>` branches. Mid-run forks (`forkFromTurn > 0`) fail closed on cross-vendor model switches. Forked runs use `fork_shared` HTTP caching that shares read responses and blocks mutating HTTP writes.
+- **Base-commit check oracle:** Candidate forks are judged strictly against the check script extracted from `run_start_sha`. A fork that deletes or edits test files to fake a pass fails the base-commit check and is rejected.
+
+### 5. Membrane Hardening, Pinned Fast Paths, and External Crystal Compiler
+
+- **Worktree and sandbox hardening (`src/v2/worker/worktree.ts`, `src/v2/worker/dep-cache.ts`):** Sandbox file operations reject symlinks and path traversals (`assertNoSymlinkEscape`). Commits fail closed on forbidden control segments (`.git`, `.claude`, `.darius.toml`, `.mcp.json`, `.envrc`). Workers enforce exact driver matching with zero silent fallback and mount dependency caches read-only.
+- **Pinned fast paths (`exit 0` and `exit 75` deopt):** Humans can pin a read-only fast-path artifact to a job via `POST /v2/workspaces/:ws/jobs/:slug/fast-path`. The worker runs the pinned command outside `/workspace`. Exit `0` applies validated structured writes at zero LLM cost. Exit `75` emits `jit.deopt`, recreates a clean worktree from `runStartSha` (preserving earlier branch commits while wiping dirty files), and wakes the LLM Djinn with the deopt frame.
+- **External Git-pinned Crystal Compiler skill (`skills/darius-crystal-compiler/`):** The compiler lives strictly outside `src/v2/` with zero runtime dependencies (`SKILL.md` and `compile.ts`). A Task Djinn exports historical `run_journal` traces, calls `splitTrainAndHeldOut` (requiring at least 2 held-out traces and 1 training trace), synthesizes a read-only candidate script from training traces only, runs `evaluateCandidateFastPath` against every held-out trace and the base-commit check oracle, and creates a human-reviewable promotion Candle via `buildPromotionCandleProposal`. Replay verifies observed held-out cases only and never auto-promotes without human approval.
+
+### M4 Schema Tables, Environment Variables, and HTTP Routes
+
+New tables in `sql/v2/005_m4_autonomous_membrane.sql`:
+
+- `run_journal`: encrypted per-turn model exchanges, causal `source_event_ids`, trust labels, WIP commit SHAs, blob pointers, and per-turn spend, uniquely indexed by `(run_id, attempt, turn_index)`.
+- `run_blobs`: context-bound AES-256-GCM encrypted `git_bundle`, `http_cassette`, `fast_path_script`, and `opaque_handle` artifacts with SHA-256 digests and byte lengths.
+- `webauthn_credentials`: enrolled `ES256` and `EdDSA` passkey public keys, Relying Party IDs, monotonic `sign_count`, and usage timestamps.
+
+The migration also extends `events` and `djinn_messages` with `trust_label`, `runs` with `attempt`, `run_start_sha`, `pinned_image_digest`, `parent_run_id`, `fork_from_turn`, `worker_reported_cost_usd`, `trust_label`, and `taint_source_event_ids`, `jobs` with `fast_path_pin_json`, and `approvals` with `attempt`, `payload_sha256`, `method`, `target_url`, `credential_label`, `source_event_ids`, `expires_at`, and `consumed_at`.
+
+New Control Plane environment variables (`src/v2/main.ts`):
+
+- `APPROVER_DEVICES`: optional comma-separated subset of `ALLOWED_DEVICES` allowed to approve or step up with a passkey (for example `phone-1`). Other allowed devices (for example `workstation-1`) stay capped at `order` scope.
+- `REQUIRE_PASSKEY_APPROVE`: set to `1` to require single-use WebAuthn passkey step-up on human approval routes instead of accepting ambient tailnet headers.
+- `WEBAUTHN_RP_ID`: Relying Party ID for WebAuthn challenges and assertions (for example `darius.example.internal`).
+- `PASSKEY_BOOTSTRAP_SECRET`: one-time bootstrap secret required to enroll the first passkey when zero credentials exist. Subsequent enrollments require an assertion from an existing passkey.
+- `BAY_WRITE_ALLOWED_DOMAINS`: comma-separated domain allowlist for Bay-side `POST /v2/approvals/:id/execute` external writes (fails closed when empty).
+
+New Control Plane HTTP routes (`src/v2/control-plane/http.ts`):
+
+- `GET /v2/auth/passkeys`, `POST /v2/auth/passkeys/challenge`, `POST /v2/auth/passkeys/register/verify`: passkey inventory (without exposing public key PEMs), single-use challenge issuance, and enrollment verification.
+- `GET /v2/workspaces/:ws/jobs`, `POST /v2/workspaces/:ws/jobs`: list or upsert workspace jobs with automatic `nextDueAt` cron calculation.
+- `POST /v2/workspaces/:ws/jobs/:slug/fast-path`: human-approved pinning of a fast-path `blobSha`, `imageDigest`, command, and policy JSON (writes a `trusted` `operator.ruling` event).
+- `POST /v2/runs/:runId/blobs`, `GET /v2/runs/:runId/blobs/:blobId`: attempt-fenced encrypted blob upload and run-scoped decrypted blob download.
+- `GET /v2/runs/:runId/journal`: decrypt and read recorded `run_journal` turns (supports optional `?attempt=<n>`).
+- `POST /v2/runs/:runId/resume`: increment `attempt`, fence stale workers, and dispatch `job.thaw` to an online worker.
+- `POST /v2/runs/:runId/fork`: spawn 1 to 8 speculative child runs from `forkFromTurn` with same-vendor mid-run enforcement.
+- `POST /v2/approvals/:id/execute`: single-use Bay-side execution of an exact-hash approved external write using vaulted credentials.
 
 ## Current Worker Implementation Status
 

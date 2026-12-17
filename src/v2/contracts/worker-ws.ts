@@ -4,13 +4,17 @@
  * idempotency keys for reconnect and resume across Control Plane deploys.
  */
 
-import type { IsolationDriver, TrustZone } from "./events.ts";
-import { isTrustZone } from "./events.ts";
+import type { JsonValue } from "../../core/model.ts";
+import type { IsolationDriver, TrustLabel, TrustZone } from "./events.ts";
+import { isTrustLabel, isTrustZone } from "./events.ts";
 import type { JsonRecord, ParseResult } from "./json.ts";
 import { err, isFiniteNumber, isJsonRecord, isNonEmptyString, isString, ok, parseJsonRecord, readStringArray } from "./json.ts";
+import type { FastPathPin } from "./sandbox.ts";
 
 export const WS_PROTOCOL_VERSION = 1;
 export const WS_HEARTBEAT_INTERVAL_MS = 25_000;
+
+export type DispatchHttpFetchMode = "live_record" | "strict_replay" | "fork_shared";
 
 export type WorkerToControlFrame =
   | {
@@ -33,6 +37,7 @@ export type WorkerToControlFrame =
       readonly kind: string;
       readonly zone: TrustZone;
       readonly payload: JsonRecord;
+      readonly attempt?: number;
     }
   | {
       readonly type: "run.branch_committed";
@@ -40,18 +45,30 @@ export type WorkerToControlFrame =
       readonly repoSlug: string;
       readonly branchRef: string;
       readonly commitSha: string;
+      readonly attempt?: number;
+    }
+  | {
+      readonly type: "run.checkpointed";
+      readonly runId: string;
+      readonly attempt: number;
+      readonly turnIndex: number;
+      readonly wipCommitSha: string | null;
+      readonly bundleBlobId: string | null;
+      readonly cassetteBlobId: string | null;
     }
   | {
       readonly type: "run.completed";
       readonly runId: string;
       readonly summary: string;
       readonly costUsd: number;
+      readonly attempt?: number;
     }
   | {
       readonly type: "run.failed";
       readonly runId: string;
       readonly reason: string;
       readonly costUsd: number;
+      readonly attempt?: number;
     }
   | {
       readonly type: "approval.requested";
@@ -60,6 +77,13 @@ export type WorkerToControlFrame =
       readonly approvalId: string;
       readonly capability: string;
       readonly summary: string;
+      readonly attempt?: number;
+      readonly payloadSha256?: string;
+      readonly method?: string;
+      readonly targetUrl?: string;
+      readonly credentialLabel?: string;
+      readonly expiresAt?: string;
+      readonly sourceEventIds?: readonly string[];
     };
 
 export interface JobDispatchFrame {
@@ -70,6 +94,14 @@ export interface JobDispatchFrame {
   readonly idempotencyKey: string;
   readonly driver: IsolationDriver;
   readonly branchRef: string | null;
+  readonly attempt?: number;
+  readonly runStartSha?: string | null;
+  readonly pinnedImageDigest?: string | null;
+  readonly fastPathPin?: FastPathPin | null;
+  readonly bundleBlobId?: string | null;
+  readonly cassetteBlobId?: string | null;
+  readonly httpFetchMode?: DispatchHttpFetchMode;
+  readonly trustLabel?: TrustLabel;
   readonly repoSlug?: string;
   readonly prompt?: string;
   readonly checkCommand?: readonly string[];
@@ -84,6 +116,14 @@ interface MutableJobDispatchFrame {
   idempotencyKey: string;
   driver: IsolationDriver;
   branchRef: string | null;
+  attempt?: number;
+  runStartSha?: string | null;
+  pinnedImageDigest?: string | null;
+  fastPathPin?: FastPathPin | null;
+  bundleBlobId?: string | null;
+  cassetteBlobId?: string | null;
+  httpFetchMode?: DispatchHttpFetchMode;
+  trustLabel?: TrustLabel;
   repoSlug?: string;
   prompt?: string;
   checkCommand?: readonly string[];
@@ -98,6 +138,14 @@ export function buildJobDispatchFrame(input: {
   readonly idempotencyKey: string;
   readonly driver: IsolationDriver;
   readonly branchRef: string | null;
+  readonly attempt?: number;
+  readonly runStartSha?: string | null;
+  readonly pinnedImageDigest?: string | null;
+  readonly fastPathPin?: FastPathPin | null;
+  readonly bundleBlobId?: string | null;
+  readonly cassetteBlobId?: string | null;
+  readonly httpFetchMode?: DispatchHttpFetchMode;
+  readonly trustLabel?: TrustLabel;
   readonly repoSlug?: string;
   readonly prompt?: string;
   readonly checkCommand?: readonly string[];
@@ -112,11 +160,61 @@ export function buildJobDispatchFrame(input: {
     driver: input.driver,
     branchRef: input.branchRef,
   };
+  if (input.attempt !== undefined) frame.attempt = input.attempt;
+  if (input.runStartSha !== undefined) frame.runStartSha = input.runStartSha;
+  if (input.pinnedImageDigest !== undefined) frame.pinnedImageDigest = input.pinnedImageDigest;
+  if (input.fastPathPin !== undefined) frame.fastPathPin = input.fastPathPin;
+  if (input.bundleBlobId !== undefined) frame.bundleBlobId = input.bundleBlobId;
+  if (input.cassetteBlobId !== undefined) frame.cassetteBlobId = input.cassetteBlobId;
+  if (input.httpFetchMode !== undefined) frame.httpFetchMode = input.httpFetchMode;
+  if (input.trustLabel !== undefined) frame.trustLabel = input.trustLabel;
   if (input.repoSlug !== undefined) frame.repoSlug = input.repoSlug;
   if (input.prompt !== undefined) frame.prompt = input.prompt;
   if (input.checkCommand !== undefined) frame.checkCommand = input.checkCommand;
   if (input.requestedModel !== undefined) frame.requestedModel = input.requestedModel;
   return frame;
+}
+
+export interface JobThawFrame {
+  readonly type: "job.thaw";
+  readonly runId: string;
+  readonly djinnId: string;
+  readonly workspaceId: string;
+  readonly attempt: number;
+  readonly driver: IsolationDriver;
+  readonly branchRef: string | null;
+  readonly runStartSha: string | null;
+  readonly pinnedImageDigest: string | null;
+  readonly bundleBlobId: string | null;
+  readonly cassetteBlobId: string | null;
+  readonly resumeFromTurn: number;
+  readonly trustLabel?: TrustLabel;
+  readonly taintSourceEventIds?: readonly string[];
+  readonly repoSlug?: string;
+  readonly prompt?: string;
+  readonly checkCommand?: readonly string[];
+  readonly requestedModel?: string | null;
+}
+
+interface MutableJobThawFrame {
+  type: "job.thaw";
+  runId: string;
+  djinnId: string;
+  workspaceId: string;
+  attempt: number;
+  driver: IsolationDriver;
+  branchRef: string | null;
+  runStartSha: string | null;
+  pinnedImageDigest: string | null;
+  bundleBlobId: string | null;
+  cassetteBlobId: string | null;
+  resumeFromTurn: number;
+  trustLabel?: TrustLabel;
+  taintSourceEventIds?: readonly string[];
+  repoSlug?: string;
+  prompt?: string;
+  checkCommand?: readonly string[];
+  requestedModel?: string | null;
 }
 
 export type ControlToWorkerFrame =
@@ -130,16 +228,26 @@ export type ControlToWorkerFrame =
       readonly receivedAt: string;
     }
   | JobDispatchFrame
+  | JobThawFrame
   | {
       readonly type: "job.cancel";
       readonly runId: string;
       readonly reason: string;
     }
   | {
+      readonly type: "taint.sealed";
+      readonly runId: string;
+      readonly attempt: number;
+      readonly trustLabel: "untrusted_external";
+      readonly fixedAllowedUrls: readonly string[];
+      readonly sourceEventIds: readonly string[];
+    }
+  | {
       readonly type: "djinn.mailbox_deliver";
       readonly djinnId: string;
       readonly messageId: string;
       readonly zone: TrustZone;
+      readonly trustLabel?: TrustLabel;
       readonly body: string;
       readonly branchRef: string | null;
     }
@@ -159,6 +267,172 @@ function parseDrivers(record: JsonRecord): readonly IsolationDriver[] | null {
     out.push(item);
   }
   return out;
+}
+
+function parseOptionalAttempt(value: JsonValue | undefined): ParseResult<number | undefined> {
+  if (value === undefined) return ok(undefined);
+  if (!isFiniteNumber(value) || !Number.isInteger(value) || value < 1) {
+    return err("attempt must be a positive integer when provided");
+  }
+  return ok(value);
+}
+
+function parseRequiredAttempt(value: JsonValue | undefined): ParseResult<number> {
+  if (!isFiniteNumber(value) || !Number.isInteger(value) || value < 1) {
+    return err("attempt must be a positive integer");
+  }
+  return ok(value);
+}
+
+function parseOptionalNullableNonEmpty(
+  value: JsonValue | undefined,
+  field: string,
+): ParseResult<string | null | undefined> {
+  if (value === undefined) return ok(undefined);
+  if (value === null) return ok(null);
+  if (!isNonEmptyString(value)) return err(`${field} must be a non-empty string or null when provided`);
+  return ok(value);
+}
+
+function parseNullableNonEmpty(value: JsonValue | undefined, field: string): ParseResult<string | null> {
+  if (value === undefined || value === null) return ok(null);
+  if (!isNonEmptyString(value)) return err(`${field} must be a non-empty string or null`);
+  return ok(value);
+}
+
+function parseOptionalFastPathPin(value: JsonValue | undefined): ParseResult<FastPathPin | null | undefined> {
+  if (value === undefined) return ok(undefined);
+  if (value === null) return ok(null);
+  if (!isJsonRecord(value)) return err("fastPathPin must be an object or null when provided");
+  if (!isNonEmptyString(value.blobSha)) return err("fastPathPin.blobSha must be non-empty");
+  if (!isNonEmptyString(value.imageDigest)) return err("fastPathPin.imageDigest must be non-empty");
+  const command = readStringArray(value.command);
+  if (command === null || command.length === 0) return err("fastPathPin.command must be a non-empty string array");
+  if (!isString(value.policyJson)) return err("fastPathPin.policyJson must be a string");
+  if (!isNonEmptyString(value.trustedEventId)) return err("fastPathPin.trustedEventId must be non-empty");
+  return ok({
+    blobSha: value.blobSha,
+    imageDigest: value.imageDigest,
+    command,
+    policyJson: value.policyJson,
+    trustedEventId: value.trustedEventId,
+  });
+}
+
+function parseOptionalHttpFetchMode(
+  value: JsonValue | undefined,
+): ParseResult<DispatchHttpFetchMode | undefined> {
+  if (value === undefined) return ok(undefined);
+  if (value !== "live_record" && value !== "strict_replay" && value !== "fork_shared") {
+    return err("httpFetchMode must be 'live_record', 'strict_replay', or 'fork_shared'");
+  }
+  return ok(value);
+}
+
+function parseOptionalTrustLabel(value: JsonValue | undefined): ParseResult<TrustLabel | undefined> {
+  if (value === undefined) return ok(undefined);
+  if (!isString(value) || !isTrustLabel(value)) {
+    return err("trustLabel must be 'trusted', 'untrusted_internal', or 'untrusted_external'");
+  }
+  return ok(value);
+}
+
+interface MutableApprovalRequestedFrame {
+  type: "approval.requested";
+  runId: string;
+  djinnId: string;
+  approvalId: string;
+  capability: string;
+  summary: string;
+  attempt?: number;
+  payloadSha256?: string;
+  method?: string;
+  targetUrl?: string;
+  credentialLabel?: string;
+  expiresAt?: string;
+  sourceEventIds?: readonly string[];
+}
+
+interface MutableRunEventFrame {
+  type: "run.event";
+  runId: string;
+  djinnId: string;
+  kind: string;
+  zone: TrustZone;
+  payload: JsonRecord;
+  attempt?: number;
+}
+
+interface MutableRunBranchCommittedFrame {
+  type: "run.branch_committed";
+  runId: string;
+  repoSlug: string;
+  branchRef: string;
+  commitSha: string;
+  attempt?: number;
+}
+
+interface MutableRunCompletedFrame {
+  type: "run.completed";
+  runId: string;
+  summary: string;
+  costUsd: number;
+  attempt?: number;
+}
+
+interface MutableRunFailedFrame {
+  type: "run.failed";
+  runId: string;
+  reason: string;
+  costUsd: number;
+  attempt?: number;
+}
+
+function parseApprovalRequestedFrame(rec: JsonRecord): ParseResult<WorkerToControlFrame> {
+  if (!isNonEmptyString(rec.runId)) return err("runId must be non-empty");
+  if (!isNonEmptyString(rec.djinnId)) return err("djinnId must be non-empty");
+  if (!isNonEmptyString(rec.approvalId)) return err("approvalId must be non-empty");
+  if (!isNonEmptyString(rec.capability)) return err("capability must be non-empty");
+  if (!isNonEmptyString(rec.summary)) return err("summary must be non-empty");
+
+  const attempt = parseOptionalAttempt(rec.attempt);
+  if (!attempt.ok) return attempt;
+  if (rec.payloadSha256 !== undefined && !isNonEmptyString(rec.payloadSha256)) {
+    return err("payloadSha256 must be non-empty when provided");
+  }
+  if (rec.method !== undefined && !isNonEmptyString(rec.method)) {
+    return err("method must be non-empty when provided");
+  }
+  if (rec.targetUrl !== undefined && !isNonEmptyString(rec.targetUrl)) {
+    return err("targetUrl must be non-empty when provided");
+  }
+  if (rec.credentialLabel !== undefined && !isNonEmptyString(rec.credentialLabel)) {
+    return err("credentialLabel must be non-empty when provided");
+  }
+  if (rec.expiresAt !== undefined && !isNonEmptyString(rec.expiresAt)) {
+    return err("expiresAt must be non-empty when provided");
+  }
+  const sourceEventIds = rec.sourceEventIds === undefined ? undefined : readStringArray(rec.sourceEventIds);
+  if (rec.sourceEventIds !== undefined && sourceEventIds === null) {
+    return err("sourceEventIds must be a string array when provided");
+  }
+
+  const out: MutableApprovalRequestedFrame = {
+    type: "approval.requested",
+    runId: rec.runId,
+    djinnId: rec.djinnId,
+    approvalId: rec.approvalId,
+    capability: rec.capability,
+    summary: rec.summary,
+  };
+  if (attempt.value !== undefined) out.attempt = attempt.value;
+  if (rec.payloadSha256 !== undefined) out.payloadSha256 = rec.payloadSha256;
+  if (rec.method !== undefined) out.method = rec.method;
+  if (rec.targetUrl !== undefined) out.targetUrl = rec.targetUrl;
+  if (rec.credentialLabel !== undefined) out.credentialLabel = rec.credentialLabel;
+  if (rec.expiresAt !== undefined) out.expiresAt = rec.expiresAt;
+  if (sourceEventIds !== undefined && sourceEventIds !== null) out.sourceEventIds = sourceEventIds;
+  return ok(out);
 }
 
 /** Parse and validate a Worker-to-Control-Plane WebSocket frame from JSON text. */
@@ -199,51 +473,222 @@ export function parseWorkerFrameJson(raw: string): ParseResult<WorkerToControlFr
       if (!isNonEmptyString(rec.kind)) return err("kind must be non-empty");
       if (!isString(rec.zone) || !isTrustZone(rec.zone)) return err("zone must be 'trusted' or 'untrusted'");
       if (!isJsonRecord(rec.payload)) return err("payload must be an object");
-      return ok({ type: "run.event", runId: rec.runId, djinnId: rec.djinnId, kind: rec.kind, zone: rec.zone, payload: rec.payload });
+      const attempt = parseOptionalAttempt(rec.attempt);
+      if (!attempt.ok) return attempt;
+      const out: MutableRunEventFrame = {
+        type: "run.event",
+        runId: rec.runId,
+        djinnId: rec.djinnId,
+        kind: rec.kind,
+        zone: rec.zone,
+        payload: rec.payload,
+      };
+      if (attempt.value !== undefined) out.attempt = attempt.value;
+      return ok(out);
     }
     case "run.branch_committed": {
       if (!isNonEmptyString(rec.runId)) return err("runId must be non-empty");
       if (!isNonEmptyString(rec.repoSlug)) return err("repoSlug must be non-empty");
       if (!isNonEmptyString(rec.branchRef)) return err("branchRef must be non-empty");
       if (!isNonEmptyString(rec.commitSha)) return err("commitSha must be non-empty");
-      return ok({
+      const attempt = parseOptionalAttempt(rec.attempt);
+      if (!attempt.ok) return attempt;
+      const out: MutableRunBranchCommittedFrame = {
         type: "run.branch_committed",
         runId: rec.runId,
         repoSlug: rec.repoSlug,
         branchRef: rec.branchRef,
         commitSha: rec.commitSha,
+      };
+      if (attempt.value !== undefined) out.attempt = attempt.value;
+      return ok(out);
+    }
+    case "run.checkpointed": {
+      if (!isNonEmptyString(rec.runId)) return err("runId must be non-empty");
+      const attempt = parseRequiredAttempt(rec.attempt);
+      if (!attempt.ok) return attempt;
+      if (!isFiniteNumber(rec.turnIndex) || !Number.isInteger(rec.turnIndex) || rec.turnIndex < 0) {
+        return err("turnIndex must be a non-negative integer");
+      }
+      const wipCommitSha = parseNullableNonEmpty(rec.wipCommitSha, "wipCommitSha");
+      if (!wipCommitSha.ok) return wipCommitSha;
+      const bundleBlobId = parseNullableNonEmpty(rec.bundleBlobId, "bundleBlobId");
+      if (!bundleBlobId.ok) return bundleBlobId;
+      const cassetteBlobId = parseNullableNonEmpty(rec.cassetteBlobId, "cassetteBlobId");
+      if (!cassetteBlobId.ok) return cassetteBlobId;
+      return ok({
+        type: "run.checkpointed",
+        runId: rec.runId,
+        attempt: attempt.value,
+        turnIndex: rec.turnIndex,
+        wipCommitSha: wipCommitSha.value,
+        bundleBlobId: bundleBlobId.value,
+        cassetteBlobId: cassetteBlobId.value,
       });
     }
     case "run.completed": {
       if (!isNonEmptyString(rec.runId)) return err("runId must be non-empty");
       if (!isString(rec.summary)) return err("summary must be a string");
       if (!isFiniteNumber(rec.costUsd) || rec.costUsd < 0) return err("costUsd must be a non-negative number");
-      return ok({ type: "run.completed", runId: rec.runId, summary: rec.summary, costUsd: rec.costUsd });
+      const attempt = parseOptionalAttempt(rec.attempt);
+      if (!attempt.ok) return attempt;
+      const out: MutableRunCompletedFrame = {
+        type: "run.completed",
+        runId: rec.runId,
+        summary: rec.summary,
+        costUsd: rec.costUsd,
+      };
+      if (attempt.value !== undefined) out.attempt = attempt.value;
+      return ok(out);
     }
     case "run.failed": {
       if (!isNonEmptyString(rec.runId)) return err("runId must be non-empty");
       if (!isNonEmptyString(rec.reason)) return err("reason must be non-empty");
       if (!isFiniteNumber(rec.costUsd) || rec.costUsd < 0) return err("costUsd must be a non-negative number");
-      return ok({ type: "run.failed", runId: rec.runId, reason: rec.reason, costUsd: rec.costUsd });
-    }
-    case "approval.requested": {
-      if (!isNonEmptyString(rec.runId)) return err("runId must be non-empty");
-      if (!isNonEmptyString(rec.djinnId)) return err("djinnId must be non-empty");
-      if (!isNonEmptyString(rec.approvalId)) return err("approvalId must be non-empty");
-      if (!isNonEmptyString(rec.capability)) return err("capability must be non-empty");
-      if (!isNonEmptyString(rec.summary)) return err("summary must be non-empty");
-      return ok({
-        type: "approval.requested",
+      const attempt = parseOptionalAttempt(rec.attempt);
+      if (!attempt.ok) return attempt;
+      const out: MutableRunFailedFrame = {
+        type: "run.failed",
         runId: rec.runId,
-        djinnId: rec.djinnId,
-        approvalId: rec.approvalId,
-        capability: rec.capability,
-        summary: rec.summary,
-      });
+        reason: rec.reason,
+        costUsd: rec.costUsd,
+      };
+      if (attempt.value !== undefined) out.attempt = attempt.value;
+      return ok(out);
     }
+    case "approval.requested":
+      return parseApprovalRequestedFrame(rec);
     default:
       return err(`unknown worker frame type: ${rec.type}`);
   }
+}
+
+function parseJobDispatchFrame(rec: JsonRecord): ParseResult<JobDispatchFrame> {
+  if (!isNonEmptyString(rec.runId)) return err("runId must be non-empty");
+  if (!isNonEmptyString(rec.djinnId)) return err("djinnId must be non-empty");
+  if (!isNonEmptyString(rec.workspaceId)) return err("workspaceId must be non-empty");
+  if (!isNonEmptyString(rec.idempotencyKey)) return err("idempotencyKey must be non-empty");
+  if (rec.driver !== "container" && rec.driver !== "microvm") return err("driver must be 'container' or 'microvm'");
+  const branch = rec.branchRef;
+  if (branch !== undefined && branch !== null && !isNonEmptyString(branch)) return err("branchRef must be a non-empty string or null");
+  const attempt = parseOptionalAttempt(rec.attempt);
+  if (!attempt.ok) return attempt;
+  const runStartSha = parseOptionalNullableNonEmpty(rec.runStartSha, "runStartSha");
+  if (!runStartSha.ok) return runStartSha;
+  const pinnedImageDigest = parseOptionalNullableNonEmpty(rec.pinnedImageDigest, "pinnedImageDigest");
+  if (!pinnedImageDigest.ok) return pinnedImageDigest;
+  const fastPathPin = parseOptionalFastPathPin(rec.fastPathPin);
+  if (!fastPathPin.ok) return fastPathPin;
+  const bundleBlobId = parseOptionalNullableNonEmpty(rec.bundleBlobId, "bundleBlobId");
+  if (!bundleBlobId.ok) return bundleBlobId;
+  const cassetteBlobId = parseOptionalNullableNonEmpty(rec.cassetteBlobId, "cassetteBlobId");
+  if (!cassetteBlobId.ok) return cassetteBlobId;
+  const httpFetchMode = parseOptionalHttpFetchMode(rec.httpFetchMode);
+  if (!httpFetchMode.ok) return httpFetchMode;
+  const trustLabel = parseOptionalTrustLabel(rec.trustLabel);
+  if (!trustLabel.ok) return trustLabel;
+  const rawTrustLabel = rec.trustLabel;
+  if (rawTrustLabel !== undefined && (!isString(rawTrustLabel) || !isTrustLabel(rawTrustLabel))) {
+    return err("trustLabel must be 'trusted', 'untrusted_internal', or 'untrusted_external' when provided");
+  }
+  const rawTaintIds = rec.taintSourceEventIds === undefined ? undefined : readStringArray(rec.taintSourceEventIds);
+  if (rec.taintSourceEventIds !== undefined && rawTaintIds === null) {
+    return err("taintSourceEventIds must be a string array when provided");
+  }
+  const rawRepoSlug = rec.repoSlug;
+  if (rawRepoSlug !== undefined && !isNonEmptyString(rawRepoSlug)) return err("repoSlug must be a non-empty string when provided");
+  const rawPrompt = rec.prompt;
+  if (rawPrompt !== undefined && !isString(rawPrompt)) return err("prompt must be a string when provided");
+  const rawCheck = rec.checkCommand === undefined ? undefined : readStringArray(rec.checkCommand);
+  if (rec.checkCommand !== undefined && rawCheck === null) return err("checkCommand must be a string array when provided");
+  const rawModel = rec.requestedModel;
+  if (rawModel !== undefined && rawModel !== null && !isNonEmptyString(rawModel)) {
+    return err("requestedModel must be a non-empty string or null when provided");
+  }
+  return ok(
+    buildJobDispatchFrame({
+      runId: rec.runId,
+      djinnId: rec.djinnId,
+      workspaceId: rec.workspaceId,
+      idempotencyKey: rec.idempotencyKey,
+      driver: rec.driver,
+      branchRef: branch ?? null,
+      attempt: attempt.value,
+      runStartSha: runStartSha.value,
+      pinnedImageDigest: pinnedImageDigest.value,
+      fastPathPin: fastPathPin.value,
+      bundleBlobId: bundleBlobId.value,
+      cassetteBlobId: cassetteBlobId.value,
+      httpFetchMode: httpFetchMode.value,
+      trustLabel: trustLabel.value,
+      repoSlug: rawRepoSlug,
+      prompt: rawPrompt,
+      checkCommand: rawCheck ?? undefined,
+      requestedModel: rawModel,
+    }),
+  );
+}
+
+function parseJobThawFrame(rec: JsonRecord): ParseResult<JobThawFrame> {
+  if (!isNonEmptyString(rec.runId)) return err("runId must be non-empty");
+  if (!isNonEmptyString(rec.djinnId)) return err("djinnId must be non-empty");
+  if (!isNonEmptyString(rec.workspaceId)) return err("workspaceId must be non-empty");
+  const attempt = parseRequiredAttempt(rec.attempt);
+  if (!attempt.ok) return attempt;
+  if (rec.driver !== "container" && rec.driver !== "microvm") return err("driver must be 'container' or 'microvm'");
+  const branchRef = parseNullableNonEmpty(rec.branchRef, "branchRef");
+  if (!branchRef.ok) return branchRef;
+  const runStartSha = parseNullableNonEmpty(rec.runStartSha, "runStartSha");
+  if (!runStartSha.ok) return runStartSha;
+  const pinnedImageDigest = parseNullableNonEmpty(rec.pinnedImageDigest, "pinnedImageDigest");
+  if (!pinnedImageDigest.ok) return pinnedImageDigest;
+  const bundleBlobId = parseNullableNonEmpty(rec.bundleBlobId, "bundleBlobId");
+  if (!bundleBlobId.ok) return bundleBlobId;
+  const cassetteBlobId = parseNullableNonEmpty(rec.cassetteBlobId, "cassetteBlobId");
+  if (!cassetteBlobId.ok) return cassetteBlobId;
+  if (!isFiniteNumber(rec.resumeFromTurn) || !Number.isInteger(rec.resumeFromTurn) || rec.resumeFromTurn < 0) {
+    return err("resumeFromTurn must be a non-negative integer");
+  }
+  const rawTrustLabel = rec.trustLabel;
+  if (rawTrustLabel !== undefined && (!isString(rawTrustLabel) || !isTrustLabel(rawTrustLabel))) {
+    return err("trustLabel must be 'trusted', 'untrusted_internal', or 'untrusted_external' when provided");
+  }
+  const rawTaintIds = rec.taintSourceEventIds === undefined ? undefined : readStringArray(rec.taintSourceEventIds);
+  if (rec.taintSourceEventIds !== undefined && rawTaintIds === null) {
+    return err("taintSourceEventIds must be a string array when provided");
+  }
+  const rawRepoSlug = rec.repoSlug;
+  if (rawRepoSlug !== undefined && !isNonEmptyString(rawRepoSlug)) return err("repoSlug must be a non-empty string when provided");
+  const rawPrompt = rec.prompt;
+  if (rawPrompt !== undefined && !isString(rawPrompt)) return err("prompt must be a string when provided");
+  const rawCheck = rec.checkCommand === undefined ? undefined : readStringArray(rec.checkCommand);
+  if (rec.checkCommand !== undefined && rawCheck === null) return err("checkCommand must be a string array when provided");
+  const rawModel = rec.requestedModel;
+  if (rawModel !== undefined && rawModel !== null && !isNonEmptyString(rawModel)) {
+    return err("requestedModel must be a non-empty string or null when provided");
+  }
+
+  const out: MutableJobThawFrame = {
+    type: "job.thaw",
+    runId: rec.runId,
+    djinnId: rec.djinnId,
+    workspaceId: rec.workspaceId,
+    attempt: attempt.value,
+    driver: rec.driver,
+    branchRef: branchRef.value,
+    runStartSha: runStartSha.value,
+    pinnedImageDigest: pinnedImageDigest.value,
+    bundleBlobId: bundleBlobId.value,
+    cassetteBlobId: cassetteBlobId.value,
+    resumeFromTurn: rec.resumeFromTurn,
+  };
+  if (rawTrustLabel !== undefined) out.trustLabel = rawTrustLabel;
+  if (rawTaintIds !== undefined && rawTaintIds !== null) out.taintSourceEventIds = rawTaintIds;
+  if (rawRepoSlug !== undefined) out.repoSlug = rawRepoSlug;
+  if (rawPrompt !== undefined) out.prompt = rawPrompt;
+  if (rawCheck !== undefined && rawCheck !== null) out.checkCommand = rawCheck;
+  if (rawModel !== undefined) out.requestedModel = rawModel;
+  return ok(out);
 }
 
 /** Parse and validate a Control-Plane-to-Worker WebSocket frame from JSON text. */
@@ -267,43 +712,34 @@ export function parseControlFrameJson(raw: string): ParseResult<ControlToWorkerF
       if (!isNonEmptyString(rec.receivedAt)) return err("receivedAt must be non-empty");
       return ok({ type: "control.pong", receivedAt: rec.receivedAt });
     }
-    case "job.dispatch": {
-      if (!isNonEmptyString(rec.runId)) return err("runId must be non-empty");
-      if (!isNonEmptyString(rec.djinnId)) return err("djinnId must be non-empty");
-      if (!isNonEmptyString(rec.workspaceId)) return err("workspaceId must be non-empty");
-      if (!isNonEmptyString(rec.idempotencyKey)) return err("idempotencyKey must be non-empty");
-      if (rec.driver !== "container" && rec.driver !== "microvm") return err("driver must be 'container' or 'microvm'");
-      const branch = rec.branchRef;
-      if (branch !== undefined && branch !== null && !isNonEmptyString(branch)) return err("branchRef must be a non-empty string or null");
-      const rawRepoSlug = rec.repoSlug;
-      if (rawRepoSlug !== undefined && !isNonEmptyString(rawRepoSlug)) return err("repoSlug must be a non-empty string when provided");
-      const rawPrompt = rec.prompt;
-      if (rawPrompt !== undefined && !isString(rawPrompt)) return err("prompt must be a string when provided");
-      const rawCheck = rec.checkCommand === undefined ? undefined : readStringArray(rec.checkCommand);
-      if (rec.checkCommand !== undefined && rawCheck === null) return err("checkCommand must be a string array when provided");
-      const rawModel = rec.requestedModel;
-      if (rawModel !== undefined && rawModel !== null && !isNonEmptyString(rawModel)) {
-        return err("requestedModel must be a non-empty string or null when provided");
-      }
-      return ok(
-        buildJobDispatchFrame({
-          runId: rec.runId,
-          djinnId: rec.djinnId,
-          workspaceId: rec.workspaceId,
-          idempotencyKey: rec.idempotencyKey,
-          driver: rec.driver,
-          branchRef: branch ?? null,
-          repoSlug: rawRepoSlug,
-          prompt: rawPrompt,
-          checkCommand: rawCheck ?? undefined,
-          requestedModel: rawModel,
-        }),
-      );
-    }
+    case "job.dispatch":
+      return parseJobDispatchFrame(rec);
+    case "job.thaw":
+      return parseJobThawFrame(rec);
     case "job.cancel": {
       if (!isNonEmptyString(rec.runId)) return err("runId must be non-empty");
       if (!isNonEmptyString(rec.reason)) return err("reason must be non-empty");
       return ok({ type: "job.cancel", runId: rec.runId, reason: rec.reason });
+    }
+    case "taint.sealed": {
+      if (!isNonEmptyString(rec.runId)) return err("runId must be non-empty");
+      const attempt = parseRequiredAttempt(rec.attempt);
+      if (!attempt.ok) return attempt;
+      if (rec.trustLabel !== "untrusted_external") {
+        return err("taint.sealed trustLabel must be 'untrusted_external'");
+      }
+      const fixedAllowedUrls = readStringArray(rec.fixedAllowedUrls);
+      if (fixedAllowedUrls === null) return err("fixedAllowedUrls must be a string array");
+      const sourceEventIds = readStringArray(rec.sourceEventIds);
+      if (sourceEventIds === null) return err("sourceEventIds must be a string array");
+      return ok({
+        type: "taint.sealed",
+        runId: rec.runId,
+        attempt: attempt.value,
+        trustLabel: "untrusted_external",
+        fixedAllowedUrls,
+        sourceEventIds,
+      });
     }
     case "djinn.mailbox_deliver": {
       if (!isNonEmptyString(rec.djinnId)) return err("djinnId must be non-empty");
@@ -312,6 +748,21 @@ export function parseControlFrameJson(raw: string): ParseResult<ControlToWorkerF
       if (!isNonEmptyString(rec.body)) return err("body must be non-empty");
       const branch = rec.branchRef;
       if (branch !== undefined && branch !== null && !isNonEmptyString(branch)) return err("branchRef must be a non-empty string or null");
+      const rawTrust = rec.trustLabel;
+      if (rawTrust !== undefined && (!isString(rawTrust) || !isTrustLabel(rawTrust))) {
+        return err("trustLabel must be 'trusted', 'untrusted_internal', or 'untrusted_external' when provided");
+      }
+      if (rawTrust !== undefined) {
+        return ok({
+          type: "djinn.mailbox_deliver",
+          djinnId: rec.djinnId,
+          messageId: rec.messageId,
+          zone: rec.zone,
+          trustLabel: rawTrust,
+          body: rec.body,
+          branchRef: branch ?? null,
+        });
+      }
       return ok({
         type: "djinn.mailbox_deliver",
         djinnId: rec.djinnId,

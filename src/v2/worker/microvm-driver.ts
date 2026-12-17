@@ -6,13 +6,15 @@
  * - Zero guest network interfaces (`networkInterfaces = []`).
  * - `/nix/store` is shared strictly read-only via `virtiofs`.
  * - Only explicitly mounted job worktrees are shared into `/workspace/<repoSlug>`.
+ * - Dependency caches and fast-path mounts are shared strictly read-only.
  * - Capability Proxy traffic crosses a dedicated `vsock` channel only when `networkMode !== "none"`.
  * - Zero host `$HOME`, zero host sockets, and zero API secrets inside the microVM.
+ * - Host-side worktree file reads and writes enforce component-by-component `lstatSync` symlink checks.
  */
 
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { dirname, resolve } from "node:path";
+import { dirname, join } from "node:path";
 
 import type { IsolationDriver } from "../contracts/events.ts";
 import {
@@ -23,6 +25,7 @@ import {
   type SandboxHandle,
   type SandboxSpec,
 } from "../contracts/sandbox.ts";
+import { assertNoSymlinkEscape, resolveSandboxMountTarget } from "./oci-driver.ts";
 
 export type MicroVmHypervisor = "firecracker" | "cloud-hypervisor";
 
@@ -64,12 +67,14 @@ export interface MicroVmDriverOptions {
 export interface DriverProbeHooks {
   readonly hasPodman?: () => boolean;
   readonly hasKvm?: () => boolean;
+  readonly hasMicroVmRunner?: () => boolean;
 }
 
 export interface DriverProbeResult {
   readonly drivers: readonly IsolationDriver[];
   readonly hasPodman: boolean;
   readonly hasKvm: boolean;
+  readonly hasMicroVmRunner: boolean;
 }
 
 function sanitizeTag(raw: string): string {
@@ -100,6 +105,10 @@ function renderMicroVmNixExpression(params: {
     .join("\n");
 
   const vsockLine = params.vsockCid === null ? "" : `\n    vsock.cid = ${String(params.vsockCid)};`;
+  const roFsLines = params.shares
+    .filter((s) => s.readOnly)
+    .map((s) => `  fileSystems.${nixString(s.mountPoint)}.options = [ "ro" ];`)
+    .join("\n");
 
   return `{ ... }: {
   microvm = {
@@ -111,7 +120,7 @@ function renderMicroVmNixExpression(params: {
 ${sharesBlock}
     ];
   };
-  fileSystems."/nix/store".options = [ "ro" ];
+${roFsLines}
 }
 `;
 }
@@ -163,12 +172,47 @@ export function buildMicroVmSpec(
   for (let i = 0; i < spec.mounts.length; i += 1) {
     const mount = spec.mounts[i];
     if (mount === undefined) continue;
+    const mountPoint = `/workspace/${mount.repoSlug}`;
     shares.push({
       proto: "virtiofs",
       source: mount.worktreePath,
-      mountPoint: `/workspace/${mount.repoSlug}`,
+      mountPoint,
       tag: `work-${String(i)}-${sanitizeTag(mount.repoSlug)}`,
       readOnly: mount.readOnly,
+    });
+    const dotGit = join(mount.worktreePath, ".git");
+    if (!mount.readOnly && existsSync(dotGit)) {
+      shares.push({
+        proto: "virtiofs",
+        source: dotGit,
+        mountPoint: `${mountPoint}/.git`,
+        tag: `git-${String(i)}-${sanitizeTag(mount.repoSlug)}`,
+        readOnly: true,
+      });
+    }
+  }
+
+  if (spec.depCacheMounts !== undefined) {
+    for (let i = 0; i < spec.depCacheMounts.length; i += 1) {
+      const dep = spec.depCacheMounts[i];
+      if (dep === undefined) continue;
+      shares.push({
+        proto: "virtiofs",
+        source: dep.hostPath,
+        mountPoint: dep.containerPath,
+        tag: `dep-${String(i)}-${sanitizeTag(dep.lockfileHash.slice(0, 12))}`,
+        readOnly: true,
+      });
+    }
+  }
+
+  if (spec.fastPathMount !== undefined && spec.fastPathMount !== null) {
+    shares.push({
+      proto: "virtiofs",
+      source: spec.fastPathMount.hostPath,
+      mountPoint: spec.fastPathMount.containerPath,
+      tag: "fast-path-ro",
+      readOnly: true,
     });
   }
 
@@ -202,21 +246,6 @@ export function buildMicroVmSpec(
   };
 }
 
-function resolveMicroVmMountPath(spec: SandboxSpec, sandboxPath: string): string {
-  const normalized = sandboxPath.replace(/^\/workspace\//u, "");
-  const slash = normalized.indexOf("/");
-  const slug = slash === -1 ? normalized : normalized.slice(0, slash);
-  const rel = slash === -1 ? "" : normalized.slice(slash + 1);
-  const mount = spec.mounts.find((m) => m.repoSlug === slug) ?? spec.mounts[0];
-  if (mount === undefined) throw new Error(`no mount matches sandbox path: ${sandboxPath}`);
-  const target = resolve(mount.worktreePath, rel);
-  const root = resolve(mount.worktreePath);
-  if (target !== root && !target.startsWith(`${root}/`)) {
-    throw new Error(`sandbox path escapes mount root: ${sandboxPath}`);
-  }
-  return target;
-}
-
 /** Opt-in NixOS `microvm.nix` `SandboxDriver` (`kind: "microvm"`). */
 export function createMicroVmSandboxDriver(opts: MicroVmDriverOptions = {}): SandboxDriver {
   return {
@@ -243,16 +272,32 @@ export function createMicroVmSandboxDriver(opts: MicroVmDriverOptions = {}): San
         },
         async readFile(path: string): Promise<Uint8Array> {
           if (destroyed) throw new Error("microVM sandbox already destroyed");
-          return new Uint8Array(readFileSync(resolveMicroVmMountPath(spec, path)));
+          const resolved = resolveSandboxMountTarget(spec, path);
+          if (resolved.cleanSegments.length === 0) {
+            throw new Error(`cannot read mount root directory: ${path}`);
+          }
+          const st = lstatSync(resolved.absPath);
+          if (st.isSymbolicLink()) {
+            throw new Error(`sandbox symlink escape blocked: ${path}`);
+          }
+          return new Uint8Array(readFileSync(resolved.absPath));
         },
         async writeFile(path: string, data: Uint8Array): Promise<void> {
           if (destroyed) throw new Error("microVM sandbox already destroyed");
-          const abs = resolveMicroVmMountPath(spec, path);
-          if (abs.includes("/.git/") || abs.endsWith("/.git")) {
-            throw new Error("cannot write .git metadata inside microVM sandbox");
+          const resolved = resolveSandboxMountTarget(spec, path);
+          if (resolved.cleanSegments.length === 0) {
+            throw new Error(`cannot write mount root directory: ${path}`);
           }
-          mkdirSync(dirname(abs), { recursive: true });
-          writeFileSync(abs, data);
+          if (resolved.mount.readOnly) {
+            throw new Error(`cannot write to read-only mount: ${path}`);
+          }
+          mkdirSync(dirname(resolved.absPath), { recursive: true });
+          const verifiedPath = assertNoSymlinkEscape(resolved.mount.worktreePath, resolved.rel);
+          const existing = lstatSync(verifiedPath, { throwIfNoEntry: false });
+          if (existing !== undefined && existing.isSymbolicLink()) {
+            throw new Error(`sandbox symlink escape blocked: ${path}`);
+          }
+          writeFileSync(verifiedPath, data);
         },
         async destroy(): Promise<void> {
           destroyed = true;
@@ -277,12 +322,26 @@ function defaultHasKvm(): boolean {
   }
 }
 
-/** Probe available sandbox drivers on this worker host (`podman` and `/dev/kvm`). */
+export function defaultHasMicroVmRunner(runnerBin = "microvm-run"): boolean {
+  const res = spawnSync(runnerBin, ["--version"], { stdio: "ignore" });
+  return res.status === 0;
+}
+
+/**
+ * Probe available sandbox drivers on this worker host (`podman`, `/dev/kvm`, and `microvm-run`).
+ * Advertises `"microvm"` only when both `/dev/kvm` and a microVM runner binary are present.
+ */
 export function detectAvailableDrivers(probe: DriverProbeHooks = {}): DriverProbeResult {
   const hasPodman = (probe.hasPodman ?? defaultHasPodman)();
   const hasKvm = (probe.hasKvm ?? defaultHasKvm)();
+  const hasMicroVmRunner =
+    probe.hasMicroVmRunner !== undefined
+      ? probe.hasMicroVmRunner()
+      : probe.hasKvm !== undefined
+        ? hasKvm
+        : defaultHasMicroVmRunner();
   const drivers: IsolationDriver[] = [];
   if (hasPodman) drivers.push("container");
-  if (hasKvm) drivers.push("microvm");
-  return { drivers, hasPodman, hasKvm };
+  if (hasKvm && hasMicroVmRunner) drivers.push("microvm");
+  return { drivers, hasPodman, hasKvm, hasMicroVmRunner };
 }

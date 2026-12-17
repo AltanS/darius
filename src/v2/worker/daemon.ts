@@ -1,32 +1,108 @@
 /**
  * Thin Machine Worker daemon for darius v2.
  * Connects outbound to the Control Plane over WebSocket, sends 25-second heartbeats,
- * executes dispatched jobs inside `SandboxDriver` + git worktrees + `PiModelProvider`,
- * handles mid-flight steering and approval frames, and commits changes outside the sandbox.
+ * enforces fail-closed driver selection, preserves steering trust zones, executes
+ * pinned fast-paths and Pi runs inside SandboxDriver + git worktrees, enforces
+ * monotonic taint sealing and exact approval hashing, supports per-turn checkpointing
+ * and cross-host job thaw, and commits changes outside the sandbox.
  */
 
-import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
-import type { IsolationDriver } from "../contracts/events.ts";
-import type { SandboxDriver } from "../contracts/sandbox.ts";
+import { errorMessage } from "../../runtime.ts";
+import type { IsolationDriver, TrustLabel } from "../contracts/events.ts";
+import { isString, parseJsonRecord, readStringArray } from "../contracts/json.ts";
+import type {
+  DepCacheMount,
+  FastPathMount,
+  FastPathPin,
+  FastPathWriteIntent,
+  SandboxDriver,
+} from "../contracts/sandbox.ts";
 import {
   parseControlFrameJson,
   WS_HEARTBEAT_INTERVAL_MS,
   WS_PROTOCOL_VERSION,
+  type DispatchHttpFetchMode,
+  type JobDispatchFrame,
+  type JobThawFrame,
   type WorkerToControlFrame,
 } from "../contracts/worker-ws.ts";
-import { errorMessage } from "../../runtime.ts";
+import { computeApprovalPayloadHash } from "../control-plane/causal-kernel.ts";
+import { createRunBundle, hydrateRunBundle } from "./git-bundle.ts";
+import {
+  parseCassette,
+  serializeCassette,
+  type HttpCassette,
+  type HttpFetchClient,
+  type HttpFetchMode,
+} from "./http-fetch.ts";
+import { assertNoSymlinkEscape } from "./oci-driver.ts";
 import {
   runPiJob,
+  SANDBOX_TOOL_DEFS,
   type ApprovalDecision,
   type CapabilityPolicyMap,
+  type FastPathWriteApplyResult,
   type PiModelProvider,
+  type PiToolCall,
+  type PiToolDefinition,
+  type PiTurnMessage,
+  type SteeringMessageRecord,
 } from "./pi-runtime.ts";
-import { commitWorktreeChanges, prepareRepoWorktree, removeRepoWorktree, type WorktreeLease } from "./worktree.ts";
+import {
+  commitWorktreeChanges,
+  prepareRepoWorktree,
+  recreateWorktreeFromStartSha,
+  removeRepoWorktree,
+  TAINTED_BRANCH_PREFIX,
+  taintedBranchRefFor,
+  validateCommitPaths,
+  verifyWorktreeDotGit,
+  type CommitWorktreeResult,
+  type WorktreeLease,
+} from "./worktree.ts";
 import { connectWorkerWebSocket, type WorkerWsClient } from "./ws-client.ts";
+
+const DEFAULT_APPROVAL_TTL_MS = 15 * 60_000;
+const MAX_PENDING_OUTBOUND_FRAMES = 256;
+const TEXT_ENCODER = new TextEncoder();
+const TEXT_DECODER = new TextDecoder();
+
+export const HTTP_FETCH_TOOL_DEF: PiToolDefinition = {
+  name: "http_fetch",
+  description: "Execute a policy-mediated HTTP request outside the zero-network sandbox.",
+  parameters: {
+    type: "object",
+    properties: {
+      method: {
+        type: "string",
+        description: "HTTP method (GET, HEAD, POST, PUT, PATCH, DELETE).",
+      },
+      url: {
+        type: "string",
+        description: "Target HTTP or HTTPS URL.",
+      },
+      accept: {
+        type: "string",
+        description: "Optional Accept request header.",
+      },
+      contentType: {
+        type: "string",
+        description: "Optional Content-Type request header.",
+      },
+      body: {
+        type: "string",
+        description: "Optional UTF-8 request body.",
+      },
+    },
+    required: ["url"],
+  },
+};
 
 export interface WorkerJobPlan {
   readonly prompt: string;
@@ -38,6 +114,82 @@ export interface WorkerJobPlan {
   readonly capabilityPolicy?: CapabilityPolicyMap;
   readonly maxTurns?: number;
   readonly maxSpendUsd?: number;
+  readonly fastPathPin?: FastPathPin | null;
+  readonly fastPathMount?: FastPathMount | null;
+  readonly fastPathCwd?: string;
+  readonly depCacheMounts?: readonly DepCacheMount[];
+  readonly tools?: readonly PiToolDefinition[];
+  readonly httpFetchClient?: HttpFetchClient;
+  readonly onExternalTool?: (call: PiToolCall) => Promise<string>;
+}
+
+export interface FetchedRunBlob {
+  readonly data: Uint8Array;
+  readonly sha256: string;
+  readonly expectedHeadSha?: string;
+}
+
+export interface FetchRunBlobInput {
+  readonly runId: string;
+  readonly workspaceId: string;
+  readonly attempt: number;
+  readonly blobId: string;
+  readonly blobKind: "git_bundle" | "http_cassette";
+}
+
+export interface UploadRunBlobInput {
+  readonly runId: string;
+  readonly workspaceId: string;
+  readonly attempt: number;
+  readonly turnIndex: number;
+  readonly blobKind: "git_bundle" | "http_cassette";
+  readonly data: Uint8Array;
+  readonly sha256: string;
+}
+
+export interface FetchRunJournalInput {
+  readonly runId: string;
+  readonly workspaceId: string;
+  readonly attempt: number;
+  readonly resumeFromTurn: number;
+}
+
+export interface CreateHttpFetchClientInput {
+  readonly runId: string;
+  readonly workspaceId: string;
+  readonly attempt: number;
+  readonly mode: HttpFetchMode;
+  readonly readsUntrustedExternal: boolean;
+  readonly initialCassette?: HttpCassette;
+  readonly sealed: boolean;
+  readonly fixedAllowedUrls: readonly string[];
+}
+
+export interface WorkerProviderFactoryInput {
+  readonly runId: string;
+  readonly workspaceId: string;
+  readonly djinnId: string;
+  readonly attempt: number;
+  readonly requestedModel?: string | null;
+  readonly getExternalTaintEventIds: () => readonly string[];
+}
+
+export interface ResolveJobPlanInput {
+  readonly runId: string;
+  readonly djinnId: string;
+  readonly workspaceId: string;
+  readonly attempt: number;
+  readonly repoSlug?: string;
+  readonly branchRef: string | null;
+  readonly prompt?: string;
+  readonly checkCommand?: readonly string[];
+  readonly requestedModel?: string | null;
+  readonly fastPathPin?: FastPathPin | null;
+  readonly pinnedImageDigest?: string | null;
+  readonly runStartSha?: string | null;
+  readonly httpFetchMode?: DispatchHttpFetchMode;
+  readonly trustLabel?: TrustLabel;
+  readonly resumeFromTurn?: number;
 }
 
 export interface WorkerDaemonConfig {
@@ -46,24 +198,16 @@ export interface WorkerDaemonConfig {
   readonly authToken?: string | null;
   readonly drivers: readonly IsolationDriver[];
   readonly repos?: readonly string[];
-  readonly sandboxDriver: SandboxDriver;
+  readonly sandboxDriver?: SandboxDriver;
+  readonly sandboxDrivers?: ReadonlyMap<IsolationDriver, SandboxDriver>;
   readonly provider: PiModelProvider;
-  readonly providerFactory?: (opts: {
-    readonly runId: string;
-    readonly workspaceId: string;
-    readonly djinnId: string;
-    readonly requestedModel?: string | null;
-  }) => PiModelProvider;
-  readonly resolveJobPlan: (opts: {
-    readonly runId: string;
-    readonly djinnId: string;
-    readonly workspaceId: string;
-    readonly repoSlug?: string;
-    readonly branchRef: string | null;
-    readonly prompt?: string;
-    readonly checkCommand?: readonly string[];
-    readonly requestedModel?: string | null;
-  }) => WorkerJobPlan;
+  readonly providerFactory?: (opts: WorkerProviderFactoryInput) => PiModelProvider;
+  readonly resolveJobPlan: (opts: ResolveJobPlanInput) => WorkerJobPlan;
+  readonly createHttpFetchClient?: (opts: CreateHttpFetchClientInput) => HttpFetchClient | null;
+  readonly fetchRunBlob?: (input: FetchRunBlobInput) => Promise<FetchedRunBlob | null>;
+  readonly uploadRunBlob?: (input: UploadRunBlobInput) => Promise<string | null>;
+  readonly fetchRunJournal?: (input: FetchRunJournalInput) => Promise<readonly PiTurnMessage[]>;
+  readonly approvalTtlMs?: number;
   readonly heartbeatIntervalMs?: number;
   readonly onWelcome?: () => void;
   readonly onDisconnect?: () => void;
@@ -79,8 +223,274 @@ export function computeReconnectDelayMs(attempt: number, randomFraction: number 
 interface ActiveRunState {
   readonly runId: string;
   readonly djinnId: string;
-  readonly steeringQueue: string[];
+  readonly attempt: number;
+  readonly steeringQueue: SteeringMessageRecord[];
   readonly pendingApprovals: Map<string, (decision: ApprovalDecision) => void>;
+  taintedExternal: boolean;
+  readonly taintSourceEventIds: Set<string>;
+  sealedFixedAllowedUrls: readonly string[];
+  httpFetchClient: HttpFetchClient | null;
+}
+
+type DispatchedRunFrame = JobDispatchFrame | JobThawFrame;
+
+function sha256Hex(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+const SAFE_GIT_ARGS: readonly string[] = [
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "core.sshCommand=false",
+  "-c",
+  "protocol.ext.allow=never",
+  "-c",
+  "core.hooksPath=/dev/null",
+];
+
+interface GitCommandOutput {
+  readonly status: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+function runGitInWorktreeRaw(cwd: string, args: readonly string[]): GitCommandOutput {
+  const res = spawnSync("git", [...SAFE_GIT_ARGS, ...args], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+  });
+  if (res.error !== undefined) throw res.error;
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout,
+    stderr: res.stderr,
+  };
+}
+
+function runGitInWorktree(cwd: string, args: readonly string[]): string {
+  const res = runGitInWorktreeRaw(cwd, args);
+  if (res.status !== 0) {
+    throw new Error(`git ${args[0] ?? ""} failed (${String(res.status)}): ${(res.stderr || res.stdout).trim()}`);
+  }
+  return res.stdout.trim();
+}
+
+function branchRefExists(repoPath: string, branchRef: string): boolean {
+  const check = runGitInWorktreeRaw(repoPath, ["show-ref", "--verify", "--quiet", `refs/heads/${branchRef}`]);
+  return check.status === 0;
+}
+
+function isBranchCheckedOutInWorktree(repoPath: string, branchRef: string): boolean {
+  const listed = runGitInWorktreeRaw(repoPath, ["worktree", "list", "--porcelain"]);
+  if (listed.status !== 0) return false;
+  const targetLine = `branch refs/heads/${branchRef}`;
+  return listed.stdout.split("\n").some((line) => line.trim() === targetLine);
+}
+
+function allocateUniqueTaintedBranchRef(repoPath: string, baseTaintedRef: string): string {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const candidate = `${baseTaintedRef}-${randomUUID().slice(0, 6)}`;
+    if (!branchRefExists(repoPath, candidate)) {
+      return candidate;
+    }
+  }
+  return `${baseTaintedRef}-${randomUUID().slice(0, 12)}`;
+}
+
+function switchWorktreeToTaintedBranch(lease: WorktreeLease): WorktreeLease {
+  if (lease.branchRef.startsWith(TAINTED_BRANCH_PREFIX)) {
+    return { ...lease, trustLabel: "untrusted_external" };
+  }
+  verifyWorktreeDotGit(lease.worktreePath, lease.repoPath);
+  const taintedRef = taintedBranchRefFor(lease.branchRef);
+  if (!branchRefExists(lease.repoPath, taintedRef)) {
+    runGitInWorktree(lease.worktreePath, ["checkout", "-b", taintedRef, "HEAD"]);
+    return {
+      ...lease,
+      branchRef: taintedRef,
+      trustLabel: "untrusted_external",
+    };
+  }
+
+  const existingSha = runGitInWorktree(lease.repoPath, ["rev-parse", "--verify", `refs/heads/${taintedRef}^{commit}`]);
+  const headSha = runGitInWorktree(lease.worktreePath, ["rev-parse", "--verify", "HEAD^{commit}"]);
+  const ancestorCheck = runGitInWorktreeRaw(lease.repoPath, ["merge-base", "--is-ancestor", existingSha, headSha]);
+  if (ancestorCheck.status !== 0 || isBranchCheckedOutInWorktree(lease.repoPath, taintedRef)) {
+    const uniqueRef = allocateUniqueTaintedBranchRef(lease.repoPath, taintedRef);
+    runGitInWorktree(lease.worktreePath, ["checkout", "-b", uniqueRef, "HEAD"]);
+    return {
+      ...lease,
+      branchRef: uniqueRef,
+      trustLabel: "untrusted_external",
+    };
+  }
+
+  if (existingSha !== headSha) {
+    runGitInWorktree(lease.repoPath, ["update-ref", `refs/heads/${taintedRef}`, headSha, existingSha]);
+  }
+  runGitInWorktree(lease.worktreePath, ["checkout", taintedRef]);
+  return {
+    ...lease,
+    branchRef: taintedRef,
+    trustLabel: "untrusted_external",
+  };
+}
+
+function commitTaintedMarker(
+  lease: WorktreeLease,
+  message: string,
+  sourceEventIds: readonly string[],
+): string {
+  verifyWorktreeDotGit(lease.worktreePath, lease.repoPath);
+  const eventIds = sourceEventIds.map((id) => id.trim()).filter((id) => id.length > 0);
+  const fullMessage = [
+    message.trimEnd(),
+    "",
+    "Darius-Trust-Label: untrusted_external",
+    `Darius-Source-Events: ${eventIds.length > 0 ? eventIds.join(",") : "none"}`,
+  ].join("\n");
+  runGitInWorktree(lease.worktreePath, [
+    "-c",
+    "user.name=darius djinn",
+    "-c",
+    "user.email=djinn@darius.local",
+    "commit",
+    "--allow-empty",
+    "--no-verify",
+    "-m",
+    fullMessage,
+  ]);
+  return runGitInWorktree(lease.worktreePath, ["rev-parse", "HEAD"]);
+}
+
+function normalizeWritePath(rawPath: string): string {
+  return rawPath.replace(/\\/gu, "/").replace(/^\.\//u, "");
+}
+
+function parseAllowedWritePrefixes(
+  policyJson: string,
+): { readonly ok: true; readonly prefixes: readonly string[] } | { readonly ok: false; readonly reason: string } {
+  const trimmed = policyJson.trim();
+  if (trimmed.length === 0) return { ok: true, prefixes: [] };
+  const parsed = parseJsonRecord(trimmed);
+  if (!parsed.ok) {
+    return { ok: false, reason: `invalid fastPathPin.policyJson: ${parsed.error}` };
+  }
+  if (parsed.value.allowedWritePrefixes === undefined) {
+    return { ok: true, prefixes: [] };
+  }
+  const prefixes = readStringArray(parsed.value.allowedWritePrefixes);
+  if (prefixes === null) {
+    return { ok: false, reason: "fastPathPin.policyJson allowedWritePrefixes must be a string array" };
+  }
+  return { ok: true, prefixes };
+}
+
+function isWorktreeClean(lease: WorktreeLease): boolean {
+  verifyWorktreeDotGit(lease.worktreePath, lease.repoPath);
+  const status = runGitInWorktree(lease.worktreePath, ["status", "--porcelain=v1", "--untracked-files=all"]);
+  return status.length === 0;
+}
+
+function applyFastPathWrites(
+  lease: WorktreeLease,
+  pin: FastPathPin,
+  writes: readonly FastPathWriteIntent[],
+): FastPathWriteApplyResult {
+  try {
+    if (!isWorktreeClean(lease)) {
+      return {
+        ok: false,
+        reason: "fast-path script mutated worktree directly on disk instead of returning structured writes",
+      };
+    }
+  } catch (cause) {
+    return { ok: false, reason: errorMessage(cause) };
+  }
+
+  const worktreePath = lease.worktreePath;
+  const pathCheck = validateCommitPaths(
+    writes.map((w) => w.path),
+    worktreePath,
+  );
+  if (!pathCheck.ok) {
+    return { ok: false, reason: pathCheck.reason };
+  }
+
+  const prefixCheck = parseAllowedWritePrefixes(pin.policyJson);
+  if (!prefixCheck.ok) {
+    return { ok: false, reason: prefixCheck.reason };
+  }
+
+  const normalizedTargets: Array<{ readonly normPath: string; readonly content: string }> = [];
+  for (const write of writes) {
+    const normPath = normalizeWritePath(write.path);
+    if (
+      prefixCheck.prefixes.length > 0 &&
+      !prefixCheck.prefixes.some((prefix) => normPath.startsWith(prefix))
+    ) {
+      return { ok: false, reason: `write path outside allowedWritePrefixes: ${write.path}` };
+    }
+    try {
+      assertNoSymlinkEscape(worktreePath, normPath);
+    } catch (cause) {
+      return { ok: false, reason: errorMessage(cause) };
+    }
+    normalizedTargets.push({ normPath, content: write.content });
+  }
+
+  const filesWritten: string[] = [];
+  for (const target of normalizedTargets) {
+    try {
+      const targetAbs = assertNoSymlinkEscape(worktreePath, target.normPath);
+      mkdirSync(dirname(targetAbs), { recursive: true });
+      const verifiedAbs = assertNoSymlinkEscape(worktreePath, target.normPath);
+      const existing = lstatSync(verifiedAbs, { throwIfNoEntry: false });
+      if (existing !== undefined && existing.isSymbolicLink()) {
+        return { ok: false, reason: `fast-path symlink write blocked: ${target.normPath}` };
+      }
+      writeFileSync(verifiedAbs, target.content, "utf8");
+      filesWritten.push(target.normPath);
+    } catch (cause) {
+      return { ok: false, reason: errorMessage(cause) };
+    }
+  }
+
+  return { ok: true, filesWritten };
+}
+
+async function executeHttpFetchTool(
+  call: PiToolCall,
+  client: HttpFetchClient,
+  onResponseOk?: () => void,
+): Promise<string> {
+  const url = call.input.url;
+  if (!isString(url) || url.trim().length === 0) {
+    return JSON.stringify({
+      ok: false,
+      status: 400,
+      error: "http_fetch requires a non-empty string url",
+    });
+  }
+  const method = isString(call.input.method) && call.input.method.trim().length > 0 ? call.input.method : "GET";
+  const accept = isString(call.input.accept) ? call.input.accept : undefined;
+  const contentType = isString(call.input.contentType) ? call.input.contentType : undefined;
+  const body = isString(call.input.body) ? call.input.body : undefined;
+  const res = await client.execute({ method, url, accept, contentType, body });
+  if (res.ok) {
+    onResponseOk?.();
+  }
+  return JSON.stringify({
+    ok: res.ok,
+    status: res.status,
+    contentType: res.contentType,
+    bodyText: res.bodyText,
+    fromCassette: res.fromCassette,
+    fromForkCache: res.fromForkCache,
+    error: res.error,
+  });
 }
 
 export class WorkerDaemon {
@@ -90,31 +500,73 @@ export class WorkerDaemon {
   private stopped = false;
   private readonly activeRuns = new Map<string, ActiveRunState>();
   private readonly activeByDjinn = new Map<string, ActiveRunState>();
+  private readonly pendingOutboundFrames: WorkerToControlFrame[] = [];
 
   constructor(cfg: WorkerDaemonConfig) {
     this.cfg = cfg;
   }
 
-  private sendFrame(frame: WorkerToControlFrame): void {
-    this.client?.send(JSON.stringify(frame));
+  private resolveSandboxDriver(driver: IsolationDriver): SandboxDriver {
+    if (this.cfg.sandboxDrivers !== undefined) {
+      const matched = this.cfg.sandboxDrivers.get(driver);
+      if (matched === undefined || matched.kind !== driver) {
+        throw new Error(`worker does not support driver '${driver}'`);
+      }
+      return matched;
+    }
+    if (this.cfg.sandboxDriver !== undefined && this.cfg.sandboxDriver.kind === driver) {
+      return this.cfg.sandboxDriver;
+    }
+    throw new Error(`worker does not support driver '${driver}'`);
   }
 
-  /** Connect to the Control Plane and register with `worker.hello`. */
-  async start(): Promise<void> {
-    this.stopped = false;
-    this.client = await connectWorkerWebSocket(this.cfg.controlPlaneWsUrl, {
+  private sendFrame(frame: WorkerToControlFrame): void {
+    if (this.client !== null) {
+      try {
+        this.client.send(JSON.stringify(frame));
+        return;
+      } catch {
+        // Buffer critical run frames if the socket closed mid-send.
+      }
+    }
+    if (this.stopped) return;
+    if (frame.type === "worker.hello" || frame.type === "worker.heartbeat") return;
+    if (this.pendingOutboundFrames.length >= MAX_PENDING_OUTBOUND_FRAMES) {
+      this.pendingOutboundFrames.shift();
+    }
+    this.pendingOutboundFrames.push(frame);
+  }
+
+  private async openAndAttachSocket(): Promise<void> {
+    const prevClient = this.client;
+    this.stopHeartbeat();
+    this.client = null;
+    prevClient?.close();
+
+    let attachedClient: WorkerWsClient | null = null;
+    const nextClient = await connectWorkerWebSocket(this.cfg.controlPlaneWsUrl, {
       authToken: this.cfg.authToken,
       onMessage: (text) => {
         this.handleControlMessage(text);
       },
       onClose: () => {
-        if (!this.stopped) {
+        if (attachedClient !== null && this.client === attachedClient) {
+          this.client = null;
           this.stopHeartbeat();
-          this.cfg.onDisconnect?.();
+          if (!this.stopped) {
+            this.cfg.onDisconnect?.();
+          }
         }
       },
     });
+    attachedClient = nextClient;
 
+    if (this.stopped) {
+      nextClient.close();
+      return;
+    }
+
+    this.client = nextClient;
     const helloFrame: WorkerToControlFrame =
       this.cfg.repos !== undefined
         ? {
@@ -132,6 +584,11 @@ export class WorkerDaemon {
           };
     this.sendFrame(helloFrame);
 
+    const queued = this.pendingOutboundFrames.splice(0, this.pendingOutboundFrames.length);
+    for (const pending of queued) {
+      this.sendFrame(pending);
+    }
+
     const interval = this.cfg.heartbeatIntervalMs ?? WS_HEARTBEAT_INTERVAL_MS;
     this.heartbeatTimer = setInterval(() => {
       this.sendFrame({
@@ -144,6 +601,20 @@ export class WorkerDaemon {
     this.heartbeatTimer.unref();
   }
 
+  /** Connect to the Control Plane and register with `worker.hello`. */
+  async start(): Promise<void> {
+    this.stopped = false;
+    await this.openAndAttachSocket();
+  }
+
+  /** Reconnect the outbound WebSocket while keeping active runs, steering queues, and approvals intact. */
+  async reattachSocket(): Promise<void> {
+    if (this.stopped) {
+      throw new Error("cannot reattach socket on a stopped WorkerDaemon");
+    }
+    await this.openAndAttachSocket();
+  }
+
   private stopHeartbeat(): void {
     if (this.heartbeatTimer !== null) {
       clearInterval(this.heartbeatTimer);
@@ -154,8 +625,16 @@ export class WorkerDaemon {
   async stop(): Promise<void> {
     this.stopped = true;
     this.stopHeartbeat();
-    this.client?.close();
+    this.pendingOutboundFrames.length = 0;
+    for (const active of this.activeRuns.values()) {
+      for (const resolveApproval of active.pendingApprovals.values()) {
+        resolveApproval({ approved: false, note: "worker daemon stopped" });
+      }
+      active.pendingApprovals.clear();
+    }
+    const current = this.client;
     this.client = null;
+    current?.close();
   }
 
   private handleControlMessage(rawText: string): void {
@@ -171,7 +650,13 @@ export class WorkerDaemon {
         return;
       case "djinn.mailbox_deliver": {
         const active = this.activeByDjinn.get(frame.djinnId);
-        if (active !== undefined) active.steeringQueue.push(frame.body);
+        if (active !== undefined) {
+          active.steeringQueue.push({
+            zone: frame.trustLabel ?? frame.zone,
+            body: frame.body,
+            sourceEventIds: [frame.messageId],
+          });
+        }
         return;
       }
       case "approval.resolved": {
@@ -183,6 +668,23 @@ export class WorkerDaemon {
             return;
           }
         }
+        return;
+      }
+      case "taint.sealed": {
+        const active = this.activeRuns.get(frame.runId);
+        if (active === undefined || active.attempt !== frame.attempt) return;
+        for (const evId of frame.sourceEventIds) {
+          const trimmed = evId.trim();
+          if (trimmed.length > 0) active.taintSourceEventIds.add(trimmed);
+        }
+        if (active.taintedExternal) {
+          const incoming = new Set(frame.fixedAllowedUrls);
+          active.sealedFixedAllowedUrls = active.sealedFixedAllowedUrls.filter((u) => incoming.has(u));
+        } else {
+          active.taintedExternal = true;
+          active.sealedFixedAllowedUrls = [...frame.fixedAllowedUrls];
+        }
+        active.httpFetchClient?.seal({ fixedAllowedUrls: active.sealedFixedAllowedUrls });
         return;
       }
       case "job.cancel": {
@@ -197,26 +699,67 @@ export class WorkerDaemon {
       }
       case "job.dispatch": {
         void this.executeDispatchedRun(frame);
+        return;
+      }
+      case "job.thaw": {
+        void this.executeDispatchedRun(frame);
       }
     }
   }
 
-  private async executeDispatchedRun(frame: {
+  private async hydrateCassette(opts: {
     readonly runId: string;
-    readonly djinnId: string;
     readonly workspaceId: string;
-    readonly driver: IsolationDriver;
-    readonly branchRef: string | null;
-    readonly repoSlug?: string;
-    readonly prompt?: string;
-    readonly checkCommand?: readonly string[];
-    readonly requestedModel?: string | null;
-  }): Promise<void> {
+    readonly attempt: number;
+    readonly cassetteBlobId: string | null;
+  }): Promise<HttpCassette | undefined> {
+    if (opts.cassetteBlobId === null) return undefined;
+    if (this.cfg.fetchRunBlob === undefined) {
+      throw new Error(`cannot hydrate cassette blob '${opts.cassetteBlobId}': fetchRunBlob is not configured`);
+    }
+    const blob = await this.cfg.fetchRunBlob({
+      runId: opts.runId,
+      workspaceId: opts.workspaceId,
+      attempt: opts.attempt,
+      blobId: opts.cassetteBlobId,
+      blobKind: "http_cassette",
+    });
+    if (blob === null) {
+      throw new Error(`cassette blob not found: ${opts.cassetteBlobId}`);
+    }
+    const actualSha = sha256Hex(blob.data);
+    if (actualSha !== blob.sha256.trim().toLowerCase()) {
+      throw new Error(`cassette blob SHA-256 mismatch for ${opts.cassetteBlobId}`);
+    }
+    const parsed = parseCassette(TEXT_DECODER.decode(blob.data));
+    if (!parsed.ok) {
+      throw new Error(`invalid cassette blob '${opts.cassetteBlobId}': ${parsed.error}`);
+    }
+    return parsed.value;
+  }
+
+  private async executeDispatchedRun(frame: DispatchedRunFrame): Promise<void> {
+    const attempt = frame.attempt ?? 1;
+    const isThaw = frame.type === "job.thaw";
+    const initialTrustLabel = frame.trustLabel;
+    const initialTaintSourceEventIds = new Set<string>();
+    if (frame.type === "job.thaw" && frame.taintSourceEventIds !== undefined) {
+      for (const evId of frame.taintSourceEventIds) {
+        const trimmed = evId.trim();
+        if (trimmed.length > 0) initialTaintSourceEventIds.add(trimmed);
+      }
+    }
+
     const state: ActiveRunState = {
       runId: frame.runId,
       djinnId: frame.djinnId,
+      attempt,
       steeringQueue: [],
       pendingApprovals: new Map(),
+      taintedExternal: initialTrustLabel === "untrusted_external",
+      taintSourceEventIds: initialTaintSourceEventIds,
+      sealedFixedAllowedUrls: [],
+      httpFetchClient: null,
     };
     this.activeRuns.set(frame.runId, state);
     this.activeByDjinn.set(frame.djinnId, state);
@@ -225,34 +768,111 @@ export class WorkerDaemon {
     let lease: WorktreeLease | null = null;
 
     try {
+      const sandboxDriver = this.resolveSandboxDriver(frame.driver);
+      const frameFastPathPin = frame.type === "job.dispatch" ? (frame.fastPathPin ?? null) : null;
+      const frameHttpMode = frame.type === "job.dispatch" ? frame.httpFetchMode : undefined;
+      const resumeFromTurn = isThaw ? frame.resumeFromTurn : undefined;
+
       const plan = this.cfg.resolveJobPlan({
         runId: frame.runId,
         djinnId: frame.djinnId,
         workspaceId: frame.workspaceId,
+        attempt: state.attempt,
         repoSlug: frame.repoSlug,
         branchRef: frame.branchRef,
         prompt: frame.prompt,
         checkCommand: frame.checkCommand,
         requestedModel: frame.requestedModel,
+        fastPathPin: frameFastPathPin,
+        pinnedImageDigest: frame.pinnedImageDigest ?? null,
+        runStartSha: frame.runStartSha ?? null,
+        httpFetchMode: frameHttpMode,
+        trustLabel: initialTrustLabel,
+        resumeFromTurn,
       });
 
-      const branchRef = frame.branchRef ?? `darius/run-${frame.runId}`;
-      lease = prepareRepoWorktree({
+      const rawBranchRef = frame.branchRef ?? `darius/run-${frame.runId}`;
+      const initialBranchRef = state.taintedExternal ? taintedBranchRefFor(rawBranchRef) : rawBranchRef;
+
+      const bundleBlobId = frame.bundleBlobId ?? null;
+      if (bundleBlobId !== null) {
+        if (this.cfg.fetchRunBlob === undefined) {
+          throw new Error(`cannot hydrate bundle blob '${bundleBlobId}': fetchRunBlob is not configured`);
+        }
+        const blob = await this.cfg.fetchRunBlob({
+          runId: frame.runId,
+          workspaceId: frame.workspaceId,
+          attempt: state.attempt,
+          blobId: bundleBlobId,
+          blobKind: "git_bundle",
+        });
+        if (blob === null) {
+          throw new Error(`bundle blob not found: ${bundleBlobId}`);
+        }
+        hydrateRunBundle({
+          repoPath: plan.repoPath,
+          bundleBytes: blob.data,
+          expectedSha256: blob.sha256,
+          targetBranchRef: initialBranchRef,
+          expectedHeadSha: blob.expectedHeadSha,
+        });
+      }
+
+      const initialCassette = await this.hydrateCassette({
+        runId: frame.runId,
+        workspaceId: frame.workspaceId,
+        attempt: state.attempt,
+        cassetteBlobId: frame.cassetteBlobId ?? null,
+      });
+
+      const initialMessages =
+        isThaw && this.cfg.fetchRunJournal !== undefined
+          ? await this.cfg.fetchRunJournal({
+              runId: frame.runId,
+              workspaceId: frame.workspaceId,
+              attempt: state.attempt,
+              resumeFromTurn: frame.resumeFromTurn,
+            })
+          : undefined;
+
+      let activeLease: WorktreeLease = prepareRepoWorktree({
         repoPath: plan.repoPath,
         repoSlug: plan.repoSlug,
         worktreeRoot,
-        branchRef,
-        source: branchRef.startsWith("darius/") ? "djinn" : "operator_manual",
+        branchRef: initialBranchRef,
+        source: initialBranchRef.startsWith("darius/") ? "djinn" : "operator_manual",
+        trustLabel: state.taintedExternal ? "untrusted_external" : initialTrustLabel,
       });
+      lease = activeLease;
 
-      const sandbox = await this.cfg.sandboxDriver.create({
+      const resolvedHttpClient =
+        plan.httpFetchClient ??
+        this.cfg.createHttpFetchClient?.({
+          runId: frame.runId,
+          workspaceId: frame.workspaceId,
+          attempt: state.attempt,
+          mode: frameHttpMode ?? "live_record",
+          readsUntrustedExternal: plan.readsUntrustedExternal ?? state.taintedExternal,
+          initialCassette,
+          sealed: state.taintedExternal,
+          fixedAllowedUrls: state.sealedFixedAllowedUrls,
+        }) ??
+        null;
+      if (resolvedHttpClient !== null && state.taintedExternal) {
+        resolvedHttpClient.seal({ fixedAllowedUrls: state.sealedFixedAllowedUrls });
+      }
+      state.httpFetchClient = resolvedHttpClient;
+
+      const sandbox = await sandboxDriver.create({
         runId: frame.runId,
         workspaceId: frame.workspaceId,
         driver: frame.driver,
         networkMode: "none",
-        readsUntrustedExternal: plan.readsUntrustedExternal ?? false,
+        readsUntrustedExternal: plan.readsUntrustedExternal ?? state.taintedExternal,
         allowMutatingCapabilities: false,
-        mounts: [{ repoSlug: plan.repoSlug, worktreePath: lease.worktreePath, readOnly: false }],
+        mounts: [{ repoSlug: plan.repoSlug, worktreePath: activeLease.worktreePath, readOnly: false }],
+        depCacheMounts: plan.depCacheMounts,
+        fastPathMount: plan.fastPathMount,
         proxyRules: [],
         wallTimeoutMs: 60_000,
       });
@@ -264,9 +884,43 @@ export class WorkerDaemon {
                 runId: frame.runId,
                 workspaceId: frame.workspaceId,
                 djinnId: frame.djinnId,
+                attempt: state.attempt,
                 requestedModel: frame.requestedModel,
+                getExternalTaintEventIds: () => [...state.taintSourceEventIds],
               })
             : this.cfg.provider;
+
+        const fastPathPin = frameFastPathPin ?? plan.fastPathPin ?? null;
+        const toolDefs =
+          plan.tools !== undefined
+            ? plan.tools
+            : state.httpFetchClient !== null
+              ? [...SANDBOX_TOOL_DEFS, HTTP_FETCH_TOOL_DEF]
+              : undefined;
+
+        let lastCommittedSha: string | null = null;
+        let lastCommitWasTainted = false;
+        let fastPathDeopted = false;
+        let fastPathAppliedWrites = false;
+
+        const commitCurrentWorktree = (commitMessage: string): CommitWorktreeResult => {
+          if (state.taintedExternal) {
+            activeLease = switchWorktreeToTaintedBranch(activeLease);
+            lease = activeLease;
+          }
+          const committed = commitWorktreeChanges({
+            lease: activeLease,
+            message: commitMessage,
+            trustLabel: state.taintedExternal ? "untrusted_external" : activeLease.trustLabel,
+            sourceEventIds: state.taintedExternal ? [...state.taintSourceEventIds] : undefined,
+          });
+          if (committed.committed) {
+            lastCommittedSha = committed.commitSha;
+            lastCommitWasTainted = state.taintedExternal;
+          }
+          return committed;
+        };
+
         const result = await runPiJob({
           runId: frame.runId,
           djinnId: frame.djinnId,
@@ -274,13 +928,62 @@ export class WorkerDaemon {
           systemPrompt: plan.systemPrompt,
           sandbox,
           provider,
+          tools: toolDefs,
           checkCommand: plan.checkCommand,
+          fastPathPin,
+          fastPathCommand: fastPathPin?.command,
+          fastPathCwd: plan.fastPathCwd,
+          onApplyFastPathWrites:
+            fastPathPin !== null
+              ? async (writes) => {
+                  const applied = applyFastPathWrites(activeLease, fastPathPin, writes);
+                  if (applied.ok) {
+                    fastPathAppliedWrites = true;
+                  }
+                  return applied;
+                }
+              : undefined,
+          onFastPathDeopt:
+            fastPathPin !== null
+              ? async () => {
+                  fastPathDeopted = true;
+                  activeLease = recreateWorktreeFromStartSha(activeLease);
+                  lease = activeLease;
+                }
+              : undefined,
+          initialMessages,
+          startTurnIndex: isThaw && frame.resumeFromTurn > 0 ? frame.resumeFromTurn : undefined,
           capabilityPolicy: plan.capabilityPolicy ?? {},
           maxTurns: plan.maxTurns ?? 10,
           maxSpendUsd: plan.maxSpendUsd ?? 2,
           drainSteeringMessages: () => state.steeringQueue.splice(0, state.steeringQueue.length),
+          onUntrustedSteering: (msg) => {
+            if (msg.zone === "untrusted_external") {
+              state.taintedExternal = true;
+              for (const evId of msg.sourceEventIds) {
+                const trimmed = evId.trim();
+                if (trimmed.length > 0) state.taintSourceEventIds.add(trimmed);
+              }
+              state.sealedFixedAllowedUrls = [];
+              state.httpFetchClient?.seal({ fixedAllowedUrls: [] });
+            }
+          },
           onApprovalRequired: async (call) => {
             const approvalId = `apr_${randomUUID().slice(0, 12)}`;
+            const ttlMs = this.cfg.approvalTtlMs ?? DEFAULT_APPROVAL_TTL_MS;
+            const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+            const method = "TOOL";
+            const targetUrl = call.name;
+            const credentialLabel = "none";
+            const payloadSha256 = computeApprovalPayloadHash({
+              capability: call.name,
+              method,
+              url: targetUrl,
+              credentialLabel,
+              finalPayloadBytes: TEXT_ENCODER.encode(JSON.stringify(call.input)),
+              attempt: state.attempt,
+              expiresAt,
+            });
             this.sendFrame({
               type: "approval.requested",
               runId: frame.runId,
@@ -288,9 +991,92 @@ export class WorkerDaemon {
               approvalId,
               capability: call.name,
               summary: `Djinn requested capability ${call.name}`,
+              attempt: state.attempt,
+              payloadSha256,
+              method,
+              targetUrl,
+              credentialLabel,
+              expiresAt,
+              sourceEventIds: [...state.taintSourceEventIds],
             });
             return new Promise<ApprovalDecision>((resolve) => {
               state.pendingApprovals.set(approvalId, resolve);
+            });
+          },
+          onExternalTool: async (call) => {
+            if (call.name === "http_fetch") {
+              if (state.httpFetchClient === null) {
+                return JSON.stringify({
+                  ok: false,
+                  status: 503,
+                  error: "http_fetch client is not configured on this worker",
+                });
+              }
+              const client = state.httpFetchClient;
+              return executeHttpFetchTool(call, client, () => {
+                if (plan.readsUntrustedExternal === true) {
+                  state.taintedExternal = true;
+                  const eventId =
+                    call.id.trim().length > 0
+                      ? `http_fetch:${call.id.trim()}`
+                      : `http_fetch:${randomUUID().slice(0, 8)}`;
+                  state.taintSourceEventIds.add(eventId);
+                  state.sealedFixedAllowedUrls = [];
+                  client.seal({ fixedAllowedUrls: [] });
+                }
+              });
+            }
+            if (plan.onExternalTool !== undefined) {
+              return plan.onExternalTool(call);
+            }
+            return `Tool '${call.name}' has no external handler.`;
+          },
+          onTurnCompleted: async (info) => {
+            const wip = commitCurrentWorktree(`darius djinn wip: turn ${String(info.turnIndex)}`);
+            const wipCommitSha = wip.committed ? wip.commitSha : lastCommittedSha;
+
+            let uploadedBundleId: string | null = null;
+            let uploadedCassetteId: string | null = null;
+            if (this.cfg.uploadRunBlob !== undefined) {
+              const bundle = createRunBundle({
+                repoPath: activeLease.repoPath,
+                branchRef: activeLease.branchRef,
+              });
+              uploadedBundleId = await this.cfg.uploadRunBlob({
+                runId: frame.runId,
+                workspaceId: frame.workspaceId,
+                attempt: state.attempt,
+                turnIndex: info.turnIndex,
+                blobKind: "git_bundle",
+                data: bundle.bundleBytes,
+                sha256: bundle.sha256,
+              });
+
+              if (state.httpFetchClient !== null) {
+                const cassette = state.httpFetchClient.getCassette();
+                if (cassette.entries.length > 0) {
+                  const cassetteBytes = TEXT_ENCODER.encode(serializeCassette(cassette));
+                  uploadedCassetteId = await this.cfg.uploadRunBlob({
+                    runId: frame.runId,
+                    workspaceId: frame.workspaceId,
+                    attempt: state.attempt,
+                    turnIndex: info.turnIndex,
+                    blobKind: "http_cassette",
+                    data: cassetteBytes,
+                    sha256: sha256Hex(cassetteBytes),
+                  });
+                }
+              }
+            }
+
+            this.sendFrame({
+              type: "run.checkpointed",
+              runId: frame.runId,
+              attempt: state.attempt,
+              turnIndex: info.turnIndex,
+              wipCommitSha,
+              bundleBlobId: uploadedBundleId,
+              cassetteBlobId: uploadedCassetteId,
             });
           },
           onEvent: (kind, payload) => {
@@ -301,22 +1087,64 @@ export class WorkerDaemon {
               kind,
               zone: "untrusted",
               payload,
+              attempt: state.attempt,
             });
           },
         });
 
+        if (fastPathPin !== null && result.outcome === "failed") {
+          // Discard dirty worktree edits on non-75 fast-path crash without committing anything.
+          removeRepoWorktree(activeLease);
+          lease = null;
+          this.sendFrame({
+            type: "run.failed",
+            runId: frame.runId,
+            reason: result.summary,
+            costUsd: result.costUsd,
+            attempt: state.attempt,
+          });
+          return;
+        }
+
+        if (
+          fastPathPin !== null &&
+          !fastPathDeopted &&
+          !fastPathAppliedWrites &&
+          result.outcome === "succeeded"
+        ) {
+          if (!isWorktreeClean(activeLease)) {
+            removeRepoWorktree(activeLease);
+            lease = null;
+            this.sendFrame({
+              type: "run.failed",
+              runId: frame.runId,
+              reason: "fast-path script mutated worktree directly on disk instead of returning structured writes",
+              costUsd: result.costUsd,
+              attempt: state.attempt,
+            });
+            return;
+          }
+        }
+
         // Worker commits sandbox edits outside the sandbox on the order branch.
-        const commit = commitWorktreeChanges({
-          lease,
-          message: `darius djinn: ${result.summary.slice(0, 72)}`,
-        });
-        if (commit.committed) {
+        const finalCommit = commitCurrentWorktree(`darius djinn: ${result.summary.slice(0, 72)}`);
+        if (!finalCommit.committed && lastCommittedSha !== null && state.taintedExternal && !lastCommitWasTainted) {
+          lastCommittedSha = commitTaintedMarker(
+            activeLease,
+            `darius djinn: ${result.summary.slice(0, 72)}`,
+            [...state.taintSourceEventIds],
+          );
+          lastCommitWasTainted = true;
+        }
+        const reportedCommitSha = finalCommit.committed ? finalCommit.commitSha : lastCommittedSha;
+        if (reportedCommitSha !== null) {
           this.sendFrame({
             type: "run.branch_committed",
             runId: frame.runId,
-            repoSlug: lease.repoSlug,
-            branchRef: lease.branchRef,
-            commitSha: commit.commitSha,
+            repoSlug: activeLease.repoSlug,
+            branchRef: activeLease.branchRef,
+            commitSha: reportedCommitSha,
+            attempt: state.attempt,
           });
         }
 
@@ -326,6 +1154,7 @@ export class WorkerDaemon {
             runId: frame.runId,
             summary: result.summary,
             costUsd: result.costUsd,
+            attempt: state.attempt,
           });
         } else {
           this.sendFrame({
@@ -333,6 +1162,7 @@ export class WorkerDaemon {
             runId: frame.runId,
             reason: result.summary,
             costUsd: result.costUsd,
+            attempt: state.attempt,
           });
         }
       } finally {
@@ -344,12 +1174,17 @@ export class WorkerDaemon {
         runId: frame.runId,
         reason: errorMessage(cause),
         costUsd: 0,
+        attempt: state.attempt,
       });
     } finally {
       if (lease !== null) removeRepoWorktree(lease);
       rmSync(worktreeRoot, { recursive: true, force: true });
-      this.activeRuns.delete(frame.runId);
-      this.activeByDjinn.delete(frame.djinnId);
+      if (this.activeRuns.get(frame.runId) === state) {
+        this.activeRuns.delete(frame.runId);
+      }
+      if (this.activeByDjinn.get(frame.djinnId) === state) {
+        this.activeByDjinn.delete(frame.djinnId);
+      }
     }
   }
 }

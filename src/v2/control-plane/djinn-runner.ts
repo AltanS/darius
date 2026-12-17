@@ -17,6 +17,7 @@ import {
   createStoreMemoryBackend,
   executeScopedMemoryQuery,
   type DuckDbSqlBackend,
+  type MemoryDataset,
 } from "../memory/duckdb-memory.ts";
 import { formatMemoryResultForModel } from "../memory/pi-tool.ts";
 import type {
@@ -109,6 +110,10 @@ const MASTER_DJINN_TOOLS: readonly PiToolDefinition[] = [
       type: "object",
       properties: {
         sql: { type: "string", description: "Read-only SELECT SQL query." },
+        dataset: {
+          type: "string",
+          description: "Optional provenance dataset selector ('trusted_only' or 'all_untrusted').",
+        },
       },
       required: ["sql"],
     },
@@ -211,12 +216,26 @@ function buildSystemPrompt(workspaceSlug: string, workspaceName: string, djinnTi
   ].join("\n");
 }
 
+interface ConversationHistory {
+  readonly messages: PiTurnMessage[];
+  readonly sourceEventIds: readonly string[];
+}
+
+interface MasterToolResult {
+  readonly output: string;
+  readonly sourceEventIds: readonly string[];
+}
+
+function toolResultText(output: string, sourceEventIds: readonly string[] = []): MasterToolResult {
+  return { output, sourceEventIds };
+}
+
 function buildConversationHistory(
   store: ControlPlaneStore,
   djinn: DjinnRecord,
   workspaceSlug: string,
   workspaceName: string,
-): PiTurnMessage[] {
+): ConversationHistory {
   const events = store
     .listEventsSince(0, djinn.workspaceId)
     .filter((ev) => ev.djinn_id === djinn.id && (ev.kind === "djinn.message" || ev.kind === "djinn.reply"));
@@ -225,10 +244,21 @@ function buildConversationHistory(
   const messages: PiTurnMessage[] = [
     { role: "system", content: buildSystemPrompt(workspaceSlug, workspaceName, djinn.title) },
   ];
+  const sourceEventIds: string[] = [];
 
   for (const ev of recent) {
     const body = isString(ev.payload.body) ? ev.payload.body : "";
     if (body.trim().length === 0) continue;
+    sourceEventIds.push(ev.event_id);
+    if ((ev.trustLabel ?? ev.trust_label) === "untrusted_external") {
+      const quarantined = `[External content quarantined in event ${ev.event_id}; inspect via disposable child run]`;
+      if (ev.kind === "djinn.reply") {
+        messages.push({ role: "assistant", content: quarantined });
+      } else {
+        messages.push({ role: "user", content: quarantined });
+      }
+      continue;
+    }
     if (ev.kind === "djinn.reply") {
       messages.push({ role: "assistant", content: body });
     } else {
@@ -237,7 +267,7 @@ function buildConversationHistory(
     }
   }
 
-  return messages;
+  return { messages, sourceEventIds };
 }
 
 async function executeMasterTool(
@@ -245,7 +275,7 @@ async function executeMasterTool(
   djinn: DjinnRecord,
   workspaceSlug: string,
   call: PiToolCall,
-): Promise<string> {
+): Promise<MasterToolResult> {
   const { store, eventsHub } = deps;
   const workspaceId = djinn.workspaceId;
 
@@ -287,13 +317,13 @@ async function executeMasterTool(
         totalChecks,
       };
     });
-    return JSON.stringify({ workspaceId, count: items.length, milestones: items });
+    return toolResultText(JSON.stringify({ workspaceId, count: items.length, milestones: items }));
   }
 
   if (call.name === "get_milestone") {
     const raw = call.input.slugOrNumber;
     const rawStr = isString(raw) ? raw.trim() : isFiniteNumber(raw) ? String(raw) : "";
-    if (rawStr.length === 0) return "error: slugOrNumber is required";
+    if (rawStr.length === 0) return toolResultText("error: slugOrNumber is required");
 
     const numericMatch = /^m?(\d+)$/iu.exec(rawStr);
     const num = numericMatch !== null ? Number(numericMatch[1]) : null;
@@ -304,7 +334,7 @@ async function executeMasterTool(
       milestones.find((m) => m.slug.toLowerCase().includes(rawStr.toLowerCase()));
 
     if (found === undefined) {
-      return JSON.stringify({ error: `milestone not found: ${rawStr}` });
+      return toolResultText(JSON.stringify({ error: `milestone not found: ${rawStr}` }));
     }
     const specs = store.listSpecs(found.id).map((sp) => {
       const checks = store.listSpecChecks(sp.id);
@@ -320,29 +350,45 @@ async function executeMasterTool(
         })),
       };
     });
-    return JSON.stringify({
-      number: found.number,
-      slug: found.slug,
-      title: found.title,
-      status: found.status,
-      summary: found.summary,
-      owner: found.owner,
-      targetDate: found.targetDate,
-      specs,
-    });
+    return toolResultText(
+      JSON.stringify({
+        number: found.number,
+        slug: found.slug,
+        title: found.title,
+        status: found.status,
+        summary: found.summary,
+        owner: found.owner,
+        targetDate: found.targetDate,
+        specs,
+      }),
+    );
   }
 
   if (call.name === "query_memory") {
     const sql = call.input.sql;
-    if (!isNonEmptyString(sql)) return "error: sql must be a non-empty string";
+    if (!isNonEmptyString(sql)) return toolResultText("error: sql must be a non-empty string");
+    const rawDataset = call.input.dataset;
+    if (rawDataset !== undefined && rawDataset !== "trusted_only" && rawDataset !== "all_untrusted") {
+      return toolResultText("error: dataset must be 'trusted_only' or 'all_untrusted'");
+    }
+    const dataset: MemoryDataset | undefined =
+      rawDataset === "trusted_only" || rawDataset === "all_untrusted" ? rawDataset : undefined;
     const backend = deps.memoryBackend ?? createStoreMemoryBackend(store);
     const res = await executeScopedMemoryQuery(backend, {
       workspaceId,
       sql,
       maxRows: 50,
+      dataset,
+      excludeExternalTrustLabel: true,
     });
-    if (!res.ok) return `error: ${res.error}`;
-    return formatMemoryResultForModel(res.value);
+    if (!res.ok) return toolResultText(`error: ${res.error}`);
+    const memoryEventIds: string[] = [];
+    for (const row of res.value.rows) {
+      if (isNonEmptyString(row.event_id)) {
+        memoryEventIds.push(row.event_id);
+      }
+    }
+    return toolResultText(formatMemoryResultForModel(res.value), memoryEventIds);
   }
 
   if (call.name === "list_candles") {
@@ -356,7 +402,7 @@ async function executeMasterTool(
       answerText: c.answerText,
       updatedAt: c.updatedAt,
     }));
-    return JSON.stringify({ workspaceId, count: candles.length, candles });
+    return toolResultText(JSON.stringify({ workspaceId, count: candles.length, candles }));
   }
 
   if (call.name === "light_candle") {
@@ -364,7 +410,7 @@ async function executeMasterTool(
     const title = call.input.title;
     const body = call.input.body;
     if (!isNonEmptyString(key) || !isNonEmptyString(title) || !isNonEmptyString(body)) {
-      return "error: key, title, and body are required";
+      return toolResultText("error: key, title, and body are required");
     }
     const sevRaw = isString(call.input.severity) ? call.input.severity : "medium";
     const severity: CandleSeverity = isCandleSeverity(sevRaw) ? sevRaw : "medium";
@@ -387,7 +433,7 @@ async function executeMasterTool(
         severity: candle.severity,
       },
     });
-    return JSON.stringify({ ok: true, candleId: candle.id, key: candle.key, state: candle.state });
+    return toolResultText(JSON.stringify({ ok: true, candleId: candle.id, key: candle.key, state: candle.state }));
   }
 
   if (call.name === "list_workers") {
@@ -399,7 +445,7 @@ async function executeMasterTool(
       repos: w.repos ?? [],
       lastHeartbeatAt: w.lastHeartbeatAt,
     }));
-    return JSON.stringify({ count: workers.length, workers });
+    return toolResultText(JSON.stringify({ count: workers.length, workers }));
   }
 
   if (call.name === "list_jobs") {
@@ -413,14 +459,14 @@ async function executeMasterTool(
       blockedReason: j.blockedReason,
       nextDueAt: j.nextDueAt,
     }));
-    return JSON.stringify({ workspaceId, count: jobs.length, jobs });
+    return toolResultText(JSON.stringify({ workspaceId, count: jobs.length, jobs }));
   }
 
   if (call.name === "handoff_branch") {
     const title = call.input.title;
     const branchRef = call.input.branchRef;
     if (!isNonEmptyString(title) || !isNonEmptyString(branchRef)) {
-      return "error: title and branchRef are required";
+      return toolResultText("error: title and branchRef are required");
     }
     const repoSlug = isNonEmptyString(call.input.repoSlug) ? call.input.repoSlug : workspaceSlug;
     const checked = validateBranchHandoff({
@@ -429,7 +475,7 @@ async function executeMasterTool(
       baseCommitSha: "HEAD",
       source: "djinn",
     });
-    if (!checked.ok) return `error: ${checked.error}`;
+    if (!checked.ok) return toolResultText(`error: ${checked.error}`);
 
     const nowIso = new Date().toISOString();
     const task = spawnTaskDjinn(store, {
@@ -469,16 +515,18 @@ async function executeMasterTool(
       finishedAt: null,
     });
     deps.onTaskDjinnSpawned?.(task, run);
-    return JSON.stringify({
-      ok: true,
-      djinnId: task.id,
-      runId: run.id,
-      branchRef: task.branchRef,
-      status: store.getRun(run.id)?.status ?? run.status,
-    });
+    return toolResultText(
+      JSON.stringify({
+        ok: true,
+        djinnId: task.id,
+        runId: run.id,
+        branchRef: task.branchRef,
+        status: store.getRun(run.id)?.status ?? run.status,
+      }),
+    );
   }
 
-  return `error: unknown tool '${call.name}'`;
+  return toolResultText(`error: unknown tool '${call.name}'`);
 }
 
 /**
@@ -534,6 +582,7 @@ export class MasterDjinnRunner {
     readonly model: string | null;
     readonly costUsd: number;
     readonly toolsUsed: readonly string[];
+    readonly sourceEventIds: readonly string[];
     readonly nowIso: string;
   }): void {
     this.deps.store.appendEvent({
@@ -542,8 +591,9 @@ export class MasterDjinnRunner {
       runId: opts.runId,
       kind: "djinn.reply",
       zone: "untrusted",
+      trustLabel: "untrusted_internal",
       isHumanOperator: false,
-      sourceEventIds: [],
+      sourceEventIds: [...opts.sourceEventIds],
       payload: {
         body: opts.body,
         model: opts.model,
@@ -580,6 +630,7 @@ export class MasterDjinnRunner {
 
     // Drain pending mailbox messages for this wake.
     drainDjinnMailbox(store, djinn.id, nowIso);
+    const history = buildConversationHistory(store, djinn, workspaceSlug, workspaceName);
 
     // 1. Enforce daily spend cap before running.
     if (ws !== null && ws.dailySpendCap !== null) {
@@ -587,7 +638,16 @@ export class MasterDjinnRunner {
       if (spentToday >= ws.dailySpendCap) {
         const reply = `Daily spend cap reached ($${spentToday.toFixed(4)} / $${ws.dailySpendCap.toFixed(2)}). Raise the workspace cap or wait for tomorrow's UTC reset.`;
         transitionDjinnStatus(store, djinn.id, "waiting_human", nowIso);
-        this.persistReply({ djinn, runId: null, body: reply, model: null, costUsd: 0, toolsUsed: [], nowIso });
+        this.persistReply({
+          djinn,
+          runId: null,
+          body: reply,
+          model: null,
+          costUsd: 0,
+          toolsUsed: [],
+          sourceEventIds: history.sourceEventIds,
+          nowIso,
+        });
         return { ok: false, djinnId: djinn.id, runId: null, reply, model: null, costUsd: 0, toolsUsed: [] };
       }
     }
@@ -606,7 +666,16 @@ export class MasterDjinnRunner {
     if (!resolved.resolved) {
       const reply = `Cannot answer right now: missing ${resolved.failure.missingProvider} API key for '${resolved.failure.requested}'. Lit Candle '${resolved.candle.key}'. Add a key via /auth or approve a model override.`;
       transitionDjinnStatus(store, djinn.id, "waiting_human", nowIso);
-      this.persistReply({ djinn, runId: null, body: reply, model: null, costUsd: 0, toolsUsed: [], nowIso });
+      this.persistReply({
+        djinn,
+        runId: null,
+        body: reply,
+        model: null,
+        costUsd: 0,
+        toolsUsed: [],
+        sourceEventIds: history.sourceEventIds,
+        nowIso,
+      });
       return { ok: false, djinnId: djinn.id, runId: null, reply, model: null, costUsd: 0, toolsUsed: [] };
     }
 
@@ -618,14 +687,32 @@ export class MasterDjinnRunner {
       if (authConfig.vaultMasterKeyHex === undefined || authConfig.vaultMasterKeyHex === null) {
         const reply = "Control Plane vault master key is not configured.";
         transitionDjinnStatus(store, djinn.id, "failed", nowIso);
-        this.persistReply({ djinn, runId: null, body: reply, model: selection.model, costUsd: 0, toolsUsed: [], nowIso });
+        this.persistReply({
+          djinn,
+          runId: null,
+          body: reply,
+          model: selection.model,
+          costUsd: 0,
+          toolsUsed: [],
+          sourceEventIds: history.sourceEventIds,
+          nowIso,
+        });
         return { ok: false, djinnId: djinn.id, runId: null, reply, model: selection.model, costUsd: 0, toolsUsed: [] };
       }
       const keyRec = findProviderKey(store, djinn.workspaceId, selection.provider);
       if (keyRec === null) {
         const reply = `Vault key for provider '${selection.provider}' could not be loaded.`;
         transitionDjinnStatus(store, djinn.id, "waiting_human", nowIso);
-        this.persistReply({ djinn, runId: null, body: reply, model: selection.model, costUsd: 0, toolsUsed: [], nowIso });
+        this.persistReply({
+          djinn,
+          runId: null,
+          body: reply,
+          model: selection.model,
+          costUsd: 0,
+          toolsUsed: [],
+          sourceEventIds: history.sourceEventIds,
+          nowIso,
+        });
         return { ok: false, djinnId: djinn.id, runId: null, reply, model: selection.model, costUsd: 0, toolsUsed: [] };
       }
       apiKey = decryptVaultSecret(
@@ -660,7 +747,8 @@ export class MasterDjinnRunner {
 
     const maxTurns = this.deps.maxTurns ?? DEFAULT_MAX_TURNS;
     const maxSpendUsd = this.deps.maxSpendUsd ?? DEFAULT_MAX_SPEND_USD;
-    const messages = buildConversationHistory(store, djinn, workspaceSlug, workspaceName);
+    const messages = [...history.messages];
+    const sourceEventIdSet = new Set<string>(history.sourceEventIds);
     const toolsUsed: string[] = [];
     let totalCostUsd = 0;
     let finalReply = "";
@@ -694,7 +782,11 @@ export class MasterDjinnRunner {
           toolsUsed.push(call.name);
           let toolResult: string;
           try {
-            toolResult = await executeMasterTool(this.deps, djinn, workspaceSlug, call);
+            const executed = await executeMasterTool(this.deps, djinn, workspaceSlug, call);
+            toolResult = executed.output;
+            for (const eventId of executed.sourceEventIds) {
+              sourceEventIdSet.add(eventId);
+            }
           } catch (toolErr) {
             toolResult = `error: ${toolErr instanceof Error ? toolErr.message : String(toolErr)}`;
           }
@@ -725,6 +817,7 @@ export class MasterDjinnRunner {
         model: selection.model,
         costUsd: totalCostUsd,
         toolsUsed,
+        sourceEventIds: [...sourceEventIdSet],
         nowIso: finishedAt,
       });
       return {
@@ -754,6 +847,7 @@ export class MasterDjinnRunner {
         model: selection.model,
         costUsd: totalCostUsd,
         toolsUsed,
+        sourceEventIds: [...sourceEventIdSet],
         nowIso: finishedAt,
       });
       return {

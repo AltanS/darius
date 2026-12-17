@@ -34,6 +34,35 @@ export interface SandboxMount {
   readonly readOnly: boolean;
 }
 
+export interface DepCacheMount {
+  readonly hostPath: string;
+  readonly containerPath: string;
+  readonly lockfileHash: string;
+}
+
+export interface FastPathMount {
+  readonly hostPath: string;
+  readonly containerPath: string;
+}
+
+export interface FastPathPin {
+  readonly blobSha: string;
+  readonly imageDigest: string;
+  readonly command: readonly string[];
+  readonly policyJson: string;
+  readonly trustedEventId: string;
+}
+
+export interface FastPathWriteIntent {
+  readonly path: string;
+  readonly content: string;
+}
+
+export interface FastPathOutput {
+  readonly summary: string;
+  readonly writes: readonly FastPathWriteIntent[];
+}
+
 export interface SandboxSpec {
   readonly runId: string;
   readonly workspaceId: string;
@@ -42,6 +71,8 @@ export interface SandboxSpec {
   readonly readsUntrustedExternal: boolean;
   readonly allowMutatingCapabilities: boolean;
   readonly mounts: readonly SandboxMount[];
+  readonly depCacheMounts?: readonly DepCacheMount[];
+  readonly fastPathMount?: FastPathMount | null;
   readonly proxyRules: readonly CapabilityProxyRule[];
   readonly wallTimeoutMs: number;
 }
@@ -50,6 +81,7 @@ export interface ExecOpts {
   readonly cwd?: string;
   readonly timeoutMs?: number;
   readonly env?: ReadonlyArray<readonly [string, string]>;
+  readonly stdin?: Uint8Array | string;
 }
 
 export interface ExecResult {
@@ -103,6 +135,33 @@ export function validateSandboxSpec(spec: SandboxSpec): ParseResult<SandboxSpec>
       if (rule.methods.some((method) => WRITE_METHODS.has(method))) {
         return err(`untrusted external input jobs cannot allow write HTTP method on ${rule.domain}`);
       }
+    }
+  }
+
+  if (spec.depCacheMounts !== undefined) {
+    for (const dep of spec.depCacheMounts) {
+      if (dep.hostPath.trim().length === 0) return err("depCacheMount hostPath must be non-empty");
+      if (!dep.containerPath.startsWith("/")) return err("depCacheMount containerPath must be absolute");
+      if (dep.containerPath.split("/").includes("..")) {
+        return err("depCacheMount containerPath must not contain '..'");
+      }
+      if (dep.lockfileHash.trim().length === 0) return err("depCacheMount lockfileHash must be non-empty");
+    }
+  }
+
+  if (spec.fastPathMount !== undefined && spec.fastPathMount !== null) {
+    if (spec.fastPathMount.hostPath.trim().length === 0) {
+      return err("fastPathMount hostPath must be non-empty");
+    }
+    const containerPath = spec.fastPathMount.containerPath;
+    if (!containerPath.startsWith("/")) {
+      return err("fastPathMount containerPath must be absolute");
+    }
+    if (containerPath.split("/").includes("..")) {
+      return err("fastPathMount containerPath must not contain '..'");
+    }
+    if (containerPath === "/workspace" || containerPath.startsWith("/workspace/")) {
+      return err("fastPathMount containerPath must stay outside /workspace");
     }
   }
 

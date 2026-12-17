@@ -12,6 +12,12 @@ export interface AuthConfig {
   readonly proxyIps: readonly string[];
   readonly allowedHosts: readonly string[];
   readonly allowedDevices: readonly string[];
+  /** Optional subset of allowedDevices permitted to hold approve scope or step up via passkey. */
+  readonly approverDevices?: readonly string[];
+  /** When true, ambient tailnet headers never directly grant approve scope without passkey step-up. */
+  readonly requirePasskeyForApprove?: boolean;
+  /** Relying Party ID used for WebAuthn passkey assertions. */
+  readonly webauthnRpId?: string | null;
   /** 64 hex chars (32 bytes) for AES-256-GCM workspace key vault encryption. */
   readonly vaultMasterKeyHex: string | null;
 }
@@ -21,6 +27,7 @@ export interface AuthPrincipal {
   readonly scope: TokenScope;
   readonly isHumanSession: boolean;
   readonly workspaceId: string | null;
+  readonly canStepUpWithPasskey?: boolean;
 }
 
 export type AuthResult =
@@ -84,6 +91,7 @@ export function authenticateRequest(
         scope: record.scope,
         isHumanSession: record.isHuman,
         workspaceId: record.workspaceId,
+        canStepUpWithPasskey: record.isHuman,
       },
     };
   }
@@ -99,6 +107,37 @@ export function authenticateRequest(
     if (!allowedDevices.includes(device)) {
       return { ok: false, status: 403, error: "tailnet device not allowed" };
     }
+    const hasApproverList = cfg.approverDevices !== undefined && cfg.approverDevices.length > 0;
+    const isApproverDevice = !hasApproverList
+      ? true
+      : cfg.approverDevices.map((d) => d.trim().toLowerCase()).includes(device);
+
+    if (cfg.requirePasskeyForApprove === true) {
+      return {
+        ok: true,
+        principal: {
+          actorId: `device:${device}`,
+          scope: "order",
+          isHumanSession: false,
+          workspaceId: null,
+          canStepUpWithPasskey: isApproverDevice,
+        },
+      };
+    }
+
+    if (!isApproverDevice) {
+      return {
+        ok: true,
+        principal: {
+          actorId: `device:${device}`,
+          scope: "order",
+          isHumanSession: false,
+          workspaceId: null,
+          canStepUpWithPasskey: false,
+        },
+      };
+    }
+
     return {
       ok: true,
       principal: {
@@ -106,6 +145,7 @@ export function authenticateRequest(
         scope: "approve",
         isHumanSession: true,
         workspaceId: null,
+        canStepUpWithPasskey: true,
       },
     };
   }
@@ -147,4 +187,74 @@ export function decryptVaultSecret(blob: EncryptedBlob, masterKeyHex: string): s
   decipher.setAuthTag(Buffer.from(blob.tagHex, "hex"));
   const plain = Buffer.concat([decipher.update(Buffer.from(blob.ciphertextHex, "hex")), decipher.final()]);
   return plain.toString("utf8");
+}
+
+export interface BlobEncryptionContext {
+  readonly workspaceId: string;
+  readonly runId: string;
+  readonly turnIndex: number;
+  readonly attempt: number;
+  readonly blobKind: string;
+}
+
+function encodeBlobContextAad(ctx: BlobEncryptionContext): Buffer {
+  if (!Number.isInteger(ctx.turnIndex) || ctx.turnIndex < 0) {
+    throw new Error("BlobEncryptionContext.turnIndex must be a non-negative integer");
+  }
+  if (!Number.isInteger(ctx.attempt) || ctx.attempt < 0) {
+    throw new Error("BlobEncryptionContext.attempt must be a non-negative integer");
+  }
+  const canonical = JSON.stringify({
+    v: 1,
+    workspaceId: ctx.workspaceId,
+    runId: ctx.runId,
+    turnIndex: ctx.turnIndex,
+    attempt: ctx.attempt,
+    blobKind: ctx.blobKind,
+  });
+  return Buffer.from(canonical, "utf8");
+}
+
+/** Encrypt a binary blob with AES-256-GCM bound via AAD to its execution context. */
+export function encryptContextBlob(
+  plaintext: Uint8Array,
+  masterKeyHex: string,
+  ctx: BlobEncryptionContext,
+): EncryptedBlob {
+  const key = decodeMasterKey(masterKeyHex);
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, nonce);
+  cipher.setAAD(encodeBlobContextAad(ctx));
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    ciphertextHex: ciphertext.toString("hex"),
+    nonceHex: nonce.toString("hex"),
+    tagHex: tag.toString("hex"),
+  };
+}
+
+/** Decrypt a context-bound AES-256-GCM blob, failing GCM authentication if context differs. */
+export function decryptContextBlob(
+  blob: EncryptedBlob,
+  masterKeyHex: string,
+  ctx: BlobEncryptionContext,
+): Uint8Array {
+  const key = decodeMasterKey(masterKeyHex);
+  const nonce = Buffer.from(blob.nonceHex, "hex");
+  const tag = Buffer.from(blob.tagHex, "hex");
+  if (nonce.length !== 12) {
+    throw new Error("encrypted blob nonce must be 12 bytes");
+  }
+  if (tag.length !== 16) {
+    throw new Error("encrypted blob auth tag must be 16 bytes");
+  }
+  const decipher = createDecipheriv("aes-256-gcm", key, nonce);
+  decipher.setAAD(encodeBlobContextAad(ctx));
+  decipher.setAuthTag(tag);
+  const plain = Buffer.concat([
+    decipher.update(Buffer.from(blob.ciphertextHex, "hex")),
+    decipher.final(),
+  ]);
+  return new Uint8Array(plain.buffer, plain.byteOffset, plain.byteLength);
 }

@@ -3,7 +3,7 @@
  * for the darius v2 Control Plane.
  */
 
-import { randomUUID } from "node:crypto";
+import { createPublicKey, randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type { JsonValue } from "../../core/model.ts";
@@ -16,7 +16,7 @@ import {
   type DashboardDjinnSummary,
   type DashboardSnapshot,
 } from "../contracts/api.ts";
-import type { CandleSeverity } from "../contracts/events.ts";
+import type { CandleSeverity, TrustLabel } from "../contracts/events.ts";
 import {
   isBoolean,
   isFiniteNumber,
@@ -24,9 +24,11 @@ import {
   isNonEmptyString,
   isString,
   parseJsonRecord,
+  readStringArray,
+  type JsonRecord,
 } from "../contracts/json.ts";
 import { validateMcpSubscribeRequest } from "../contracts/mcp-events.ts";
-import { validateBranchHandoff } from "../contracts/sandbox.ts";
+import { validateBranchHandoff, type FastPathPin } from "../contracts/sandbox.ts";
 import {
   authenticateRequest,
   decryptVaultSecret,
@@ -34,7 +36,14 @@ import {
   type AuthConfig,
   type AuthPrincipal,
 } from "./auth.ts";
+import {
+  executeApprovedWriteOnBay,
+  hostMatchesAllowedDomain,
+  isPrivateOrMetadataIpOrHost,
+} from "./bay-executor.ts";
 import { applyCandleAction, lightCandle } from "./candles.ts";
+import { computeApprovalPayloadHash } from "./causal-kernel.ts";
+import { checkCrossSiteRequest, type CsrfAuthKind } from "./csrf.ts";
 import { enqueueDjinnMessage, ensureWorkspaceMasterDjinn, spawnTaskDjinn } from "./djinn-engine.ts";
 import {
   computeWorkspaceSpendToday,
@@ -49,12 +58,22 @@ import {
   resolveModelSelection,
   saveTrustedModelOverride,
 } from "./model-routing.ts";
+import {
+  loadDecryptedRunBlob,
+  prepareForkRuns,
+  readDecryptedJournal,
+  recordEncryptedTurn,
+  storeEncryptedRunBlob,
+} from "./run-journal.ts";
+import { computeNextCronDueAt } from "./scheduler.ts";
 import type {
   ControlPlaneStore,
   DjinnMessageRecord,
   DjinnRecord,
+  JobRecord,
   MilestoneRecord,
   MilestoneStatus,
+  RunBlobKind,
   RunRecord,
   SpecCheckRecord,
   SpecCheckStatus,
@@ -66,12 +85,22 @@ import type {
   WorklogThreadRecord,
   WorkspaceRecord,
 } from "./store.ts";
+import {
+  canEnrollCredential,
+  computeApprovalBindingHash,
+  PasskeyVerifier,
+  type ApprovalBindingFields,
+  type PasskeyAlgorithm,
+  type PasskeyAssertionInput,
+  type PasskeyCredentialRecord,
+} from "./webauthn.ts";
 import type { PiModelProvider, PiToolCall, PiToolDefinition, PiTurnMessage } from "../worker/pi-runtime.ts";
 import { createPiModelProvider } from "../worker/providers.ts";
 import {
   createStoreMemoryBackend,
   executeScopedMemoryQuery,
   type DuckDbSqlBackend,
+  type MemoryDataset,
 } from "../memory/duckdb-memory.ts";
 import { buildMilestoneFinder } from "../tracker/finder.ts";
 import {
@@ -98,6 +127,10 @@ export interface HttpRequestInput {
   readonly authorization: string | null;
   readonly tailnetDevice: string | null;
   readonly cookie?: string | null;
+  readonly origin?: string | null;
+  readonly referer?: string | null;
+  readonly secFetchSite?: string | null;
+  readonly contentType?: string | null;
   readonly body: string;
 }
 
@@ -131,9 +164,28 @@ export interface ControlPlaneDeps {
   readonly modelCatalog?: ProviderModelCatalogCache;
   readonly enableModelPrefetch?: boolean;
   readonly modelCatalogFetch?: typeof fetch;
+  readonly onRunTaintSealed?: (opts: {
+    readonly runId: string;
+    readonly attempt: number;
+    readonly fixedAllowedUrls: readonly string[];
+    readonly sourceEventIds: readonly string[];
+  }) => void;
+  readonly onThawRun?: (opts: {
+    readonly run: RunRecord;
+    readonly resumeFromTurn: number;
+    readonly bundleBlobId: string | null;
+    readonly cassetteBlobId: string | null;
+  }) => void;
+  readonly passkeyVerifier?: PasskeyVerifier;
+  readonly passkeyBootstrapSecret?: string | null;
+  readonly bayWriteFetchFn?: typeof fetch;
+  readonly bayWriteAllowedDomains?: readonly string[];
 }
 
 const FALLBACK_CATALOGS = new WeakMap<ControlPlaneStore, ProviderModelCatalogCache>();
+const FALLBACK_PASSKEY_VERIFIERS = new WeakMap<ControlPlaneStore, PasskeyVerifier>();
+const STORE_CONSUMED_APPROVALS = new WeakMap<ControlPlaneStore, Set<string>>();
+const BASE64_STD_RE = /^[A-Za-z0-9+/]*={0,2}$/u;
 
 function getModelCatalog(deps: ControlPlaneDeps): ProviderModelCatalogCache {
   if (deps.modelCatalog !== undefined) return deps.modelCatalog;
@@ -141,6 +193,25 @@ function getModelCatalog(deps: ControlPlaneDeps): ProviderModelCatalogCache {
   if (existing === undefined) {
     existing = new ProviderModelCatalogCache();
     FALLBACK_CATALOGS.set(deps.store, existing);
+  }
+  return existing;
+}
+
+function getPasskeyVerifier(deps: ControlPlaneDeps): PasskeyVerifier {
+  if (deps.passkeyVerifier !== undefined) return deps.passkeyVerifier;
+  let existing = FALLBACK_PASSKEY_VERIFIERS.get(deps.store);
+  if (existing === undefined) {
+    existing = new PasskeyVerifier();
+    FALLBACK_PASSKEY_VERIFIERS.set(deps.store, existing);
+  }
+  return existing;
+}
+
+function getStoreConsumedApprovals(store: ControlPlaneStore): Set<string> {
+  let existing = STORE_CONSUMED_APPROVALS.get(store);
+  if (existing === undefined) {
+    existing = new Set<string>();
+    STORE_CONSUMED_APPROVALS.set(store, existing);
   }
   return existing;
 }
@@ -316,6 +387,1324 @@ function isSeverity(value: string): value is CandleSeverity {
   return value === "critical" || value === "high" || value === "medium" || value === "low" || value === "info";
 }
 
+function isJobTriggerKind(value: string): value is JobRecord["triggerKind"] {
+  return value === "schedule" || value === "order" || value === "vigil" || value === "event";
+}
+
+function isRunBlobKind(value: string): value is RunBlobKind {
+  return (
+    value === "git_bundle" ||
+    value === "http_cassette" ||
+    value === "fast_path_script" ||
+    value === "opaque_handle"
+  );
+}
+
+function constantTimeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.byteLength !== bufB.byteLength) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+function normalizeHostWithoutPort(hostHeader: string): string {
+  const lower = hostHeader.trim().toLowerCase();
+  if (lower.startsWith("[")) {
+    const end = lower.indexOf("]");
+    return end === -1 ? lower : lower.slice(0, end + 1);
+  }
+  const colon = lower.indexOf(":");
+  return colon === -1 ? lower : lower.slice(0, colon);
+}
+
+function resolveWebAuthnRpId(deps: ControlPlaneDeps, req: HttpRequestInput): string {
+  if (isNonEmptyString(deps.authConfig.webauthnRpId)) {
+    return deps.authConfig.webauthnRpId.trim().toLowerCase();
+  }
+  if (req.host !== null && req.host.trim().length > 0) {
+    return normalizeHostWithoutPort(req.host);
+  }
+  return "localhost";
+}
+
+function isLoopbackRpId(rpId: string): boolean {
+  return rpId === "127.0.0.1" || rpId === "localhost" || rpId === "::1" || rpId === "[::1]";
+}
+
+function isOriginAllowedForRpId(originUrl: URL, rpId: string): boolean {
+  const rp = rpId.toLowerCase();
+  const host = originUrl.hostname.toLowerCase();
+  if (isLoopbackRpId(rp)) {
+    const normalizedRp = rp.replace(/^\[|\]$/gu, "");
+    const normalizedHost = host.replace(/^\[|\]$/gu, "");
+    if (normalizedHost !== normalizedRp) return false;
+    return originUrl.protocol === "http:" || originUrl.protocol === "https:";
+  }
+  if (originUrl.protocol !== "https:") return false;
+  if (host !== rp) return false;
+  return originUrl.port === "";
+}
+
+function resolveWebAuthnExpectedOrigin(
+  req: HttpRequestInput,
+  rpId: string,
+  bodyExpectedOrigin: string | null,
+): string | null {
+  if (isNonEmptyString(req.origin)) {
+    try {
+      const parsed = new URL(req.origin.trim());
+      if (!isOriginAllowedForRpId(parsed, rpId)) return null;
+      if (isNonEmptyString(bodyExpectedOrigin) && bodyExpectedOrigin.trim() !== parsed.origin) {
+        return null;
+      }
+      return parsed.origin;
+    } catch {
+      return null;
+    }
+  }
+  if (isNonEmptyString(bodyExpectedOrigin)) {
+    try {
+      const parsed = new URL(bodyExpectedOrigin.trim());
+      if (!isOriginAllowedForRpId(parsed, rpId)) return null;
+      return parsed.origin;
+    } catch {
+      return null;
+    }
+  }
+  const rp = rpId.toLowerCase();
+  if (isLoopbackRpId(rp)) {
+    const rawHost = isNonEmptyString(req.host) ? req.host.trim() : rp;
+    try {
+      const parsed = new URL(`http://${rawHost}`);
+      if (isOriginAllowedForRpId(parsed, rp)) {
+        return parsed.origin;
+      }
+    } catch {
+      return null;
+    }
+    return `http://${rp}`;
+  }
+  return `https://${rp}`;
+}
+
+function parsePasskeyAssertion(raw: JsonValue | undefined): PasskeyAssertionInput | null {
+  if (!isJsonRecord(raw)) return null;
+  if (
+    !isNonEmptyString(raw.credentialId) ||
+    !isNonEmptyString(raw.clientDataJsonB64Url) ||
+    !isNonEmptyString(raw.authenticatorDataB64Url) ||
+    !isNonEmptyString(raw.signatureB64Url)
+  ) {
+    return null;
+  }
+  return {
+    credentialId: raw.credentialId,
+    clientDataJsonB64Url: raw.clientDataJsonB64Url,
+    authenticatorDataB64Url: raw.authenticatorDataB64Url,
+    signatureB64Url: raw.signatureB64Url,
+  };
+}
+
+function isValidPasskeyPublicKeyPem(pem: string, algorithm: PasskeyAlgorithm): boolean {
+  try {
+    const key = createPublicKey(pem);
+    if (algorithm === "ES256") {
+      return key.asymmetricKeyType === "ec" && key.asymmetricKeyDetails?.namedCurve === "prime256v1";
+    }
+    return key.asymmetricKeyType === "ed25519";
+  } catch {
+    return false;
+  }
+}
+
+function serializePasskeyCredential(cred: PasskeyCredentialRecord): JsonRecord {
+  return {
+    id: cred.id,
+    label: cred.label,
+    rpId: cred.rpId,
+    algorithm: cred.algorithm,
+    signCount: cred.signCount,
+    createdAt: cred.createdAt,
+    lastUsedAt: cred.lastUsedAt,
+  };
+}
+
+function serializeJobRecord(job: JobRecord): JsonRecord {
+  const pin =
+    job.fastPathPin !== undefined && job.fastPathPin !== null
+      ? {
+          blobSha: job.fastPathPin.blobSha,
+          imageDigest: job.fastPathPin.imageDigest,
+          command: [...job.fastPathPin.command],
+          policyJson: job.fastPathPin.policyJson,
+          trustedEventId: job.fastPathPin.trustedEventId,
+        }
+      : null;
+  return {
+    id: job.id,
+    workspaceId: job.workspaceId,
+    djinnId: job.djinnId,
+    slug: job.slug,
+    title: job.title,
+    triggerKind: job.triggerKind,
+    scheduleCron: job.scheduleCron,
+    checkCommand: job.checkCommand,
+    isolationOverride: job.isolationOverride,
+    readsUntrustedExt: job.readsUntrustedExt,
+    paused: job.paused,
+    blockedReason: job.blockedReason,
+    consecutiveSameFailures: job.consecutiveSameFailures,
+    lastFailureReason: job.lastFailureReason,
+    nextDueAt: job.nextDueAt,
+    fastPathPin: pin,
+  };
+}
+
+function detectCsrfAuthKind(req: HttpRequestInput): CsrfAuthKind {
+  if (req.authorization !== null && req.authorization.toLowerCase().startsWith("bearer ")) {
+    return "bearer";
+  }
+  if (req.tailnetDevice !== null && req.tailnetDevice.trim().length > 0) {
+    return "tailnet_device";
+  }
+  return "none";
+}
+
+function checkRequestCsrf(req: HttpRequestInput): HttpResponseOutput | null {
+  const authKind = detectCsrfAuthKind(req);
+  const isDirectUnitCall =
+    req.origin === undefined &&
+    req.referer === undefined &&
+    req.secFetchSite === undefined &&
+    req.contentType === undefined;
+  const trimmedBody = req.body.trim();
+  const effectiveContentType =
+    isDirectUnitCall && (trimmedBody.startsWith("{") || trimmedBody.startsWith("["))
+      ? "application/json"
+      : (req.contentType ?? null);
+  const csrf = checkCrossSiteRequest({
+    method: req.method,
+    host: req.host,
+    origin: req.origin ?? null,
+    referer: req.referer ?? null,
+    secFetchSite: req.secFetchSite ?? null,
+    contentType: effectiveContentType,
+    authKind,
+    bodyLength: req.body.length,
+  });
+  return csrf.ok ? null : jsonError(403, csrf.reason);
+}
+
+function filterBayAllowedFixedUrls(
+  candidateUrls: readonly string[],
+  allowedDomains: readonly string[] | undefined,
+): readonly string[] {
+  if (allowedDomains === undefined || allowedDomains.length === 0) {
+    return [];
+  }
+  const accepted: string[] = [];
+  for (const raw of candidateUrls) {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) continue;
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      continue;
+    }
+    if (parsed.protocol !== "https:") continue;
+    if (parsed.username.length > 0 || parsed.password.length > 0) continue;
+    if (parsed.search.length > 0 || parsed.hash.length > 0) continue;
+    if (isPrivateOrMetadataIpOrHost(parsed.hostname)) continue;
+    if (!allowedDomains.some((domain) => hostMatchesAllowedDomain(parsed.hostname, domain))) {
+      continue;
+    }
+    accepted.push(trimmed);
+  }
+  return accepted;
+}
+
+interface RequireHumanApprovalInput {
+  readonly principal: AuthPrincipal;
+  readonly reqBodyRec: JsonRecord;
+  readonly operation: ApiOperation;
+  readonly workspaceId: string | null;
+  readonly bindingFields: ApprovalBindingFields;
+  readonly deps: ControlPlaneDeps;
+  readonly req: HttpRequestInput;
+}
+
+type HumanApprovalResult =
+  | { readonly ok: true; readonly principal: AuthPrincipal }
+  | { readonly ok: false; readonly response: HttpResponseOutput };
+
+function requirePreStepUpAuth(
+  principal: AuthPrincipal,
+  operation: ApiOperation,
+  workspaceId: string | null,
+  deps: ControlPlaneDeps,
+): HttpResponseOutput | null {
+  if (deps.authConfig.requirePasskeyForApprove !== true) {
+    return requireAuth(principal, operation, workspaceId);
+  }
+  if (principal.scope === "read") {
+    return jsonError(403, `forbidden: operation '${operation}' not permitted for read scope`);
+  }
+  if (principal.canStepUpWithPasskey === false) {
+    return jsonError(403, "forbidden: device is not permitted to step up with a passkey");
+  }
+  if (
+    principal.workspaceId !== null &&
+    (workspaceId === null || principal.workspaceId !== workspaceId)
+  ) {
+    return jsonError(403, `forbidden: operation '${operation}' not permitted for workspace`);
+  }
+  return null;
+}
+
+function requireHumanApproval(input: RequireHumanApprovalInput): HumanApprovalResult {
+  const { principal, reqBodyRec, operation, workspaceId, bindingFields, deps, req } = input;
+  if (deps.authConfig.requirePasskeyForApprove !== true) {
+    const denied = requireAuth(principal, operation, workspaceId);
+    if (denied !== null) return { ok: false, response: denied };
+    return { ok: true, principal };
+  }
+
+  const preDenied = requirePreStepUpAuth(principal, operation, workspaceId, deps);
+  if (preDenied !== null) {
+    return { ok: false, response: preDenied };
+  }
+
+  const assertion = parsePasskeyAssertion(reqBodyRec.passkeyAssertion);
+  const challengeB64Url = isNonEmptyString(reqBodyRec.challengeB64Url) ? reqBodyRec.challengeB64Url : null;
+  if (assertion === null || challengeB64Url === null) {
+    return {
+      ok: false,
+      response: jsonError(403, "passkey step-up requires passkeyAssertion and challengeB64Url"),
+    };
+  }
+
+  const cred = deps.store.getPasskeyCredential(assertion.credentialId);
+  if (cred === null) {
+    return { ok: false, response: jsonError(403, "unknown passkey credential") };
+  }
+
+  const verifier = getPasskeyVerifier(deps);
+  const challenge = verifier.getChallenge(challengeB64Url);
+  if (challenge === null) {
+    return { ok: false, response: jsonError(403, "unknown or expired passkey challenge") };
+  }
+
+  const rpId = resolveWebAuthnRpId(deps, req);
+  const bodyOrigin = isNonEmptyString(reqBodyRec.expectedOrigin) ? reqBodyRec.expectedOrigin : null;
+  const expectedOrigin = resolveWebAuthnExpectedOrigin(req, rpId, bodyOrigin);
+  if (expectedOrigin === null) {
+    return { ok: false, response: jsonError(403, "invalid WebAuthn origin") };
+  }
+
+  const expectedBindingHash = computeApprovalBindingHash(bindingFields);
+  const verified = verifier.verifyAssertion({
+    credential: cred,
+    challenge,
+    assertion,
+    expectedOrigin,
+    expectedRpId: rpId,
+    expectedBindingHash,
+    expectedPurpose: "approve",
+  });
+  if (!verified.ok) {
+    return { ok: false, response: jsonError(403, `passkey verification failed: ${verified.error}`) };
+  }
+
+  const nowIso = new Date().toISOString();
+  deps.store.upsertPasskeyCredential({
+    ...cred,
+    signCount: verified.newSignCount,
+    lastUsedAt: nowIso,
+  });
+
+  const upgraded: AuthPrincipal = {
+    actorId: `passkey:${cred.id}`,
+    scope: "approve",
+    isHumanSession: true,
+    workspaceId: principal.workspaceId,
+  };
+  const finalDenied = requireAuth(upgraded, operation, workspaceId);
+  if (finalDenied !== null) return { ok: false, response: finalDenied };
+  return { ok: true, principal: upgraded };
+}
+
+function handlePasskeyRoutes(
+  req: HttpRequestInput,
+  path: string,
+  principal: AuthPrincipal,
+  deps: ControlPlaneDeps,
+): HttpResponseOutput | null {
+  if (req.method === "GET" && path === "/v2/auth/passkeys") {
+    const denied = requireAuth(principal, "fleet.read", null);
+    if (denied !== null) return denied;
+    const credentials = deps.store.listPasskeyCredentials().map(serializePasskeyCredential);
+    return { status: 200, body: { ok: true, credentials } };
+  }
+
+  if (req.method === "POST" && path === "/v2/auth/passkeys/challenge") {
+    const denied = requireAuth(principal, "djinn.order", null);
+    if (denied !== null) return denied;
+    const parsed = parseJsonRecord(req.body);
+    if (!parsed.ok) return jsonError(400, parsed.error);
+    const rec = parsed.value;
+    if (rec.purpose !== "register" && rec.purpose !== "approve") {
+      return jsonError(400, "purpose must be 'register' or 'approve'");
+    }
+    if (!isJsonRecord(rec.bindingFields)) {
+      return jsonError(400, "bindingFields must be a JSON object");
+    }
+    const rpId = resolveWebAuthnRpId(deps, req);
+    const bindingHash = computeApprovalBindingHash(rec.bindingFields);
+    const challenge = getPasskeyVerifier(deps).issueChallenge({
+      rpId,
+      bindingHash,
+      purpose: rec.purpose,
+    });
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        challengeB64Url: challenge.challengeB64Url,
+        bindingHash: challenge.bindingHash,
+        rpId: challenge.rpId,
+        expiresAt: challenge.expiresAt,
+      },
+    };
+  }
+
+  if (req.method === "POST" && path === "/v2/auth/passkeys/register/verify") {
+    const denied = requireAuth(principal, "djinn.order", null);
+    if (denied !== null) return denied;
+    if (principal.canStepUpWithPasskey === false) {
+      return jsonError(403, "device is not permitted to enroll passkeys");
+    }
+    const parsed = parseJsonRecord(req.body);
+    if (!parsed.ok) return jsonError(400, parsed.error);
+    const rec = parsed.value;
+    if (!isNonEmptyString(rec.id) || !isNonEmptyString(rec.label) || !isNonEmptyString(rec.publicKeyPem)) {
+      return jsonError(400, "id, label, and publicKeyPem are required");
+    }
+    if (rec.algorithm !== "ES256" && rec.algorithm !== "EdDSA") {
+      return jsonError(400, "algorithm must be 'ES256' or 'EdDSA'");
+    }
+    if (!isValidPasskeyPublicKeyPem(rec.publicKeyPem, rec.algorithm)) {
+      return jsonError(400, `publicKeyPem is invalid or does not match algorithm ${rec.algorithm}`);
+    }
+
+    const existing = deps.store.listPasskeyCredentials();
+    const expectedBootstrap = deps.passkeyBootstrapSecret;
+    const providedBootstrap = isNonEmptyString(rec.bootstrapSecret) ? rec.bootstrapSecret : null;
+    const bootstrapValid =
+      isNonEmptyString(expectedBootstrap) &&
+      providedBootstrap !== null &&
+      constantTimeStringEqual(providedBootstrap, expectedBootstrap);
+
+    const rpId = resolveWebAuthnRpId(deps, req);
+    const nowIso = new Date().toISOString();
+    const credId = rec.id.trim();
+    const label = rec.label.trim();
+    let validExistingAssertion = false;
+    let verifiedExisting: { readonly cred: PasskeyCredentialRecord; readonly newSignCount: number } | null = null;
+
+    if (existing.length > 0) {
+      const assertion = parsePasskeyAssertion(rec.existingPasskeyAssertion);
+      const challengeB64Url = isNonEmptyString(rec.challengeB64Url) ? rec.challengeB64Url : null;
+      if (assertion !== null && challengeB64Url !== null) {
+        const existingCred = deps.store.getPasskeyCredential(assertion.credentialId);
+        const verifier = getPasskeyVerifier(deps);
+        const challenge = verifier.getChallenge(challengeB64Url);
+        const bodyOrigin = isNonEmptyString(rec.expectedOrigin) ? rec.expectedOrigin : null;
+        const expectedOrigin = resolveWebAuthnExpectedOrigin(req, rpId, bodyOrigin);
+        if (existingCred !== null && challenge !== null && expectedOrigin !== null) {
+          const expectedBindingHash = computeApprovalBindingHash({
+            operation: "passkey.register",
+            id: credId,
+            algorithm: rec.algorithm,
+            publicKeyPem: rec.publicKeyPem,
+            label,
+          });
+          const verified = verifier.verifyAssertion({
+            credential: existingCred,
+            challenge,
+            assertion,
+            expectedOrigin,
+            expectedRpId: rpId,
+            expectedBindingHash,
+            expectedPurpose: "register",
+          });
+          if (verified.ok) {
+            validExistingAssertion = true;
+            verifiedExisting = { cred: existingCred, newSignCount: verified.newSignCount };
+          }
+        }
+      }
+    }
+
+    if (!canEnrollCredential(existing.length, validExistingAssertion, bootstrapValid)) {
+      const reason =
+        existing.length === 0
+          ? "first passkey enrollment requires a valid bootstrapSecret"
+          : "additional passkey enrollment requires a valid existingPasskeyAssertion";
+      return jsonError(403, reason);
+    }
+
+    if (deps.store.getPasskeyCredential(credId) !== null) {
+      return jsonError(409, `passkey credential already exists: ${credId}`);
+    }
+
+    if (verifiedExisting !== null) {
+      deps.store.upsertPasskeyCredential({
+        ...verifiedExisting.cred,
+        signCount: verifiedExisting.newSignCount,
+        lastUsedAt: nowIso,
+      });
+    }
+
+    const saved = deps.store.upsertPasskeyCredential({
+      id: credId,
+      label,
+      rpId,
+      algorithm: rec.algorithm,
+      publicKeyPem: rec.publicKeyPem,
+      signCount: 0,
+      createdAt: nowIso,
+      lastUsedAt: null,
+    });
+    return { status: 201, body: { ok: true, credential: serializePasskeyCredential(saved) } };
+  }
+
+  return null;
+}
+
+function handleMcpEdgeRoutes(
+  req: HttpRequestInput,
+  path: string,
+  principal: AuthPrincipal,
+  deps: ControlPlaneDeps,
+): HttpResponseOutput | null {
+  if (path !== "/v2/mcp/events/edges") return null;
+
+  if (req.method === "GET") {
+    const denied = requireAuth(principal, "fleet.read", null);
+    if (denied !== null) return denied;
+    const edges = deps.store.listMcpEdges().map((edge) => ({
+      id: edge.id,
+      fromWorkspaceId: edge.fromWorkspaceId,
+      toWorkspaceId: edge.toWorkspaceId,
+      eventName: edge.eventName,
+      enabled: edge.enabled,
+    }));
+    return { status: 200, body: { ok: true, edges } };
+  }
+
+  if (req.method === "POST") {
+    const parsed = parseJsonRecord(req.body);
+    if (!parsed.ok) return jsonError(400, parsed.error);
+    const rec = parsed.value;
+    if (
+      !isNonEmptyString(rec.fromWorkspaceId) ||
+      !isNonEmptyString(rec.toWorkspaceId) ||
+      !isNonEmptyString(rec.eventName)
+    ) {
+      return jsonError(400, "fromWorkspaceId, toWorkspaceId, and eventName are required");
+    }
+    const fromWorkspaceId = resolveWorkspaceId(deps.store, rec.fromWorkspaceId.trim());
+    const toWorkspaceId = resolveWorkspaceId(deps.store, rec.toWorkspaceId.trim());
+    if (fromWorkspaceId === toWorkspaceId) {
+      return jsonError(400, "fromWorkspaceId and toWorkspaceId must differ");
+    }
+    const eventName = rec.eventName.trim();
+    const enabled = isBoolean(rec.enabled) ? rec.enabled : true;
+
+    const approval = requireHumanApproval({
+      principal,
+      reqBodyRec: rec,
+      operation: "mcp_edge.approve",
+      workspaceId: fromWorkspaceId,
+      bindingFields: {
+        operation: "mcp_edge.approve",
+        fromWorkspaceId,
+        toWorkspaceId,
+        eventName,
+        enabled,
+      },
+      deps,
+      req,
+    });
+    if (!approval.ok) return approval.response;
+    const approvedPrincipal = approval.principal;
+
+    const edgeId = isNonEmptyString(rec.id) ? rec.id.trim() : `edge_${randomUUID().slice(0, 12)}`;
+    const nowIso = new Date().toISOString();
+    const saved = deps.store.upsertMcpEdge({
+      id: edgeId,
+      fromWorkspaceId,
+      toWorkspaceId,
+      eventName,
+      enabled,
+    });
+    const ev = deps.store.appendEvent({
+      workspaceId: fromWorkspaceId,
+      djinnId: null,
+      runId: null,
+      kind: "operator.ruling",
+      zone: "trusted",
+      trustLabel: "trusted",
+      isHumanOperator: approvedPrincipal.isHumanSession,
+      sourceEventIds: [],
+      payload: {
+        ruling: "mcp_edge_approved",
+        edgeId: saved.id,
+        fromWorkspaceId: saved.fromWorkspaceId,
+        toWorkspaceId: saved.toWorkspaceId,
+        eventName: saved.eventName,
+        enabled: saved.enabled,
+        approvedBy: approvedPrincipal.actorId,
+      },
+      createdAt: nowIso,
+    });
+    return {
+      status: 201,
+      body: {
+        ok: true,
+        edge: {
+          id: saved.id,
+          fromWorkspaceId: saved.fromWorkspaceId,
+          toWorkspaceId: saved.toWorkspaceId,
+          eventName: saved.eventName,
+          enabled: saved.enabled,
+        },
+        trustedEventId: ev.event_id,
+      },
+    };
+  }
+
+  return null;
+}
+
+function handleJobRoutes(
+  req: HttpRequestInput,
+  path: string,
+  principal: AuthPrincipal,
+  deps: ControlPlaneDeps,
+): HttpResponseOutput | null {
+  const wsJobsMatch = /^\/v2\/workspaces\/([^/]+)\/jobs$/u.exec(path);
+  if (wsJobsMatch !== null) {
+    const wsId = resolveWorkspaceId(deps.store, decodeURIComponent(wsJobsMatch[1] ?? ""));
+    if (req.method === "GET") {
+      const denied = requireAuth(principal, "fleet.read", wsId);
+      if (denied !== null) return denied;
+      const jobs = deps.store.listJobs(wsId).map(serializeJobRecord);
+      return { status: 200, body: { ok: true, workspaceId: wsId, jobs } };
+    }
+    if (req.method === "POST") {
+      const denied = requireAuth(principal, "djinn.order", wsId);
+      if (denied !== null) return denied;
+      const parsed = parseJsonRecord(req.body);
+      if (!parsed.ok) return jsonError(400, parsed.error);
+      const rec = parsed.value;
+      if (!isNonEmptyString(rec.slug) || !isNonEmptyString(rec.title)) {
+        return jsonError(400, "slug and title are required");
+      }
+      const slug = rec.slug.trim();
+      const title = rec.title.trim();
+      const triggerRaw = isString(rec.triggerKind) ? rec.triggerKind : "schedule";
+      if (!isJobTriggerKind(triggerRaw)) {
+        return jsonError(400, "triggerKind must be 'schedule', 'order', 'vigil', or 'event'");
+      }
+      const scheduleCron = isNonEmptyString(rec.scheduleCron) ? rec.scheduleCron.trim() : null;
+      const checkCommand = isNonEmptyString(rec.checkCommand) ? rec.checkCommand.trim() : null;
+
+      let nextDueAt: string | null = null;
+      if (scheduleCron !== null) {
+        const computed = computeNextCronDueAt(scheduleCron, new Date());
+        if (computed === null) {
+          return jsonError(400, `invalid scheduleCron expression: ${scheduleCron}`);
+        }
+        nextDueAt = computed;
+      }
+      if (rec.nextDueAt === null) {
+        nextDueAt = null;
+      } else if (rec.nextDueAt !== undefined) {
+        if (!isNonEmptyString(rec.nextDueAt) || Number.isNaN(Date.parse(rec.nextDueAt))) {
+          return jsonError(400, "nextDueAt must be a valid ISO timestamp or null");
+        }
+        nextDueAt = rec.nextDueAt.trim();
+      }
+
+      const existing =
+        (isNonEmptyString(rec.id) ? deps.store.getJob(rec.id.trim()) : null) ??
+        deps.store.listJobs(wsId).find((j) => j.slug === slug) ??
+        null;
+
+      const isolationOverride =
+        rec.isolationOverride === "container" || rec.isolationOverride === "microvm"
+          ? rec.isolationOverride
+          : rec.isolationOverride === null
+            ? null
+            : (existing?.isolationOverride ?? null);
+
+      const job: JobRecord = {
+        id: existing?.id ?? (isNonEmptyString(rec.id) ? rec.id.trim() : `job_${randomUUID().slice(0, 12)}`),
+        workspaceId: wsId,
+        djinnId: isNonEmptyString(rec.djinnId) ? rec.djinnId.trim() : (existing?.djinnId ?? null),
+        slug,
+        title,
+        triggerKind: triggerRaw,
+        scheduleCron,
+        checkCommand,
+        isolationOverride,
+        readsUntrustedExt: isBoolean(rec.readsUntrustedExt)
+          ? rec.readsUntrustedExt
+          : (existing?.readsUntrustedExt ?? false),
+        paused: isBoolean(rec.paused) ? rec.paused : (existing?.paused ?? false),
+        blockedReason: existing?.blockedReason ?? null,
+        consecutiveSameFailures: existing?.consecutiveSameFailures ?? 0,
+        lastFailureReason: existing?.lastFailureReason ?? null,
+        nextDueAt,
+        fastPathPin: existing?.fastPathPin ?? null,
+      };
+      const saved = deps.store.upsertJob(job);
+      return {
+        status: existing === null ? 201 : 200,
+        body: { ok: true, job: serializeJobRecord(saved) },
+      };
+    }
+  }
+
+  const fastPathMatch = /^\/v2\/workspaces\/([^/]+)\/jobs\/([^/]+)\/fast-path$/u.exec(path);
+  if (req.method === "POST" && fastPathMatch !== null) {
+    const wsId = resolveWorkspaceId(deps.store, decodeURIComponent(fastPathMatch[1] ?? ""));
+    const slug = decodeURIComponent(fastPathMatch[2] ?? "");
+    const parsed = parseJsonRecord(req.body);
+    if (!parsed.ok) return jsonError(400, parsed.error);
+    const rec = parsed.value;
+    if (!isNonEmptyString(rec.blobSha) || !isNonEmptyString(rec.imageDigest)) {
+      return jsonError(400, "blobSha and imageDigest are required");
+    }
+    const command = readStringArray(rec.command);
+    if (command === null || command.length === 0 || command.some((arg) => arg.trim().length === 0)) {
+      return jsonError(400, "command must be a non-empty array of strings");
+    }
+    if (rec.policyJson !== undefined && !isString(rec.policyJson)) {
+      return jsonError(400, "policyJson must be a string");
+    }
+    const policyJson = isString(rec.policyJson) ? rec.policyJson : "{}";
+
+    const job = deps.store.listJobs(wsId).find((j) => j.slug === slug || j.id === slug) ?? null;
+    if (job === null) return jsonError(404, `job not found: ${slug}`);
+
+    const blobSha = rec.blobSha.trim();
+    const imageDigest = rec.imageDigest.trim();
+    const approval = requireHumanApproval({
+      principal,
+      reqBodyRec: rec,
+      operation: "policy.write",
+      workspaceId: wsId,
+      bindingFields: {
+        operation: "policy.write",
+        workspaceId: wsId,
+        slug: job.slug,
+        blobSha,
+        imageDigest,
+        command,
+        policyJson,
+      },
+      deps,
+      req,
+    });
+    if (!approval.ok) return approval.response;
+    const approvedPrincipal = approval.principal;
+
+    const nowIso = new Date().toISOString();
+    const ev = deps.store.appendEvent({
+      workspaceId: wsId,
+      djinnId: job.djinnId,
+      runId: null,
+      kind: "operator.ruling",
+      zone: "trusted",
+      trustLabel: "trusted",
+      isHumanOperator: approvedPrincipal.isHumanSession,
+      sourceEventIds: [],
+      payload: {
+        ruling: "fast_path_pinned",
+        jobId: job.id,
+        slug: job.slug,
+        blobSha,
+        imageDigest,
+        command: [...command],
+        policyJson,
+        approvedBy: approvedPrincipal.actorId,
+      },
+      createdAt: nowIso,
+    });
+
+    const fastPathPin: FastPathPin = {
+      blobSha,
+      imageDigest,
+      command: [...command],
+      policyJson,
+      trustedEventId: ev.event_id,
+    };
+    const updated = deps.store.upsertJob({ ...job, fastPathPin });
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        job: serializeJobRecord(updated),
+        fastPathPin: {
+          blobSha: fastPathPin.blobSha,
+          imageDigest: fastPathPin.imageDigest,
+          command: [...fastPathPin.command],
+          policyJson: fastPathPin.policyJson,
+          trustedEventId: fastPathPin.trustedEventId,
+        },
+        trustedEventId: ev.event_id,
+      },
+    };
+  }
+
+  return null;
+}
+
+function handleRunM4Routes(
+  req: HttpRequestInput,
+  path: string,
+  principal: AuthPrincipal,
+  deps: ControlPlaneDeps,
+): HttpResponseOutput | null {
+  const runBlobsPostMatch = /^\/v2\/runs\/([^/]+)\/blobs$/u.exec(path);
+  if (req.method === "POST" && runBlobsPostMatch !== null) {
+    const runId = decodeURIComponent(runBlobsPostMatch[1] ?? "");
+    const run = deps.store.getRun(runId);
+    const denied = requireAuth(principal, "djinn.order", run?.workspaceId ?? null);
+    if (denied !== null) return denied;
+    if (run === null) return jsonError(404, `run not found: ${runId}`);
+
+    const parsed = parseJsonRecord(req.body);
+    if (!parsed.ok) return jsonError(400, parsed.error);
+    const rec = parsed.value;
+
+    const attempt = isFiniteNumber(rec.attempt) ? Math.floor(rec.attempt) : 1;
+    if (!Number.isInteger(attempt) || attempt < 1) {
+      return jsonError(400, "attempt must be a positive integer");
+    }
+    if ((run.attempt ?? 1) !== attempt) {
+      return jsonError(409, "stale run attempt");
+    }
+    if (!isFiniteNumber(rec.turnIndex) || !Number.isInteger(rec.turnIndex) || rec.turnIndex < 0) {
+      return jsonError(400, "turnIndex must be a non-negative integer");
+    }
+    if (!isString(rec.blobKind) || !isRunBlobKind(rec.blobKind)) {
+      return jsonError(400, "blobKind must be git_bundle, http_cassette, fast_path_script, or opaque_handle");
+    }
+    if (!isString(rec.dataBase64)) {
+      return jsonError(400, "dataBase64 must be a base64 string");
+    }
+    const cleanedB64 = rec.dataBase64.replace(/\s+/gu, "");
+    if (cleanedB64.length > 0 && !BASE64_STD_RE.test(cleanedB64)) {
+      return jsonError(400, "invalid base64 data in dataBase64");
+    }
+    const buf = Buffer.from(cleanedB64, "base64");
+    const data = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+
+    const blob = storeEncryptedRunBlob({
+      store: deps.store,
+      workspaceId: run.workspaceId,
+      runId: run.id,
+      attempt,
+      turnIndex: rec.turnIndex,
+      blobKind: rec.blobKind,
+      data,
+      vaultMasterKeyHex: deps.authConfig.vaultMasterKeyHex,
+      allowPlaintextForTest: deps.authConfig.vaultMasterKeyHex === null,
+    });
+    return {
+      status: 201,
+      body: {
+        ok: true,
+        blobId: blob.id,
+        sha256: blob.sha256,
+        byteLength: blob.byteLength,
+      },
+    };
+  }
+
+  const runBlobGetMatch = /^\/v2\/runs\/([^/]+)\/blobs\/([^/]+)$/u.exec(path);
+  if (req.method === "GET" && runBlobGetMatch !== null) {
+    const runId = decodeURIComponent(runBlobGetMatch[1] ?? "");
+    const blobId = decodeURIComponent(runBlobGetMatch[2] ?? "");
+    const run = deps.store.getRun(runId);
+    const denied = requireAuth(principal, "fleet.read", run?.workspaceId ?? null);
+    if (denied !== null) return denied;
+    if (run === null) return jsonError(404, `run not found: ${runId}`);
+
+    const rawRecord = deps.store.getRunBlob(blobId);
+    if (rawRecord === null || rawRecord.runId !== run.id || rawRecord.workspaceId !== run.workspaceId) {
+      return jsonError(404, `blob not found for run: ${blobId}`);
+    }
+
+    try {
+      const loaded = loadDecryptedRunBlob({
+        store: deps.store,
+        blobId,
+        expectedContext: {
+          workspaceId: run.workspaceId,
+          runId: run.id,
+          attempt: rawRecord.attempt,
+          turnIndex: rawRecord.turnIndex,
+          blobKind: rawRecord.blobKind,
+        },
+        vaultMasterKeyHex: deps.authConfig.vaultMasterKeyHex,
+        allowPlaintextForTest: deps.authConfig.vaultMasterKeyHex === null,
+      });
+      if (loaded === null) return jsonError(404, `blob not found: ${blobId}`);
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          blobId: loaded.record.id,
+          blobKind: loaded.record.blobKind,
+          sha256: loaded.record.sha256,
+          byteLength: loaded.record.byteLength,
+          attempt: loaded.record.attempt,
+          turnIndex: loaded.record.turnIndex,
+          dataBase64: Buffer.from(loaded.data).toString("base64"),
+        },
+      };
+    } catch (cause) {
+      return jsonError(500, cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
+  const runJournalMatch = /^\/v2\/runs\/([^/]+)\/journal$/u.exec(path);
+  if (req.method === "GET" && runJournalMatch !== null) {
+    const runId = decodeURIComponent(runJournalMatch[1] ?? "");
+    const run = deps.store.getRun(runId);
+    const denied = requireAuth(principal, "fleet.read", run?.workspaceId ?? null);
+    if (denied !== null) return denied;
+    if (run === null) return jsonError(404, `run not found: ${runId}`);
+
+    const rawAttempt = getQueryParam(req.path, "attempt").trim();
+    let attemptFilter: number | undefined;
+    if (rawAttempt.length > 0) {
+      const parsedAttempt = Number(rawAttempt);
+      if (!Number.isInteger(parsedAttempt) || parsedAttempt < 1) {
+        return jsonError(400, "attempt query parameter must be a positive integer");
+      }
+      attemptFilter = parsedAttempt;
+    }
+
+    try {
+      const decrypted = readDecryptedJournal({
+        store: deps.store,
+        runId: run.id,
+        attempt: attemptFilter,
+        vaultMasterKeyHex: deps.authConfig.vaultMasterKeyHex,
+        allowPlaintextForTest: deps.authConfig.vaultMasterKeyHex === null,
+      });
+      const entries = decrypted.map((item) => ({
+        id: item.record.id,
+        runId: item.record.runId,
+        workspaceId: item.record.workspaceId,
+        attempt: item.record.attempt,
+        turnIndex: item.record.turnIndex,
+        trustLabel: item.record.trustLabel,
+        sourceEventIds: [...item.record.sourceEventIds],
+        wipCommitSha: item.record.wipCommitSha,
+        bundleBlobId: item.record.bundleBlobId,
+        cassetteBlobId: item.record.cassetteBlobId,
+        costUsd: item.record.costUsd,
+        createdAt: item.record.createdAt,
+        exchange: {
+          messages: [...item.exchange.messages],
+          assistantText: item.exchange.assistantText,
+          toolCalls: [...item.exchange.toolCalls],
+          model: item.exchange.model,
+          provider: item.exchange.provider,
+          inputTokens: item.exchange.inputTokens,
+          outputTokens: item.exchange.outputTokens,
+        },
+      }));
+      return { status: 200, body: { ok: true, runId: run.id, entries } };
+    } catch (cause) {
+      return jsonError(500, cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
+  const runResumeMatch = /^\/v2\/runs\/([^/]+)\/resume$/u.exec(path);
+  if (req.method === "POST" && runResumeMatch !== null) {
+    const runId = decodeURIComponent(runResumeMatch[1] ?? "");
+    const run = deps.store.getRun(runId);
+    const denied = requireAuth(principal, "djinn.order", run?.workspaceId ?? null);
+    if (denied !== null) return denied;
+    if (run === null) return jsonError(404, `run not found: ${runId}`);
+    if (run.status === "succeeded" || run.status === "cancelled") {
+      return jsonError(409, `cannot resume terminal run (status=${run.status})`);
+    }
+
+    const parsed = req.body.trim().length === 0 ? null : parseJsonRecord(req.body);
+    if (parsed !== null && !parsed.ok) return jsonError(400, parsed.error);
+    const rec: JsonRecord = parsed === null ? {} : parsed.value;
+
+    const entries = deps.store.listJournalEntries(run.id);
+    const latestEntry = entries[entries.length - 1] ?? null;
+    const resumeFromTurn = latestEntry?.turnIndex ?? 0;
+    let bundleBlobId: string | null = null;
+    let cassetteBlobId: string | null = null;
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const entry = entries[i];
+      if (entry === undefined) continue;
+      if (bundleBlobId === null && entry.bundleBlobId !== null) {
+        bundleBlobId = entry.bundleBlobId;
+      }
+      if (cassetteBlobId === null && entry.cassetteBlobId !== null) {
+        cassetteBlobId = entry.cassetteBlobId;
+      }
+      if (bundleBlobId !== null && cassetteBlobId !== null) break;
+    }
+    if (bundleBlobId === null && isNonEmptyString(rec.bundleBlobId)) {
+      bundleBlobId = rec.bundleBlobId.trim();
+    }
+    if (cassetteBlobId === null && isNonEmptyString(rec.cassetteBlobId)) {
+      cassetteBlobId = rec.cassetteBlobId.trim();
+    }
+
+    const nextAttempt = (run.attempt ?? 1) + 1;
+    const updated =
+      deps.store.updateRun(run.id, {
+        attempt: nextAttempt,
+        status: "queued",
+        workerId: null,
+        failureReason: null,
+        finishedAt: null,
+      }) ?? { ...run, attempt: nextAttempt, status: "queued" as const };
+
+    deps.onThawRun?.({
+      run: updated,
+      resumeFromTurn,
+      bundleBlobId,
+      cassetteBlobId,
+    });
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        runId: run.id,
+        attempt: nextAttempt,
+        resumeFromTurn,
+        bundleBlobId,
+        cassetteBlobId,
+      },
+    };
+  }
+
+  const runForkMatch = /^\/v2\/runs\/([^/]+)\/fork$/u.exec(path);
+  if (req.method === "POST" && runForkMatch !== null) {
+    const runId = decodeURIComponent(runForkMatch[1] ?? "");
+    const parentRun = deps.store.getRun(runId);
+    const denied = requireAuth(principal, "djinn.order", parentRun?.workspaceId ?? null);
+    if (denied !== null) return denied;
+    if (parentRun === null) return jsonError(404, `run not found: ${runId}`);
+
+    const parsed = parseJsonRecord(req.body);
+    if (!parsed.ok) return jsonError(400, parsed.error);
+    const rec = parsed.value;
+    if (!isFiniteNumber(rec.forkCount) || !Number.isInteger(rec.forkCount)) {
+      return jsonError(400, "forkCount must be an integer");
+    }
+
+    let forkFromTurn: number;
+    if (rec.forkFromTurn === undefined) {
+      const entries = deps.store.listJournalEntries(runId);
+      forkFromTurn = entries[entries.length - 1]?.turnIndex ?? 0;
+    } else if (isFiniteNumber(rec.forkFromTurn) && Number.isInteger(rec.forkFromTurn) && rec.forkFromTurn >= 0) {
+      forkFromTurn = rec.forkFromTurn;
+    } else {
+      return jsonError(400, "forkFromTurn must be a non-negative integer");
+    }
+
+    let requestedModels: readonly string[] | undefined;
+    if (rec.requestedModels !== undefined) {
+      const models = readStringArray(rec.requestedModels);
+      if (models === null) {
+        return jsonError(400, "requestedModels must be an array of strings");
+      }
+      requestedModels = models;
+    }
+
+    try {
+      const result = prepareForkRuns({
+        store: deps.store,
+        parentRunId: runId,
+        forkFromTurn,
+        forkCount: rec.forkCount,
+        requestedModels,
+        vaultMasterKeyHex: deps.authConfig.vaultMasterKeyHex,
+        allowPlaintextForTest: deps.authConfig.vaultMasterKeyHex === null,
+      });
+      const parentDjinn =
+        deps.store.getDjinn(parentRun.djinnId) ?? ensureWorkspaceMasterDjinn(deps.store, parentRun.workspaceId);
+      for (const fork of result.forks) {
+        deps.onTaskDjinnSpawned?.(parentDjinn, fork.run);
+      }
+      return {
+        status: 201,
+        body: {
+          ok: true,
+          parentRunId: runId,
+          forkFromTurn: result.forkFromTurn,
+          eventId: result.event.event_id,
+          forks: result.forks.map((fork) => ({
+            runId: fork.run.id,
+            forkIndex: fork.forkIndex,
+            branchRef: fork.run.branchRef,
+            requestedModel: fork.requestedModel,
+            status: deps.store.getRun(fork.run.id)?.status ?? fork.run.status,
+            attempt: fork.run.attempt ?? 1,
+          })),
+        },
+      };
+    } catch (cause) {
+      return jsonError(400, cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
+  return null;
+}
+
+async function handleApprovalExecuteRoute(
+  req: HttpRequestInput,
+  path: string,
+  principal: AuthPrincipal,
+  deps: ControlPlaneDeps,
+): Promise<HttpResponseOutput | null> {
+  const approvalExecuteMatch = /^\/v2\/approvals\/([^/]+)\/execute$/u.exec(path);
+  if (req.method !== "POST" || approvalExecuteMatch === null) return null;
+
+  const approvalId = decodeURIComponent(approvalExecuteMatch[1] ?? "");
+  const existing = deps.store.getApproval(approvalId);
+  const denied = requireAuth(principal, "djinn.order", existing?.workspaceId ?? null);
+  if (denied !== null) return denied;
+  if (existing === null) return jsonError(404, `approval not found: ${approvalId}`);
+
+  const run = deps.store.getRun(existing.runId);
+  if (run === null) return jsonError(404, `run not found: ${existing.runId}`);
+
+  const parsed = req.body.trim().length === 0 ? null : parseJsonRecord(req.body);
+  if (parsed !== null && !parsed.ok) return jsonError(400, parsed.error);
+  const rec: JsonRecord = parsed === null ? {} : parsed.value;
+
+  const reqSourceIds = readStringArray(rec.sourceEventIds);
+  if (rec.sourceEventIds !== undefined && reqSourceIds === null) {
+    return jsonError(400, "sourceEventIds must be an array of strings");
+  }
+
+  const method = isNonEmptyString(rec.method)
+    ? rec.method.trim().toUpperCase()
+    : isNonEmptyString(existing.method)
+      ? existing.method.trim().toUpperCase()
+      : null;
+  const url = isNonEmptyString(rec.url)
+    ? rec.url.trim()
+    : isNonEmptyString(rec.targetUrl)
+      ? rec.targetUrl.trim()
+      : isNonEmptyString(existing.targetUrl)
+        ? existing.targetUrl.trim()
+        : null;
+  const credentialLabel = isNonEmptyString(rec.credentialLabel)
+    ? rec.credentialLabel.trim()
+    : isNonEmptyString(existing.credentialLabel)
+      ? existing.credentialLabel.trim()
+      : null;
+  const expiresAt = isNonEmptyString(rec.expiresAt)
+    ? rec.expiresAt.trim()
+    : isNonEmptyString(existing.expiresAt)
+      ? existing.expiresAt.trim()
+      : null;
+  const contentType = isNonEmptyString(rec.contentType) ? rec.contentType.trim() : "application/json";
+  const attempt = isFiniteNumber(rec.attempt)
+    ? Math.floor(rec.attempt)
+    : (existing.attempt ?? run.attempt ?? 1);
+
+  if (method === null || url === null || credentialLabel === null || expiresAt === null) {
+    return jsonError(400, "method, url, credentialLabel, and expiresAt are required");
+  }
+  if (!isNonEmptyString(existing.payloadSha256)) {
+    return jsonError(400, "approval record is missing payloadSha256");
+  }
+
+  let finalPayloadBytes: Uint8Array | string = "";
+  if (isString(rec.payloadBase64)) {
+    const cleaned = rec.payloadBase64.replace(/\s+/gu, "");
+    if (cleaned.length > 0 && !BASE64_STD_RE.test(cleaned)) {
+      return jsonError(400, "invalid payloadBase64 encoding");
+    }
+    const buf = Buffer.from(cleaned, "base64");
+    finalPayloadBytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  } else if (isString(rec.finalPayloadBytes)) {
+    finalPayloadBytes = rec.finalPayloadBytes;
+  } else if (isString(rec.payload)) {
+    finalPayloadBytes = rec.payload;
+  } else if (isString(rec.body)) {
+    finalPayloadBytes = rec.body;
+  }
+
+  if (existing.status !== "approved") {
+    return jsonError(403, `approval '${approvalId}' is not approved (status=${existing.status})`);
+  }
+  if ((existing.consumedAt ?? null) !== null) {
+    return jsonError(409, `approval '${approvalId}' was already consumed`);
+  }
+
+  const currentRunAttempt = run.attempt ?? 1;
+  if (currentRunAttempt !== attempt) {
+    return jsonError(409, `run attempt mismatch (expected ${String(attempt)}, current ${String(currentRunAttempt)})`);
+  }
+
+  const expiresMs = Date.parse(expiresAt);
+  if (Number.isNaN(expiresMs)) {
+    return jsonError(400, "invalid expiresAt timestamp");
+  }
+  const nowMs = Date.now();
+  if (nowMs > expiresMs) {
+    return jsonError(410, `approval '${approvalId}' has expired`);
+  }
+
+  const computedHash = computeApprovalPayloadHash({
+    capability: existing.capability,
+    method,
+    url,
+    credentialLabel,
+    finalPayloadBytes,
+    attempt,
+    expiresAt,
+  });
+  if (!constantTimeStringEqual(computedHash.toLowerCase(), existing.payloadSha256.toLowerCase())) {
+    return jsonError(403, "approval payload SHA-256 mismatch (request tampered or stale)");
+  }
+
+  const vaultMasterKeyHex = deps.authConfig.vaultMasterKeyHex;
+  if (vaultMasterKeyHex === null) {
+    return jsonError(503, "vault master key is not configured");
+  }
+  const wsKeys = deps.store.listWorkspaceKeys(existing.workspaceId);
+  const globalKeys = deps.store.listWorkspaceKeys(null);
+  const keyRec =
+    wsKeys.find((k) => k.label === credentialLabel || k.provider === credentialLabel) ??
+    globalKeys.find((k) => k.label === credentialLabel || k.provider === credentialLabel);
+  if (keyRec === undefined) {
+    return jsonError(422, `vault credential not found: ${credentialLabel}`);
+  }
+
+  let initialUrl: URL;
+  try {
+    initialUrl = new URL(url);
+  } catch {
+    return jsonError(400, "invalid target URL");
+  }
+  const initialHost = initialUrl.hostname.toLowerCase();
+
+  const nowIso = new Date(nowMs).toISOString();
+  const consumed = deps.store.consumeApprovalOnce(approvalId, nowIso);
+  if (consumed === null) {
+    return jsonError(409, `approval '${approvalId}' was already consumed`);
+  }
+
+  const sourceEventSet = new Set<string>([
+    ...(existing.sourceEventIds ?? []),
+    ...(run.taintSourceEventIds ?? []),
+    ...(reqSourceIds ?? []),
+  ]);
+  const sourceEventIds = [...sourceEventSet].filter((id) => id.trim().length > 0);
+
+  const execResult = await executeApprovedWriteOnBay({
+    request: {
+      approvalId,
+      workspaceId: existing.workspaceId,
+      runId: existing.runId,
+      attempt,
+      capability: existing.capability,
+      method,
+      url,
+      credentialLabel,
+      contentType,
+      finalPayloadBytes,
+      sourceEventIds,
+      expiresAt,
+    },
+    approvalRecord: existing,
+    currentRunAttempt,
+    expectedPayloadSha256: existing.payloadSha256,
+    resolveCredentialHeaders: (input) => {
+      if (input.targetHost.toLowerCase() !== initialHost) {
+        return [];
+      }
+      const plaintextSecret = decryptVaultSecret(
+        { ciphertextHex: keyRec.ciphertextHex, nonceHex: keyRec.nonceHex, tagHex: keyRec.tagHex },
+        vaultMasterKeyHex,
+      );
+      return [{ name: "authorization", value: `Bearer ${plaintextSecret}` }];
+    },
+    fetchFn: deps.bayWriteFetchFn,
+    allowedDomains: deps.bayWriteAllowedDomains ?? [],
+    nowMs,
+    consumedApprovals: getStoreConsumedApprovals(deps.store),
+  });
+
+  const ev = deps.store.appendEvent({
+    workspaceId: existing.workspaceId,
+    djinnId: existing.djinnId,
+    runId: existing.runId,
+    kind: "djinn.tool_call",
+    zone: "untrusted",
+    trustLabel: run.trustLabel ?? "untrusted_internal",
+    isHumanOperator: false,
+    sourceEventIds,
+    payload: {
+      action: "bay_approved_write",
+      approvalId,
+      capability: existing.capability,
+      method,
+      url,
+      credentialLabel,
+      payloadSha256: execResult.ok ? execResult.payloadSha256 : existing.payloadSha256,
+      ok: execResult.ok,
+      status: execResult.status,
+      redirectCount: execResult.ok ? execResult.redirectCount : 0,
+      error: execResult.ok ? null : execResult.error,
+    },
+    createdAt: nowIso,
+  });
+
+  if (!execResult.ok) {
+    return {
+      status: execResult.status,
+      body: { ok: false, error: execResult.error, eventId: ev.event_id },
+    };
+  }
+
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      approvalId,
+      status: execResult.status,
+      responsePreview: execResult.responsePreview,
+      payloadSha256: execResult.payloadSha256,
+      sourceEventIds: [...execResult.sourceEventIds],
+      redirectCount: execResult.redirectCount,
+      eventId: ev.event_id,
+    },
+  };
+}
+
 /** Pure HTTP request dispatcher for the Control Plane API and SEP-3415 MCP Events. */
 export async function handleControlPlaneRequest(
   req: HttpRequestInput,
@@ -339,6 +1728,24 @@ export async function handleControlPlaneRequest(
   );
   if (!auth.ok) return jsonError(auth.status, auth.error);
   const { principal } = auth;
+
+  const csrfDenied = checkRequestCsrf(req);
+  if (csrfDenied !== null) return csrfDenied;
+
+  const passkeyResponse = handlePasskeyRoutes(req, path, principal, deps);
+  if (passkeyResponse !== null) return passkeyResponse;
+
+  const mcpEdgeResponse = handleMcpEdgeRoutes(req, path, principal, deps);
+  if (mcpEdgeResponse !== null) return mcpEdgeResponse;
+
+  const jobResponse = handleJobRoutes(req, path, principal, deps);
+  if (jobResponse !== null) return jobResponse;
+
+  const runM4Response = handleRunM4Routes(req, path, principal, deps);
+  if (runM4Response !== null) return runM4Response;
+
+  const approvalExecuteResponse = await handleApprovalExecuteRoute(req, path, principal, deps);
+  if (approvalExecuteResponse !== null) return approvalExecuteResponse;
 
   if (req.method === "GET" && path === "/v2/dashboard") {
     const denied = requireAuth(principal, "dashboard.read", null);
@@ -551,12 +1958,60 @@ export async function handleControlPlaneRequest(
     const denied = requireAuth(principal, "djinn.order", rec.workspaceId);
     if (denied !== null) return denied;
 
+    const attempt = isFiniteNumber(rec.attempt) ? Math.floor(rec.attempt) : 1;
+    if (!Number.isInteger(attempt) || attempt < 1) {
+      return jsonError(400, "attempt must be a positive integer");
+    }
+
+    const rawExternalTaint = readStringArray(rec.externalTaintEventIds);
+    if (rec.externalTaintEventIds !== undefined && rawExternalTaint === null) {
+      return jsonError(400, "externalTaintEventIds must be an array of strings");
+    }
+    const externalTaintEventIds = (rawExternalTaint ?? []).filter((id) => id.trim().length > 0);
+
+    const rawFixedAllowedUrls = readStringArray(rec.fixedAllowedUrls);
+    if (rec.fixedAllowedUrls !== undefined && rawFixedAllowedUrls === null) {
+      return jsonError(400, "fixedAllowedUrls must be an array of strings");
+    }
+    const fixedAllowedUrls = (rawFixedAllowedUrls ?? []).filter((url) => url.trim().length > 0);
+
     const run = deps.store.getRun(rec.runId);
     if (run === null || run.workspaceId !== rec.workspaceId) {
       return jsonError(404, "unknown run for workspace");
     }
+    if ((run.attempt ?? 1) !== attempt) {
+      return jsonError(409, "stale run attempt");
+    }
     if (run.status !== "running") {
       return jsonError(409, `run is not active (status=${run.status})`);
+    }
+
+    const alreadySealed = run.trustLabel === "untrusted_external";
+    let effectiveTrustLabel: TrustLabel = run.trustLabel ?? "untrusted_internal";
+    let effectiveSourceEventIds: readonly string[] = [...(run.taintSourceEventIds ?? [])];
+    if (externalTaintEventIds.length > 0) {
+      const merged = new Set<string>(effectiveSourceEventIds);
+      for (const evId of externalTaintEventIds) {
+        merged.add(evId);
+      }
+      effectiveTrustLabel = "untrusted_external";
+      effectiveSourceEventIds = [...merged];
+      deps.store.updateRun(run.id, {
+        trustLabel: effectiveTrustLabel,
+        taintSourceEventIds: effectiveSourceEventIds,
+      });
+      if (!alreadySealed) {
+        const sealedAllowedUrls = filterBayAllowedFixedUrls(
+          fixedAllowedUrls,
+          deps.bayWriteAllowedDomains,
+        );
+        deps.onRunTaintSealed?.({
+          runId: run.id,
+          attempt,
+          fixedAllowedUrls: sealedAllowedUrls,
+          sourceEventIds: effectiveSourceEventIds,
+        });
+      }
     }
 
     const nowIso = new Date().toISOString();
@@ -659,19 +2114,77 @@ export async function handleControlPlaneRequest(
         : createPiModelProvider({ provider: selection.provider, model: selection.model, apiKey });
 
     const output = await provider.step(messages, tools);
-    deps.store.updateRun(run.id, { costUsd: run.costUsd + output.costUsd });
-    const serializedCalls: JsonValue[] = output.toolCalls.map((c): JsonValue => {
+    const safeCostUsd = Number.isFinite(output.costUsd) && output.costUsd >= 0 ? output.costUsd : 0;
+    deps.store.addRunCost(run.id, safeCostUsd);
+
+    const latestRun = deps.store.getRun(run.id);
+    if (latestRun === null || (latestRun.attempt ?? 1) !== attempt) {
+      return jsonError(409, "stale run attempt");
+    }
+
+    const serializedCalls: JsonRecord[] = output.toolCalls.map((c): JsonRecord => {
       if (c.thoughtSignature !== undefined) {
         return { id: c.id, name: c.name, input: c.input, thoughtSignature: c.thoughtSignature };
       }
       return { id: c.id, name: c.name, input: c.input };
     });
+    const serializedMessages: JsonRecord[] = messages.map((m): JsonRecord => {
+      const toolCalls: JsonRecord[] | null =
+        m.toolCalls !== undefined && m.toolCalls.length > 0
+          ? m.toolCalls.map((tc): JsonRecord =>
+              tc.thoughtSignature !== undefined
+                ? { id: tc.id, name: tc.name, input: tc.input, thoughtSignature: tc.thoughtSignature }
+                : { id: tc.id, name: tc.name, input: tc.input },
+            )
+          : null;
+      return {
+        role: m.role,
+        content: m.content,
+        toolCalls,
+        toolCallId: m.toolCallId ?? null,
+        toolName: m.toolName ?? null,
+      };
+    });
+
+    const turnIndex = deps.store.listJournalEntries(run.id, attempt).length + 1;
+    const wipCommitSha = isNonEmptyString(rec.wipCommitSha) ? rec.wipCommitSha.trim() : null;
+    const bundleBlobId = isNonEmptyString(rec.bundleBlobId) ? rec.bundleBlobId.trim() : null;
+    const cassetteBlobId = isNonEmptyString(rec.cassetteBlobId) ? rec.cassetteBlobId.trim() : null;
+
+    recordEncryptedTurn({
+      store: deps.store,
+      runId: run.id,
+      workspaceId: run.workspaceId,
+      attempt,
+      turnIndex,
+      trustLabel: effectiveTrustLabel,
+      sourceEventIds: effectiveSourceEventIds,
+      wipCommitSha,
+      bundleBlobId,
+      cassetteBlobId,
+      exchange: {
+        messages: serializedMessages,
+        assistantText: output.assistantText,
+        toolCalls: serializedCalls,
+        model: selection.model,
+        provider: selection.provider,
+        inputTokens: output.inputTokens,
+        outputTokens: output.outputTokens,
+      },
+      costUsd: safeCostUsd,
+      vaultMasterKeyHex: deps.authConfig.vaultMasterKeyHex,
+      allowPlaintextForTest: deps.authConfig.vaultMasterKeyHex === null,
+      createdAt: nowIso,
+    });
+
     return {
       status: 200,
       body: {
         ok: true,
         provider: selection.provider,
         model: selection.model,
+        attempt,
+        turnIndex,
         output: {
           assistantText: output.assistantText,
           toolCalls: serializedCalls,
@@ -714,12 +2227,29 @@ export async function handleControlPlaneRequest(
 
   // POST /v2/candles/action
   if (req.method === "POST" && path === "/v2/candles/action") {
+    const rawRec = parseJsonRecord(req.body);
+    if (!rawRec.ok) return jsonError(400, rawRec.error);
     const parsed = parseCandleActionJson(req.body);
     if (!parsed.ok) return jsonError(400, parsed.error);
     const act = parsed.value;
     const op: ApiOperation = act.action === "answer" ? "candle.answer" : act.action === "accept" ? "candle.accept" : "candle.out";
-    const denied = requireAuth(principal, op, act.workspaceId);
-    if (denied !== null) return denied;
+    const approval = requireHumanApproval({
+      principal,
+      reqBodyRec: rawRec.value,
+      operation: op,
+      workspaceId: act.workspaceId,
+      bindingFields: {
+        operation: op,
+        workspaceId: act.workspaceId,
+        key: act.key,
+        action: act.action,
+        note: act.note,
+      },
+      deps,
+      req,
+    });
+    if (!approval.ok) return approval.response;
+    const approvedPrincipal = approval.principal;
 
     try {
       const { candle, event } = applyCandleAction(deps.store, {
@@ -727,8 +2257,8 @@ export async function handleControlPlaneRequest(
         key: act.key,
         action: act.action,
         note: act.note,
-        actorId: principal.actorId,
-        isHumanOperator: principal.isHumanSession,
+        actorId: approvedPrincipal.actorId,
+        isHumanOperator: approvedPrincipal.isHumanSession,
       });
       deps.eventsHub.publish({
         name: "candle.updated",
@@ -752,24 +2282,41 @@ export async function handleControlPlaneRequest(
         : isNonEmptyString(rec.workspaceId)
           ? rec.workspaceId.trim()
           : null;
-    let wsId: string | null = null;
-    if (rawWs !== null) {
-      const ws = deps.store.getWorkspace(rawWs);
-      if (ws === null) return jsonError(404, `workspace not found: ${rawWs}`);
-      wsId = ws.id;
+    const resolvedWs = rawWs === null ? null : deps.store.getWorkspace(rawWs);
+    const wsId = resolvedWs !== null ? resolvedWs.id : rawWs;
+    const preDenied = requirePreStepUpAuth(principal, "policy.write", wsId, deps);
+    if (preDenied !== null) return preDenied;
+    if (rawWs !== null && resolvedWs === null) {
+      return jsonError(404, `workspace not found: ${rawWs}`);
     }
-    const denied = requireAuth(principal, "policy.write", wsId);
-    if (denied !== null) return denied;
     if (!isNonEmptyString(rec.provider) || !isNonEmptyString(rec.label) || !isNonEmptyString(rec.secret)) {
       return jsonError(400, "provider, label, and secret are required");
     }
+    const provider = parseModelProvider(rec.provider) ?? rec.provider.trim().toLowerCase();
+    const label = rec.label.trim();
+    const budget = isFiniteNumber(rec.monthlyBudgetUsd) ? rec.monthlyBudgetUsd : null;
+    const approval = requireHumanApproval({
+      principal,
+      reqBodyRec: rec,
+      operation: "policy.write",
+      workspaceId: wsId,
+      bindingFields: {
+        operation: "policy.write",
+        resource: "workspace_key",
+        workspaceId: wsId,
+        provider,
+        label,
+        monthlyBudgetUsd: budget,
+      },
+      deps,
+      req,
+    });
+    if (!approval.ok) return approval.response;
+    const approvedPrincipal = approval.principal;
     if (deps.authConfig.vaultMasterKeyHex === null) {
       return jsonError(500, "vault master key not configured");
     }
-    const provider = parseModelProvider(rec.provider) ?? rec.provider.trim().toLowerCase();
-    const label = rec.label.trim();
     const encrypted = encryptVaultSecret(rec.secret, deps.authConfig.vaultMasterKeyHex);
-    const budget = isFiniteNumber(rec.monthlyBudgetUsd) ? rec.monthlyBudgetUsd : null;
     const nowIso = new Date().toISOString();
     const saved = deps.store.upsertWorkspaceKey({
       id: `key_${randomUUID().slice(0, 12)}`,
@@ -793,7 +2340,7 @@ export async function handleControlPlaneRequest(
       deps.store.upsertCandle({
         ...candle,
         state: "answered",
-        answerText: `Added '${provider}' API key (${label}) by ${principal.actorId}.`,
+        answerText: `Added '${provider}' API key (${label}) by ${approvedPrincipal.actorId}.`,
         updatedAt: nowIso,
       });
       deps.eventsHub.publish({
@@ -916,12 +2463,20 @@ export async function handleControlPlaneRequest(
     const denied = requireAuth(principal, "memory.query", rec.workspaceId);
     if (denied !== null) return denied;
     const maxRows = isFiniteNumber(rec.maxRows) ? rec.maxRows : undefined;
+    let dataset: MemoryDataset | undefined;
+    if (rec.dataset !== undefined) {
+      if (rec.dataset !== "trusted_only" && rec.dataset !== "all_untrusted") {
+        return jsonError(400, "dataset must be 'trusted_only' or 'all_untrusted'");
+      }
+      dataset = rec.dataset;
+    }
     const backend = deps.memoryBackend ?? createStoreMemoryBackend(deps.store);
     try {
       const res = await executeScopedMemoryQuery(backend, {
         workspaceId: rec.workspaceId,
         sql: rec.sql,
         maxRows,
+        dataset,
       });
       if (!res.ok) return jsonError(400, res.error);
       return {
@@ -929,6 +2484,7 @@ export async function handleControlPlaneRequest(
         body: {
           ok: true,
           workspaceId: res.value.workspaceId,
+          dataset: res.value.dataset,
           rows: [...res.value.rows],
           truncated: res.value.truncated,
           trustSummary: {
@@ -1135,9 +2691,9 @@ export async function handleControlPlaneRequest(
   if (req.method === "POST" && approvalResolveMatch !== null) {
     const approvalId = decodeURIComponent(approvalResolveMatch[1] ?? "");
     const existing = deps.store.getApproval(approvalId);
+    const preDenied = requirePreStepUpAuth(principal, "approval.resolve", existing?.workspaceId ?? null, deps);
+    if (preDenied !== null) return preDenied;
     if (existing === null) return jsonError(404, `approval not found: ${approvalId}`);
-    const denied = requireAuth(principal, "approval.resolve", existing.workspaceId);
-    if (denied !== null) return denied;
     const parsed = parseJsonRecord(req.body);
     if (!parsed.ok) return jsonError(400, parsed.error);
     const decision = parsed.value.decision;
@@ -1145,6 +2701,38 @@ export async function handleControlPlaneRequest(
       return jsonError(400, "decision must be 'approved' or 'denied'");
     }
     const note = isNonEmptyString(parsed.value.note) ? parsed.value.note.trim() : null;
+    const bindingFields: ApprovalBindingFields =
+      existing.payloadSha256 !== undefined && existing.payloadSha256 !== null
+        ? {
+            operation: "approval.resolve",
+            approvalId,
+            workspaceId: existing.workspaceId,
+            decision,
+            note,
+            payloadSha256: existing.payloadSha256,
+          }
+        : {
+            operation: "approval.resolve",
+            approvalId,
+            workspaceId: existing.workspaceId,
+            decision,
+            note,
+          };
+    const approval = requireHumanApproval({
+      principal,
+      reqBodyRec: parsed.value,
+      operation: "approval.resolve",
+      workspaceId: existing.workspaceId,
+      bindingFields,
+      deps,
+      req,
+    });
+    if (!approval.ok) return approval.response;
+    if (existing.status !== "pending") {
+      return jsonError(409, "approval is already resolved");
+    }
+    const approvedPrincipal = approval.principal;
+
     const nowIso = new Date().toISOString();
     const ev = deps.store.appendEvent({
       workspaceId: existing.workspaceId,
@@ -1152,7 +2740,8 @@ export async function handleControlPlaneRequest(
       runId: existing.runId,
       kind: "operator.ruling",
       zone: "trusted",
-      isHumanOperator: true,
+      trustLabel: "trusted",
+      isHumanOperator: approvedPrincipal.isHumanSession,
       sourceEventIds: [],
       payload: {
         ruling: "approval_resolved",
@@ -1160,13 +2749,13 @@ export async function handleControlPlaneRequest(
         capability: existing.capability,
         decision,
         note,
-        resolvedBy: principal.actorId,
+        resolvedBy: approvedPrincipal.actorId,
       },
       createdAt: nowIso,
     });
     const updated = deps.store.updateApproval(approvalId, {
       status: decision,
-      resolvedBy: principal.actorId,
+      resolvedBy: approvedPrincipal.actorId,
       resolvedVia: "web",
       resolutionNote: note,
       trustedEventId: ev.event_id,
@@ -1548,8 +3137,6 @@ export async function handleControlPlaneRequest(
       return { status: 200, body: { ok: true, workspaceId: wsId, overrides: list } };
     }
     if (req.method === "POST") {
-      const denied = requireAuth(principal, "policy.write", wsId);
-      if (denied !== null) return denied;
       const parsed = parseJsonRecord(req.body);
       if (!parsed.ok) return jsonError(400, parsed.error);
       const rec = parsed.value;
@@ -1557,14 +3144,30 @@ export async function handleControlPlaneRequest(
         return jsonError(400, "fromModel and toModel are required");
       }
       const targetWs = rec.scope === "global" || wsParam === "_global" ? null : wsId;
+      const approval = requireHumanApproval({
+        principal,
+        reqBodyRec: rec,
+        operation: "policy.write",
+        workspaceId: targetWs,
+        bindingFields: {
+          operation: "policy.write",
+          workspaceId: targetWs,
+          fromModel: rec.fromModel,
+          toModel: rec.toModel,
+        },
+        deps,
+        req,
+      });
+      if (!approval.ok) return approval.response;
+      const approvedPrincipal = approval.principal;
       const saved = saveTrustedModelOverride({
         store: deps.store,
         eventsHub: deps.eventsHub,
         workspaceId: targetWs,
         fromModel: rec.fromModel,
         toModel: rec.toModel,
-        actorId: principal.actorId,
-        isHumanOperator: principal.isHumanSession,
+        actorId: approvedPrincipal.actorId,
+        isHumanOperator: approvedPrincipal.isHumanSession,
       });
       return {
         status: 201,
@@ -1594,9 +3197,27 @@ export async function handleControlPlaneRequest(
     const wsId = resolveWorkspaceId(deps.store, wsParam);
     const scope = getQueryParam(req.path, "scope");
     const targetWs = scope === "global" || wsParam === "_global" ? null : wsId;
-    const denied = requireAuth(principal, "policy.write", targetWs);
-    if (denied !== null) return denied;
+    const preDenied = requirePreStepUpAuth(principal, "policy.write", targetWs, deps);
+    if (preDenied !== null) return preDenied;
     if (fromModel.length === 0) return jsonError(400, "fromModel is required");
+    const parsed = req.body.trim().length === 0 ? null : parseJsonRecord(req.body);
+    if (parsed !== null && !parsed.ok) return jsonError(400, parsed.error);
+    const reqBodyRec: JsonRecord = parsed === null ? {} : parsed.value;
+    const approval = requireHumanApproval({
+      principal,
+      reqBodyRec,
+      operation: "policy.write",
+      workspaceId: targetWs,
+      bindingFields: {
+        operation: "policy.write",
+        action: "delete_model_override",
+        workspaceId: targetWs,
+        fromModel,
+      },
+      deps,
+      req,
+    });
+    if (!approval.ok) return approval.response;
     const deleted = deps.store.deleteModelOverride(targetWs, fromModel);
     return {
       status: deleted ? 200 : 404,
@@ -1910,6 +3531,13 @@ export async function handleControlPlaneRequest(
   return jsonError(404, `not found: ${req.method} ${path}`);
 }
 
+function readHeaderValue(raw: string | readonly string[] | undefined): string | null {
+  if (Array.isArray(raw)) {
+    return raw.length > 0 ? raw.join(", ") : null;
+  }
+  return isString(raw) ? raw : null;
+}
+
 /** Node/Bun `http.createServer` request listener adapter including SSE for `/v2/mcp/events/stream`. */
 export function createControlPlaneNodeHandler(
   deps: ControlPlaneDeps,
@@ -1918,11 +3546,14 @@ export function createControlPlaneNodeHandler(
     const url = req.url ?? "/";
     const path = url.split("?")[0] ?? "/";
     const remoteIp = req.socket.remoteAddress ?? "";
-    const host = isString(req.headers.host) ? req.headers.host : null;
-    const authorization = isString(req.headers.authorization) ? req.headers.authorization : null;
-    const rawDev = req.headers["x-tailnet-device"];
-    const tailnetDevice = isString(rawDev) ? rawDev : null;
-    const cookie = isString(req.headers.cookie) ? req.headers.cookie : null;
+    const host = readHeaderValue(req.headers.host);
+    const authorization = readHeaderValue(req.headers.authorization);
+    const tailnetDevice = readHeaderValue(req.headers["x-tailnet-device"]);
+    const cookie = readHeaderValue(req.headers.cookie);
+    const origin = readHeaderValue(req.headers.origin);
+    const referer = readHeaderValue(req.headers.referer);
+    const secFetchSite = readHeaderValue(req.headers["sec-fetch-site"]);
+    const contentType = readHeaderValue(req.headers["content-type"]);
 
     if (req.method === "GET" && path === "/v2/mcp/events/stream") {
       const auth = authenticateRequest({ host, remoteIp, authorization, tailnetDevice }, deps.authConfig, deps.store);
@@ -1948,7 +3579,20 @@ export function createControlPlaneNodeHandler(
       const body = Buffer.concat(chunks).toString("utf8");
       void (async () => {
         const out = await handleControlPlaneRequest(
-          { method: req.method ?? "GET", path: url, host, remoteIp, authorization, tailnetDevice, cookie, body },
+          {
+            method: req.method ?? "GET",
+            path: url,
+            host,
+            remoteIp,
+            authorization,
+            tailnetDevice,
+            cookie,
+            origin,
+            referer,
+            secFetchSite,
+            contentType,
+            body,
+          },
           deps,
         );
         res.statusCode = out.status;

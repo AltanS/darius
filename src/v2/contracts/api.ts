@@ -68,6 +68,9 @@ export function canAuthorizeOperation(check: AuthCheck): boolean {
   if (required === "approve" && !check.isHumanSession) return false;
   if (check.heldScope === "approve" && !check.isHumanSession) return false;
   if (SCOPE_RANK[check.heldScope] < SCOPE_RANK[required]) return false;
+  if (check.tokenWorkspaceId !== null && check.targetWorkspaceId === null) {
+    return false;
+  }
   if (
     check.tokenWorkspaceId !== null &&
     check.targetWorkspaceId !== null &&
@@ -149,13 +152,58 @@ export interface DashboardSnapshot {
 }
 
 const READ_ONLY_SQL_START = /^(SELECT|WITH)\b/iu;
-const FORBIDDEN_SQL_TOKENS = /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|TRUNCATE|ATTACH|DETACH|COPY|EXPORT|IMPORT|PRAGMA|CALL|LOAD|INSTALL|SET)\b/iu;
+const FORBIDDEN_SQL_TOKENS =
+  /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|TRUNCATE|ATTACH|DETACH|COPY|EXPORT|IMPORT|PRAGMA|CALL|LOAD|INSTALL|SET|GETENV|READ_TEXT|READ_BLOB|READ_CSV|READ_CSV_AUTO|READ_JSON|READ_JSON_AUTO|READ_NDJSON|READ_NDJSON_AUTO|READ_PARQUET|READ_PARQUET_METADATA|PARQUET_SCAN|GLOB|CURRENT_SETTING|HTTPFS|DUCKDB_SETTINGS|DUCKDB_SECRETS|WHICH_SECRET)\b/iu;
+
+function validateReadOnlySqlSyntax(sql: string): string | null {
+  if (sql.includes("--") || sql.includes("/*") || sql.includes("*/")) {
+    return "SQL comments are not allowed";
+  }
+  let inSingleQuote = false;
+  let depth = 0;
+  for (let i = 0; i < sql.length; i += 1) {
+    const ch = sql[i];
+    if (inSingleQuote) {
+      if (ch === "'") {
+        if (sql[i + 1] === "'") {
+          i += 1;
+          continue;
+        }
+        inSingleQuote = false;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      inSingleQuote = true;
+      continue;
+    }
+    if (ch === "(") {
+      depth += 1;
+      continue;
+    }
+    if (ch === ")") {
+      depth -= 1;
+      if (depth < 0) {
+        return "unbalanced parentheses in SQL query";
+      }
+    }
+  }
+  if (inSingleQuote) {
+    return "unterminated SQL string literal";
+  }
+  if (depth !== 0) {
+    return "unbalanced parentheses in SQL query";
+  }
+  return null;
+}
 
 /** Ensure a DuckDB memory query is a single read-only SELECT or WITH statement. */
 export function validateReadOnlyMemorySql(sql: string): ParseResult<string> {
   const trimmed = sql.trim().replace(/;+\s*$/u, "");
   if (trimmed.length === 0) return err("SQL query must not be empty");
   if (trimmed.includes(";")) return err("multi-statement SQL is not allowed");
+  const syntaxError = validateReadOnlySqlSyntax(trimmed);
+  if (syntaxError !== null) return err(syntaxError);
   if (!READ_ONLY_SQL_START.test(trimmed)) return err("only SELECT or WITH read-only queries are allowed");
   if (FORBIDDEN_SQL_TOKENS.test(trimmed)) return err("SQL contains a forbidden mutating or host-access keyword");
   return ok(trimmed);

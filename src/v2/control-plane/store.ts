@@ -15,11 +15,14 @@ import type {
   ImmutableEvent,
   IsolationDriver,
   TokenScope,
+  TrustLabel,
   TrustZone,
 } from "../contracts/events.ts";
 import { canWriteTrustZone } from "../contracts/events.ts";
 import type { JsonRecord } from "../contracts/json.ts";
 import type { WorkspaceEventEdge } from "../contracts/mcp-events.ts";
+import type { FastPathPin } from "../contracts/sandbox.ts";
+import type { PasskeyCredentialRecord } from "./webauthn.ts";
 
 export interface WorkspaceRecord {
   readonly id: string;
@@ -65,6 +68,7 @@ export interface DjinnMessageRecord {
   readonly senderKind: "operator" | "master_djinn" | "task_djinn" | "system" | "mcp";
   readonly senderId: string;
   readonly zone: TrustZone;
+  readonly trustLabel?: TrustLabel;
   readonly body: string;
   readonly branchRef: string | null;
   readonly consumedAt: string | null;
@@ -87,6 +91,7 @@ export interface JobRecord {
   readonly consecutiveSameFailures: number;
   readonly lastFailureReason: string | null;
   readonly nextDueAt: string | null;
+  readonly fastPathPin?: FastPathPin | null;
 }
 
 export interface RunRecord {
@@ -104,6 +109,14 @@ export interface RunRecord {
   readonly costUsd: number;
   readonly createdAt: string;
   readonly finishedAt: string | null;
+  readonly attempt?: number;
+  readonly runStartSha?: string | null;
+  readonly pinnedImageDigest?: string | null;
+  readonly parentRunId?: string | null;
+  readonly forkFromTurn?: number | null;
+  readonly workerReportedCostUsd?: number;
+  readonly trustLabel?: TrustLabel;
+  readonly taintSourceEventIds?: readonly string[];
 }
 
 export interface CandleRecord {
@@ -136,6 +149,45 @@ export interface ApprovalRecord {
   readonly trustedEventId: string | null;
   readonly createdAt: string;
   readonly resolvedAt: string | null;
+  readonly attempt?: number;
+  readonly payloadSha256?: string | null;
+  readonly method?: string | null;
+  readonly targetUrl?: string | null;
+  readonly credentialLabel?: string | null;
+  readonly sourceEventIds?: readonly string[];
+  readonly expiresAt?: string | null;
+  readonly consumedAt?: string | null;
+}
+
+export type RunBlobKind = "git_bundle" | "http_cassette" | "fast_path_script" | "opaque_handle";
+
+export interface RunJournalRecord {
+  readonly id: string;
+  readonly runId: string;
+  readonly workspaceId: string;
+  readonly attempt: number;
+  readonly turnIndex: number;
+  readonly trustLabel: TrustLabel;
+  readonly sourceEventIds: readonly string[];
+  readonly wipCommitSha: string | null;
+  readonly bundleBlobId: string | null;
+  readonly cassetteBlobId: string | null;
+  readonly encryptedExchangeJson: JsonRecord;
+  readonly costUsd: number;
+  readonly createdAt: string;
+}
+
+export interface RunBlobRecord {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly runId: string;
+  readonly attempt: number;
+  readonly turnIndex: number;
+  readonly blobKind: RunBlobKind;
+  readonly sha256: string;
+  readonly byteLength: number;
+  readonly encryptedBlobJson: JsonRecord;
+  readonly createdAt: string;
 }
 
 export interface ApiTokenRecord {
@@ -173,6 +225,7 @@ export interface ModelOverrideRecord {
 
 export interface StoredEventRecord extends ImmutableEvent {
   readonly seq: number;
+  readonly trustLabel?: TrustLabel;
   readonly flushedParquetKey: string | null;
 }
 
@@ -290,11 +343,38 @@ export interface AppendEventInput {
   readonly runId: string | null;
   readonly kind: EventKind;
   readonly zone: TrustZone;
+  readonly trustLabel?: TrustLabel;
   readonly isHumanOperator: boolean;
   readonly sourceEventIds: readonly string[];
   readonly payload: JsonRecord;
   readonly createdAt?: string;
 }
+
+export type RunUpdatePatch = Partial<
+  Pick<
+    RunRecord,
+    | "workerId"
+    | "status"
+    | "branchRef"
+    | "commitSha"
+    | "failureReason"
+    | "costUsd"
+    | "finishedAt"
+    | "attempt"
+    | "runStartSha"
+    | "pinnedImageDigest"
+    | "workerReportedCostUsd"
+    | "trustLabel"
+    | "taintSourceEventIds"
+  >
+>;
+
+export type ApprovalUpdatePatch = Partial<
+  Pick<
+    ApprovalRecord,
+    "status" | "resolvedBy" | "resolvedVia" | "resolutionNote" | "trustedEventId" | "resolvedAt" | "consumedAt"
+  >
+>;
 
 export interface ControlPlaneStore {
   upsertWorkspace(ws: WorkspaceRecord): WorkspaceRecord;
@@ -320,7 +400,8 @@ export interface ControlPlaneStore {
   listJobs(workspaceId?: string): readonly JobRecord[];
 
   createRun(run: RunRecord): RunRecord;
-  updateRun(id: string, patch: Partial<Pick<RunRecord, "workerId" | "status" | "branchRef" | "commitSha" | "failureReason" | "costUsd" | "finishedAt">>): RunRecord | null;
+  updateRun(id: string, patch: RunUpdatePatch): RunRecord | null;
+  addRunCost(runId: string, deltaUsd: number): RunRecord | null;
   getRun(id: string): RunRecord | null;
   findRunByIdempotencyKey(key: string): RunRecord | null;
   listRuns(workspaceId?: string): readonly RunRecord[];
@@ -330,9 +411,20 @@ export interface ControlPlaneStore {
   listCandles(workspaceId?: string): readonly CandleRecord[];
 
   createApproval(approval: ApprovalRecord): ApprovalRecord;
-  updateApproval(id: string, patch: Partial<Pick<ApprovalRecord, "status" | "resolvedBy" | "resolvedVia" | "resolutionNote" | "trustedEventId" | "resolvedAt">>): ApprovalRecord | null;
+  updateApproval(id: string, patch: ApprovalUpdatePatch): ApprovalRecord | null;
+  consumeApprovalOnce(approvalId: string, nowIso: string): ApprovalRecord | null;
   getApproval(id: string): ApprovalRecord | null;
   listApprovals(workspaceId?: string): readonly ApprovalRecord[];
+
+  appendJournalEntry(entry: RunJournalRecord): RunJournalRecord;
+  listJournalEntries(runId: string, attempt?: number): readonly RunJournalRecord[];
+
+  putRunBlob(blob: RunBlobRecord): RunBlobRecord;
+  getRunBlob(blobId: string): RunBlobRecord | null;
+
+  upsertPasskeyCredential(cred: PasskeyCredentialRecord): PasskeyCredentialRecord;
+  getPasskeyCredential(id: string): PasskeyCredentialRecord | null;
+  listPasskeyCredentials(): readonly PasskeyCredentialRecord[];
 
   addApiToken(token: ApiTokenRecord): ApiTokenRecord;
   findApiTokenByHash(hash: string): ApiTokenRecord | null;
@@ -374,6 +466,22 @@ export interface ControlPlaneStore {
   importTrackerBatch(batch: TrackerBatchInput): TrackerBatchResult;
 }
 
+interface MutableStoredEventRecord {
+  seq: number;
+  event_id: string;
+  workspace_id: string;
+  djinn_id: string | null;
+  run_id: string | null;
+  kind: EventKind;
+  zone: TrustZone;
+  trust_label?: TrustLabel;
+  trustLabel?: TrustLabel;
+  source_event_ids: readonly string[];
+  payload: JsonRecord;
+  created_at: string;
+  flushedParquetKey: string | null;
+}
+
 /** Strict in-memory ControlPlaneStore enforcing all schema invariants for fast tests and local dev. */
 export class MemoryControlPlaneStore implements ControlPlaneStore {
   private readonly workspaces = new Map<string, WorkspaceRecord>();
@@ -396,6 +504,9 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
   private readonly worklogThreads = new Map<string, WorklogThreadRecord>();
   private readonly worklogEntries = new Map<string, WorklogEntryRecord>();
   private readonly specClaims = new Map<string, SpecClaimRecord>();
+  private readonly runJournal = new Map<string, RunJournalRecord>();
+  private readonly runBlobs = new Map<string, RunBlobRecord>();
+  private readonly passkeyCredentials = new Map<string, PasskeyCredentialRecord>();
   private msgSeq = 0;
   private eventSeq = 0;
 
@@ -516,14 +627,23 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
     return run;
   }
 
-  updateRun(
-    id: string,
-    patch: Partial<Pick<RunRecord, "workerId" | "status" | "branchRef" | "commitSha" | "failureReason" | "costUsd" | "finishedAt">>,
-  ): RunRecord | null {
+  updateRun(id: string, patch: RunUpdatePatch): RunRecord | null {
     const current = this.runs.get(id);
     if (current === undefined) return null;
     const next: RunRecord = { ...current, ...patch };
     this.runs.set(id, next);
+    return next;
+  }
+
+  addRunCost(runId: string, deltaUsd: number): RunRecord | null {
+    if (!Number.isFinite(deltaUsd) || deltaUsd < 0) {
+      throw new Error("deltaUsd must be a non-negative finite number");
+    }
+    const current = this.runs.get(runId);
+    if (current === undefined) return null;
+    const nextCost = Math.round((current.costUsd + deltaUsd) * 1_000_000) / 1_000_000;
+    const next: RunRecord = { ...current, costUsd: nextCost };
+    this.runs.set(runId, next);
     return next;
   }
 
@@ -561,14 +681,28 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
     return approval;
   }
 
-  updateApproval(
-    id: string,
-    patch: Partial<Pick<ApprovalRecord, "status" | "resolvedBy" | "resolvedVia" | "resolutionNote" | "trustedEventId" | "resolvedAt">>,
-  ): ApprovalRecord | null {
+  updateApproval(id: string, patch: ApprovalUpdatePatch): ApprovalRecord | null {
     const current = this.approvals.get(id);
     if (current === undefined) return null;
     const next: ApprovalRecord = { ...current, ...patch };
     this.approvals.set(id, next);
+    return next;
+  }
+
+  consumeApprovalOnce(approvalId: string, nowIso: string): ApprovalRecord | null {
+    const current = this.approvals.get(approvalId);
+    if (current === undefined) return null;
+    if (current.status !== "approved") return null;
+    if ((current.consumedAt ?? null) !== null) return null;
+    if (current.expiresAt !== undefined && current.expiresAt !== null) {
+      const expiresMs = Date.parse(current.expiresAt);
+      const nowMs = Date.parse(nowIso);
+      if (!Number.isNaN(expiresMs) && !Number.isNaN(nowMs) && nowMs > expiresMs) {
+        return null;
+      }
+    }
+    const next: ApprovalRecord = { ...current, consumedAt: nowIso };
+    this.approvals.set(approvalId, next);
     return next;
   }
 
@@ -579,6 +713,49 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
   listApprovals(workspaceId?: string): readonly ApprovalRecord[] {
     const all = [...this.approvals.values()];
     return workspaceId === undefined ? all : all.filter((a) => a.workspaceId === workspaceId);
+  }
+
+  appendJournalEntry(entry: RunJournalRecord): RunJournalRecord {
+    const slot = `${entry.runId}\0${String(entry.attempt)}\0${String(entry.turnIndex)}`;
+    if (this.runJournal.has(slot)) {
+      throw new Error(
+        `run journal entry already exists for run ${entry.runId} attempt ${String(entry.attempt)} turn ${String(entry.turnIndex)}`,
+      );
+    }
+    const stored: RunJournalRecord = {
+      ...entry,
+      sourceEventIds: [...entry.sourceEventIds],
+    };
+    this.runJournal.set(slot, stored);
+    return stored;
+  }
+
+  listJournalEntries(runId: string, attempt?: number): readonly RunJournalRecord[] {
+    return [...this.runJournal.values()]
+      .filter((entry) => entry.runId === runId && (attempt === undefined || entry.attempt === attempt))
+      .toSorted((a, b) => a.attempt - b.attempt || a.turnIndex - b.turnIndex);
+  }
+
+  putRunBlob(blob: RunBlobRecord): RunBlobRecord {
+    this.runBlobs.set(blob.id, blob);
+    return blob;
+  }
+
+  getRunBlob(blobId: string): RunBlobRecord | null {
+    return this.runBlobs.get(blobId) ?? null;
+  }
+
+  upsertPasskeyCredential(cred: PasskeyCredentialRecord): PasskeyCredentialRecord {
+    this.passkeyCredentials.set(cred.id, cred);
+    return cred;
+  }
+
+  getPasskeyCredential(id: string): PasskeyCredentialRecord | null {
+    return this.passkeyCredentials.get(id) ?? null;
+  }
+
+  listPasskeyCredentials(): readonly PasskeyCredentialRecord[] {
+    return [...this.passkeyCredentials.values()];
   }
 
   addApiToken(token: ApiTokenRecord): ApiTokenRecord {
@@ -639,7 +816,7 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
       throw new Error("only verified human operator sessions may write trusted events");
     }
     this.eventSeq += 1;
-    const record: StoredEventRecord = {
+    const record: MutableStoredEventRecord = {
       seq: this.eventSeq,
       event_id: `ev_${String(this.eventSeq).padStart(8, "0")}_${randomUUID().slice(0, 8)}`,
       workspace_id: input.workspaceId,
@@ -652,6 +829,10 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
       created_at: input.createdAt ?? new Date().toISOString(),
       flushedParquetKey: null,
     };
+    if (input.trustLabel !== undefined) {
+      record.trust_label = input.trustLabel;
+      record.trustLabel = input.trustLabel;
+    }
     this.events.push(record);
     return record;
   }
@@ -829,5 +1010,14 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
   /** Hydrate a persisted spec claim directly into the in-memory cache. */
   hydrateSpecClaim(record: SpecClaimRecord): void {
     this.specClaims.set(record.specId, record);
+  }
+
+  /** Hydrate a persisted run journal entry directly into the in-memory cache. */
+  hydrateJournalEntry(entry: RunJournalRecord): void {
+    const slot = `${entry.runId}\0${String(entry.attempt)}\0${String(entry.turnIndex)}`;
+    this.runJournal.set(slot, {
+      ...entry,
+      sourceEventIds: [...entry.sourceEventIds],
+    });
   }
 }

@@ -13,6 +13,8 @@ import { randomUUID } from "node:crypto";
 import type { JsonValue } from "../../core/model.ts";
 import {
   canWriteTrustZone,
+  isEventKind,
+  isTrustLabel,
   type CandleSeverity,
   type CandleState,
   type DjinnRole,
@@ -20,16 +22,19 @@ import {
   type EventKind,
   type IsolationDriver,
   type TokenScope,
+  type TrustLabel,
   type TrustZone,
 } from "../contracts/events.ts";
 import {
   isBoolean,
   isFiniteNumber,
   isJsonRecord,
+  isNonEmptyString,
   isString,
   type JsonRecord,
 } from "../contracts/json.ts";
 import type { WorkspaceEventEdge } from "../contracts/mcp-events.ts";
+import type { FastPathPin } from "../contracts/sandbox.ts";
 import {
   runPsqlSync,
   sqlByteaHex,
@@ -44,6 +49,7 @@ import {
   type ApiTokenRecord,
   type AppendEventInput,
   type ApprovalRecord,
+  type ApprovalUpdatePatch,
   type CandleRecord,
   type ControlPlaneStore,
   type DjinnMessageRecord,
@@ -53,7 +59,11 @@ import {
   type MilestoneRecord,
   type MilestoneStatus,
   type ModelOverrideRecord,
+  type RunBlobKind,
+  type RunBlobRecord,
+  type RunJournalRecord,
   type RunRecord,
+  type RunUpdatePatch,
   type SpecCheckRecord,
   type SpecCheckStatus,
   type SpecClaimRecord,
@@ -69,6 +79,7 @@ import {
   type WorklogThreadRecord,
   type WorkspaceRecord,
 } from "./store.ts";
+import type { PasskeyAlgorithm, PasskeyCredentialRecord } from "./webauthn.ts";
 
 export interface SyncSqlDriver {
   exec(sql: string): void;
@@ -95,6 +106,9 @@ export interface PostgresHydrateCounts {
   readonly worklogThreads: number;
   readonly worklogEntries: number;
   readonly specClaims: number;
+  readonly runJournal: number;
+  readonly runBlobs: number;
+  readonly passkeyCredentials: number;
 }
 
 /** Build a zero-dependency synchronous PostgreSQL driver backed by `psql` over stdin. */
@@ -130,20 +144,24 @@ SELECT json_build_object(
     FROM djinns ORDER BY created_at ASC
   ) t), '[]'::json),
   'djinn_messages', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
-    SELECT id, djinn_id, seq, sender_kind, sender_id, zone, body, branch_ref,
+    SELECT id, djinn_id, seq, sender_kind, sender_id, zone, trust_label, body, branch_ref,
            consumed_at, created_at
     FROM djinn_messages ORDER BY seq ASC
   ) t), '[]'::json),
   'jobs', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
     SELECT id, workspace_id, djinn_id, slug, title, trigger_kind, schedule_cron,
            check_command, isolation_override, reads_untrusted_ext, paused,
-           blocked_reason, consecutive_same_failures, last_failure_reason, next_due_at
+           blocked_reason, consecutive_same_failures, last_failure_reason, next_due_at,
+           fast_path_pin_json
     FROM jobs ORDER BY created_at ASC
   ) t), '[]'::json),
   'runs', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
     SELECT id, workspace_id, djinn_id, job_id, worker_id, idempotency_key, status,
            isolation, branch_ref, commit_sha, failure_reason,
-           cost_usd::double precision AS cost_usd, created_at, finished_at
+           cost_usd::double precision AS cost_usd, created_at, finished_at,
+           attempt, run_start_sha, pinned_image_digest, parent_run_id, fork_from_turn,
+           worker_reported_cost_usd::double precision AS worker_reported_cost_usd,
+           trust_label, taint_source_event_ids
     FROM runs ORDER BY created_at ASC
   ) t), '[]'::json),
   'candles', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
@@ -153,7 +171,9 @@ SELECT json_build_object(
   ) t), '[]'::json),
   'approvals', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
     SELECT id, workspace_id, djinn_id, run_id, capability, summary, status,
-           resolved_by, resolved_via, resolution_note, trusted_event_id, created_at, resolved_at
+           resolved_by, resolved_via, resolution_note, trusted_event_id, created_at, resolved_at,
+           attempt, payload_sha256, method, target_url, credential_label,
+           source_event_ids, expires_at, consumed_at
     FROM approvals ORDER BY created_at ASC
   ) t), '[]'::json),
   'api_tokens', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
@@ -178,7 +198,7 @@ SELECT json_build_object(
     FROM mcp_event_edges ORDER BY created_at ASC
   ) t), '[]'::json),
   'events', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
-    SELECT event_id, seq, workspace_id, djinn_id, run_id, kind, zone,
+    SELECT event_id, seq, workspace_id, djinn_id, run_id, kind, zone, trust_label,
            source_event_ids, payload_json, created_at, flushed_parquet_key
     FROM events ORDER BY seq ASC
   ) t), '[]'::json),
@@ -206,6 +226,21 @@ SELECT json_build_object(
   'spec_claims', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
     SELECT spec_id, holder_id, expires_at, created_at
     FROM spec_claims ORDER BY created_at ASC
+  ) t), '[]'::json),
+  'run_journal', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, run_id, workspace_id, attempt, turn_index, trust_label,
+           source_event_ids, wip_commit_sha, bundle_blob_id, cassette_blob_id,
+           encrypted_exchange_json, cost_usd::double precision AS cost_usd, created_at
+    FROM run_journal ORDER BY run_id ASC, attempt ASC, turn_index ASC
+  ) t), '[]'::json),
+  'run_blobs', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, workspace_id, run_id, attempt, turn_index, blob_kind,
+           sha256, byte_length, encrypted_blob_json, created_at
+    FROM run_blobs ORDER BY created_at ASC
+  ) t), '[]'::json),
+  'webauthn_credentials', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, label, rp_id, algorithm, public_key_pem, sign_count, created_at, last_used_at
+    FROM webauthn_credentials ORDER BY created_at ASC
   ) t), '[]'::json)
 )::text;
 `;
@@ -345,26 +380,54 @@ function asTokenScope(val: JsonValue | undefined): TokenScope {
 }
 
 function asEventKind(val: JsonValue | undefined): EventKind {
-  if (
-    val === "djinn.turn" ||
-    val === "djinn.tool_call" ||
-    val === "djinn.message" ||
-    val === "djinn.reply" ||
-    val === "djinn.completed" ||
-    val === "vigil.checked" ||
-    val === "finding.recorded" ||
-    val === "candle.lit" ||
-    val === "candle.answered" ||
-    val === "candle.accepted" ||
-    val === "candle.out" ||
-    val === "approval.requested" ||
-    val === "approval.resolved" ||
-    val === "operator.ruling" ||
-    val === "workspace.contract_event"
-  ) {
+  return isString(val) && isEventKind(val) ? val : "djinn.turn";
+}
+
+function asTrustLabel(val: JsonValue | undefined, fallback: TrustLabel = "untrusted_internal"): TrustLabel {
+  return isString(val) && isTrustLabel(val) ? val : fallback;
+}
+
+function asRunBlobKind(val: JsonValue | undefined): RunBlobKind {
+  if (val === "git_bundle" || val === "http_cassette" || val === "fast_path_script" || val === "opaque_handle") {
     return val;
   }
-  return "djinn.turn";
+  return "opaque_handle";
+}
+
+function asPasskeyAlgorithm(val: JsonValue | undefined): PasskeyAlgorithm {
+  return val === "EdDSA" ? "EdDSA" : "ES256";
+}
+
+function asFastPathPin(val: JsonValue | undefined): FastPathPin | null {
+  if (!isJsonRecord(val)) return null;
+  if (!isNonEmptyString(val.blobSha)) return null;
+  if (!isNonEmptyString(val.imageDigest)) return null;
+  const command = asStringArray(val.command);
+  if (command.length === 0) return null;
+  if (!isString(val.policyJson)) return null;
+  if (!isNonEmptyString(val.trustedEventId)) return null;
+  return {
+    blobSha: val.blobSha,
+    imageDigest: val.imageDigest,
+    command,
+    policyJson: val.policyJson,
+    trustedEventId: val.trustedEventId,
+  };
+}
+
+function fastPathPinToJsonRecord(pin: FastPathPin): JsonRecord {
+  return {
+    blobSha: pin.blobSha,
+    imageDigest: pin.imageDigest,
+    command: [...pin.command],
+    policyJson: pin.policyJson,
+    trustedEventId: pin.trustedEventId,
+  };
+}
+
+function defaultTrustLabelForZone(zone: TrustZone, label?: TrustLabel): TrustLabel {
+  if (label !== undefined) return label;
+  return zone === "trusted" ? "trusted" : "untrusted_internal";
 }
 
 function asMilestoneStatus(val: JsonValue | undefined): MilestoneStatus {
@@ -489,13 +552,15 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
 
     const messages = asRecords(snap.djinn_messages);
     for (const row of messages) {
+      const zone = asTrustZone(row.zone);
       this.cache.hydrateMessage({
         id: strOr(row.id),
         djinnId: strOr(row.djinn_id),
         seq: numOr(row.seq, 0),
         senderKind: asSenderKind(row.sender_kind),
         senderId: strOr(row.sender_id),
-        zone: asTrustZone(row.zone),
+        zone,
+        trustLabel: asTrustLabel(row.trust_label, defaultTrustLabelForZone(zone)),
         body: strOr(row.body),
         branchRef: nullableStr(row.branch_ref),
         consumedAt: nullableStr(row.consumed_at),
@@ -521,6 +586,7 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
         consecutiveSameFailures: numOr(row.consecutive_same_failures, 0),
         lastFailureReason: nullableStr(row.last_failure_reason),
         nextDueAt: nullableStr(row.next_due_at),
+        fastPathPin: asFastPathPin(row.fast_path_pin_json),
       });
     }
 
@@ -541,6 +607,14 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
         costUsd: numOr(row.cost_usd, 0),
         createdAt: strOr(row.created_at),
         finishedAt: nullableStr(row.finished_at),
+        attempt: numOr(row.attempt, 1),
+        runStartSha: nullableStr(row.run_start_sha),
+        pinnedImageDigest: nullableStr(row.pinned_image_digest),
+        parentRunId: nullableStr(row.parent_run_id),
+        forkFromTurn: nullableNum(row.fork_from_turn),
+        workerReportedCostUsd: numOr(row.worker_reported_cost_usd, 0),
+        trustLabel: asTrustLabel(row.trust_label),
+        taintSourceEventIds: asStringArray(row.taint_source_event_ids),
       });
     }
 
@@ -579,6 +653,14 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
         trustedEventId: nullableStr(row.trusted_event_id),
         createdAt: strOr(row.created_at),
         resolvedAt: nullableStr(row.resolved_at),
+        attempt: numOr(row.attempt, 1),
+        payloadSha256: nullableStr(row.payload_sha256),
+        method: nullableStr(row.method),
+        targetUrl: nullableStr(row.target_url),
+        credentialLabel: nullableStr(row.credential_label),
+        sourceEventIds: asStringArray(row.source_event_ids),
+        expiresAt: nullableStr(row.expires_at),
+        consumedAt: nullableStr(row.consumed_at),
       });
     }
 
@@ -641,6 +723,8 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
     const events = asRecords(snap.events);
     for (const row of events) {
       const payload = isJsonRecord(row.payload_json) ? row.payload_json : {};
+      const zone = asTrustZone(row.zone);
+      const trustLabel = asTrustLabel(row.trust_label, defaultTrustLabelForZone(zone));
       this.cache.hydrateEvent({
         seq: numOr(row.seq, 0),
         event_id: strOr(row.event_id),
@@ -648,7 +732,9 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
         djinn_id: nullableStr(row.djinn_id),
         run_id: nullableStr(row.run_id),
         kind: asEventKind(row.kind),
-        zone: asTrustZone(row.zone),
+        zone,
+        trust_label: trustLabel,
+        trustLabel,
         source_event_ids: asStringArray(row.source_event_ids),
         payload,
         created_at: strOr(row.created_at),
@@ -738,6 +824,57 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
       });
     }
 
+    const runJournal = asRecords(snap.run_journal);
+    for (const row of runJournal) {
+      const encryptedExchangeJson = isJsonRecord(row.encrypted_exchange_json) ? row.encrypted_exchange_json : {};
+      this.cache.hydrateJournalEntry({
+        id: strOr(row.id),
+        runId: strOr(row.run_id),
+        workspaceId: strOr(row.workspace_id),
+        attempt: numOr(row.attempt, 1),
+        turnIndex: numOr(row.turn_index, 0),
+        trustLabel: asTrustLabel(row.trust_label),
+        sourceEventIds: asStringArray(row.source_event_ids),
+        wipCommitSha: nullableStr(row.wip_commit_sha),
+        bundleBlobId: nullableStr(row.bundle_blob_id),
+        cassetteBlobId: nullableStr(row.cassette_blob_id),
+        encryptedExchangeJson,
+        costUsd: numOr(row.cost_usd, 0),
+        createdAt: strOr(row.created_at),
+      });
+    }
+
+    const runBlobs = asRecords(snap.run_blobs);
+    for (const row of runBlobs) {
+      const encryptedBlobJson = isJsonRecord(row.encrypted_blob_json) ? row.encrypted_blob_json : {};
+      this.cache.putRunBlob({
+        id: strOr(row.id),
+        workspaceId: strOr(row.workspace_id),
+        runId: strOr(row.run_id),
+        attempt: numOr(row.attempt, 1),
+        turnIndex: numOr(row.turn_index, 0),
+        blobKind: asRunBlobKind(row.blob_kind),
+        sha256: strOr(row.sha256),
+        byteLength: numOr(row.byte_length, 0),
+        encryptedBlobJson,
+        createdAt: strOr(row.created_at),
+      });
+    }
+
+    const passkeyCredentials = asRecords(snap.webauthn_credentials);
+    for (const row of passkeyCredentials) {
+      this.cache.upsertPasskeyCredential({
+        id: strOr(row.id),
+        label: strOr(row.label),
+        rpId: strOr(row.rp_id),
+        algorithm: asPasskeyAlgorithm(row.algorithm),
+        publicKeyPem: strOr(row.public_key_pem),
+        signCount: numOr(row.sign_count, 0),
+        createdAt: strOr(row.created_at),
+        lastUsedAt: nullableStr(row.last_used_at),
+      });
+    }
+
     return {
       workspaces: workspaces.length,
       workers: workers.length,
@@ -758,6 +895,9 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
       worklogThreads: worklogThreads.length,
       worklogEntries: worklogEntries.length,
       specClaims: specClaims.length,
+      runJournal: runJournal.length,
+      runBlobs: runBlobs.length,
+      passkeyCredentials: passkeyCredentials.length,
     };
   }
 
@@ -863,15 +1003,16 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
 
   enqueueMessage(input: Omit<DjinnMessageRecord, "id" | "seq" | "consumedAt">): DjinnMessageRecord {
     const id = `msg_${randomUUID().slice(0, 12)}`;
+    const trustLabel = defaultTrustLabelForZone(input.zone, input.trustLabel);
     const returned = this.driver.queryJsonValue(`
-      INSERT INTO djinn_messages (id, djinn_id, sender_kind, sender_id, zone, body, branch_ref, created_at)
+      INSERT INTO djinn_messages (id, djinn_id, sender_kind, sender_id, zone, trust_label, body, branch_ref, created_at)
       VALUES (${sqlLiteral(id)}, ${sqlLiteral(input.djinnId)}, ${sqlLiteral(input.senderKind)},
-              ${sqlLiteral(input.senderId)}, ${sqlLiteral(input.zone)}, ${sqlLiteral(input.body)},
-              ${sqlLiteral(input.branchRef)}, ${sqlLiteral(input.createdAt)}::TIMESTAMPTZ)
+              ${sqlLiteral(input.senderId)}, ${sqlLiteral(input.zone)}, ${sqlLiteral(trustLabel)},
+              ${sqlLiteral(input.body)}, ${sqlLiteral(input.branchRef)}, ${sqlLiteral(input.createdAt)}::TIMESTAMPTZ)
       RETURNING json_build_object('seq', seq)::text;
     `);
     const seq = isJsonRecord(returned) && isFiniteNumber(returned.seq) ? returned.seq : 1;
-    const record: DjinnMessageRecord = { ...input, id, seq, consumedAt: null };
+    const record: DjinnMessageRecord = { ...input, trustLabel, id, seq, consumedAt: null };
     this.cache.hydrateMessage(record);
     return record;
   }
@@ -891,16 +1032,20 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
   }
 
   upsertJob(job: JobRecord): JobRecord {
+    const fastPathSql =
+      job.fastPathPin !== undefined && job.fastPathPin !== null
+        ? sqlJsonb(fastPathPinToJsonRecord(job.fastPathPin))
+        : "NULL";
     this.driver.exec(`
       INSERT INTO jobs (id, workspace_id, djinn_id, slug, title, trigger_kind, schedule_cron, check_command,
                         isolation_override, reads_untrusted_ext, paused, blocked_reason,
-                        consecutive_same_failures, last_failure_reason, next_due_at, updated_at)
+                        consecutive_same_failures, last_failure_reason, next_due_at, fast_path_pin_json, updated_at)
       VALUES (${sqlLiteral(job.id)}, ${sqlLiteral(job.workspaceId)}, ${sqlLiteral(job.djinnId)},
               ${sqlLiteral(job.slug)}, ${sqlLiteral(job.title)}, ${sqlLiteral(job.triggerKind)},
               ${sqlLiteral(job.scheduleCron)}, ${sqlLiteral(job.checkCommand)}, ${sqlLiteral(job.isolationOverride)},
               ${sqlLiteral(job.readsUntrustedExt)}, ${sqlLiteral(job.paused)}, ${sqlLiteral(job.blockedReason)},
               ${sqlLiteral(job.consecutiveSameFailures)}, ${sqlLiteral(job.lastFailureReason)},
-              ${sqlLiteral(job.nextDueAt)}::TIMESTAMPTZ, now())
+              ${sqlLiteral(job.nextDueAt)}::TIMESTAMPTZ, ${fastPathSql}, now())
       ON CONFLICT (id) DO UPDATE SET
         djinn_id = EXCLUDED.djinn_id,
         slug = EXCLUDED.slug,
@@ -915,6 +1060,7 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
         consecutive_same_failures = EXCLUDED.consecutive_same_failures,
         last_failure_reason = EXCLUDED.last_failure_reason,
         next_due_at = EXCLUDED.next_due_at,
+        fast_path_pin_json = EXCLUDED.fast_path_pin_json,
         updated_at = now();
     `);
     return this.cache.upsertJob(job);
@@ -931,23 +1077,33 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
   createRun(run: RunRecord): RunRecord {
     const existing = this.cache.findRunByIdempotencyKey(run.idempotencyKey);
     if (existing !== null) return existing;
+    const attempt = run.attempt ?? 1;
+    const runStartSha = run.runStartSha ?? null;
+    const pinnedImageDigest = run.pinnedImageDigest ?? null;
+    const parentRunId = run.parentRunId ?? null;
+    const forkFromTurn = run.forkFromTurn ?? null;
+    const workerReportedCostUsd = run.workerReportedCostUsd ?? 0;
+    const trustLabel = run.trustLabel ?? "untrusted_internal";
+    const taintSourceEventIds = run.taintSourceEventIds ?? [];
     this.driver.exec(`
       INSERT INTO runs (id, workspace_id, djinn_id, job_id, worker_id, idempotency_key, status,
-                        isolation, branch_ref, commit_sha, failure_reason, cost_usd, created_at, finished_at)
+                        isolation, branch_ref, commit_sha, failure_reason, cost_usd, created_at, finished_at,
+                        attempt, run_start_sha, pinned_image_digest, parent_run_id, fork_from_turn,
+                        worker_reported_cost_usd, trust_label, taint_source_event_ids)
       VALUES (${sqlLiteral(run.id)}, ${sqlLiteral(run.workspaceId)}, ${sqlLiteral(run.djinnId)},
               ${sqlLiteral(run.jobId)}, ${sqlLiteral(run.workerId)}, ${sqlLiteral(run.idempotencyKey)},
               ${sqlLiteral(run.status)}, ${sqlLiteral(run.isolation)}, ${sqlLiteral(run.branchRef)},
               ${sqlLiteral(run.commitSha)}, ${sqlLiteral(run.failureReason)}, ${sqlLiteral(run.costUsd)},
-              ${sqlLiteral(run.createdAt)}::TIMESTAMPTZ, ${sqlLiteral(run.finishedAt)}::TIMESTAMPTZ)
+              ${sqlLiteral(run.createdAt)}::TIMESTAMPTZ, ${sqlLiteral(run.finishedAt)}::TIMESTAMPTZ,
+              ${sqlLiteral(attempt)}, ${sqlLiteral(runStartSha)}, ${sqlLiteral(pinnedImageDigest)},
+              ${sqlLiteral(parentRunId)}, ${sqlLiteral(forkFromTurn)},
+              ${sqlLiteral(workerReportedCostUsd)}, ${sqlLiteral(trustLabel)}, ${sqlTextArray(taintSourceEventIds)})
       ON CONFLICT (idempotency_key) DO NOTHING;
     `);
     return this.cache.createRun(run);
   }
 
-  updateRun(
-    id: string,
-    patch: Partial<Pick<RunRecord, "workerId" | "status" | "branchRef" | "commitSha" | "failureReason" | "costUsd" | "finishedAt">>,
-  ): RunRecord | null {
+  updateRun(id: string, patch: RunUpdatePatch): RunRecord | null {
     const current = this.cache.getRun(id);
     if (current === null) return null;
     const next: RunRecord = { ...current, ...patch };
@@ -959,10 +1115,34 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
         commit_sha = ${sqlLiteral(next.commitSha)},
         failure_reason = ${sqlLiteral(next.failureReason)},
         cost_usd = ${sqlLiteral(next.costUsd)},
-        finished_at = ${sqlLiteral(next.finishedAt)}::TIMESTAMPTZ
+        finished_at = ${sqlLiteral(next.finishedAt)}::TIMESTAMPTZ,
+        attempt = ${sqlLiteral(next.attempt ?? 1)},
+        run_start_sha = ${sqlLiteral(next.runStartSha ?? null)},
+        pinned_image_digest = ${sqlLiteral(next.pinnedImageDigest ?? null)},
+        worker_reported_cost_usd = ${sqlLiteral(next.workerReportedCostUsd ?? 0)},
+        trust_label = ${sqlLiteral(next.trustLabel ?? "untrusted_internal")},
+        taint_source_event_ids = ${sqlTextArray(next.taintSourceEventIds ?? [])}
       WHERE id = ${sqlLiteral(id)};
     `);
     return this.cache.updateRun(id, patch);
+  }
+
+  addRunCost(runId: string, deltaUsd: number): RunRecord | null {
+    if (!Number.isFinite(deltaUsd) || deltaUsd < 0) {
+      throw new Error("deltaUsd must be a non-negative finite number");
+    }
+    const current = this.cache.getRun(runId);
+    if (current === null) return null;
+    const returned = this.driver.queryJsonValue(`
+      UPDATE runs
+      SET cost_usd = cost_usd + ${sqlLiteral(deltaUsd)}
+      WHERE id = ${sqlLiteral(runId)}
+      RETURNING json_build_object('cost_usd', cost_usd::double precision)::text;
+    `);
+    if (isJsonRecord(returned) && isFiniteNumber(returned.cost_usd)) {
+      return this.cache.updateRun(runId, { costUsd: returned.cost_usd });
+    }
+    return this.cache.addRunCost(runId, deltaUsd);
   }
 
   getRun(id: string): RunRecord | null {
@@ -1012,21 +1192,25 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
   createApproval(approval: ApprovalRecord): ApprovalRecord {
     this.driver.exec(`
       INSERT INTO approvals (id, workspace_id, djinn_id, run_id, capability, summary, status,
-                             resolved_by, resolved_via, resolution_note, trusted_event_id, created_at, resolved_at)
+                             resolved_by, resolved_via, resolution_note, trusted_event_id, created_at, resolved_at,
+                             attempt, payload_sha256, method, target_url, credential_label,
+                             source_event_ids, expires_at, consumed_at)
       VALUES (${sqlLiteral(approval.id)}, ${sqlLiteral(approval.workspaceId)}, ${sqlLiteral(approval.djinnId)},
               ${sqlLiteral(approval.runId)}, ${sqlLiteral(approval.capability)}, ${sqlLiteral(approval.summary)},
               ${sqlLiteral(approval.status)}, ${sqlLiteral(approval.resolvedBy)}, ${sqlLiteral(approval.resolvedVia)},
               ${sqlLiteral(approval.resolutionNote)}, ${sqlLiteral(approval.trustedEventId)},
-              ${sqlLiteral(approval.createdAt)}::TIMESTAMPTZ, ${sqlLiteral(approval.resolvedAt)}::TIMESTAMPTZ)
+              ${sqlLiteral(approval.createdAt)}::TIMESTAMPTZ, ${sqlLiteral(approval.resolvedAt)}::TIMESTAMPTZ,
+              ${sqlLiteral(approval.attempt ?? 1)}, ${sqlLiteral(approval.payloadSha256 ?? null)},
+              ${sqlLiteral(approval.method ?? null)}, ${sqlLiteral(approval.targetUrl ?? null)},
+              ${sqlLiteral(approval.credentialLabel ?? null)}, ${sqlTextArray(approval.sourceEventIds ?? [])},
+              ${sqlLiteral(approval.expiresAt ?? null)}::TIMESTAMPTZ,
+              ${sqlLiteral(approval.consumedAt ?? null)}::TIMESTAMPTZ)
       ON CONFLICT (id) DO NOTHING;
     `);
     return this.cache.createApproval(approval);
   }
 
-  updateApproval(
-    id: string,
-    patch: Partial<Pick<ApprovalRecord, "status" | "resolvedBy" | "resolvedVia" | "resolutionNote" | "trustedEventId" | "resolvedAt">>,
-  ): ApprovalRecord | null {
+  updateApproval(id: string, patch: ApprovalUpdatePatch): ApprovalRecord | null {
     const current = this.cache.getApproval(id);
     if (current === null) return null;
     const next: ApprovalRecord = { ...current, ...patch };
@@ -1037,10 +1221,45 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
         resolved_via = ${sqlLiteral(next.resolvedVia)},
         resolution_note = ${sqlLiteral(next.resolutionNote)},
         trusted_event_id = ${sqlLiteral(next.trustedEventId)},
-        resolved_at = ${sqlLiteral(next.resolvedAt)}::TIMESTAMPTZ
+        resolved_at = ${sqlLiteral(next.resolvedAt)}::TIMESTAMPTZ,
+        consumed_at = ${sqlLiteral(next.consumedAt ?? null)}::TIMESTAMPTZ
       WHERE id = ${sqlLiteral(id)};
     `);
     return this.cache.updateApproval(id, patch);
+  }
+
+  consumeApprovalOnce(approvalId: string, nowIso: string): ApprovalRecord | null {
+    const current = this.cache.getApproval(approvalId);
+    if (current === null) return null;
+    if (current.status !== "approved") return null;
+    if ((current.consumedAt ?? null) !== null) return null;
+    if (current.expiresAt !== undefined && current.expiresAt !== null) {
+      const expiresMs = Date.parse(current.expiresAt);
+      const nowMs = Date.parse(nowIso);
+      if (!Number.isNaN(expiresMs) && !Number.isNaN(nowMs) && nowMs > expiresMs) {
+        return null;
+      }
+    }
+    const returned = this.driver.queryJsonValue(`
+      WITH updated AS (
+        UPDATE approvals
+        SET consumed_at = ${sqlLiteral(nowIso)}::TIMESTAMPTZ
+        WHERE id = ${sqlLiteral(approvalId)}
+          AND status = 'approved'
+          AND consumed_at IS NULL
+          AND (expires_at IS NULL OR expires_at >= ${sqlLiteral(nowIso)}::TIMESTAMPTZ)
+        RETURNING consumed_at
+      )
+      SELECT json_build_object(
+        'consumed', EXISTS(SELECT 1 FROM updated),
+        'consumed_at', (SELECT consumed_at FROM updated LIMIT 1)
+      )::text;
+    `);
+    if (!isJsonRecord(returned) || returned.consumed !== true) {
+      return null;
+    }
+    const consumedAt = isString(returned.consumed_at) ? returned.consumed_at : nowIso;
+    return this.cache.consumeApprovalOnce(approvalId, consumedAt);
   }
 
   getApproval(id: string): ApprovalRecord | null {
@@ -1049,6 +1268,78 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
 
   listApprovals(workspaceId?: string): readonly ApprovalRecord[] {
     return this.cache.listApprovals(workspaceId);
+  }
+
+  appendJournalEntry(entry: RunJournalRecord): RunJournalRecord {
+    const duplicate = this.cache
+      .listJournalEntries(entry.runId, entry.attempt)
+      .some((item) => item.turnIndex === entry.turnIndex);
+    if (duplicate) {
+      throw new Error(
+        `run journal entry already exists for run ${entry.runId} attempt ${String(entry.attempt)} turn ${String(entry.turnIndex)}`,
+      );
+    }
+    this.driver.exec(`
+      INSERT INTO run_journal (id, run_id, workspace_id, attempt, turn_index, trust_label,
+                               source_event_ids, wip_commit_sha, bundle_blob_id, cassette_blob_id,
+                               encrypted_exchange_json, cost_usd, created_at)
+      VALUES (${sqlLiteral(entry.id)}, ${sqlLiteral(entry.runId)}, ${sqlLiteral(entry.workspaceId)},
+              ${sqlLiteral(entry.attempt)}, ${sqlLiteral(entry.turnIndex)}, ${sqlLiteral(entry.trustLabel)},
+              ${sqlTextArray(entry.sourceEventIds)}, ${sqlLiteral(entry.wipCommitSha)},
+              ${sqlLiteral(entry.bundleBlobId)}, ${sqlLiteral(entry.cassetteBlobId)},
+              ${sqlJsonb(entry.encryptedExchangeJson)}, ${sqlLiteral(entry.costUsd)},
+              ${sqlLiteral(entry.createdAt)}::TIMESTAMPTZ);
+    `);
+    return this.cache.appendJournalEntry(entry);
+  }
+
+  listJournalEntries(runId: string, attempt?: number): readonly RunJournalRecord[] {
+    return this.cache.listJournalEntries(runId, attempt);
+  }
+
+  putRunBlob(blob: RunBlobRecord): RunBlobRecord {
+    this.driver.exec(`
+      INSERT INTO run_blobs (id, workspace_id, run_id, attempt, turn_index, blob_kind,
+                             sha256, byte_length, encrypted_blob_json, created_at)
+      VALUES (${sqlLiteral(blob.id)}, ${sqlLiteral(blob.workspaceId)}, ${sqlLiteral(blob.runId)},
+              ${sqlLiteral(blob.attempt)}, ${sqlLiteral(blob.turnIndex)}, ${sqlLiteral(blob.blobKind)},
+              ${sqlLiteral(blob.sha256)}, ${sqlLiteral(blob.byteLength)},
+              ${sqlJsonb(blob.encryptedBlobJson)}, ${sqlLiteral(blob.createdAt)}::TIMESTAMPTZ)
+      ON CONFLICT (id) DO UPDATE SET
+        sha256 = EXCLUDED.sha256,
+        byte_length = EXCLUDED.byte_length,
+        encrypted_blob_json = EXCLUDED.encrypted_blob_json;
+    `);
+    return this.cache.putRunBlob(blob);
+  }
+
+  getRunBlob(blobId: string): RunBlobRecord | null {
+    return this.cache.getRunBlob(blobId);
+  }
+
+  upsertPasskeyCredential(cred: PasskeyCredentialRecord): PasskeyCredentialRecord {
+    this.driver.exec(`
+      INSERT INTO webauthn_credentials (id, label, rp_id, algorithm, public_key_pem, sign_count, created_at, last_used_at)
+      VALUES (${sqlLiteral(cred.id)}, ${sqlLiteral(cred.label)}, ${sqlLiteral(cred.rpId)},
+              ${sqlLiteral(cred.algorithm)}, ${sqlLiteral(cred.publicKeyPem)}, ${sqlLiteral(cred.signCount)},
+              ${sqlLiteral(cred.createdAt)}::TIMESTAMPTZ, ${sqlLiteral(cred.lastUsedAt)}::TIMESTAMPTZ)
+      ON CONFLICT (id) DO UPDATE SET
+        label = EXCLUDED.label,
+        rp_id = EXCLUDED.rp_id,
+        algorithm = EXCLUDED.algorithm,
+        public_key_pem = EXCLUDED.public_key_pem,
+        sign_count = EXCLUDED.sign_count,
+        last_used_at = EXCLUDED.last_used_at;
+    `);
+    return this.cache.upsertPasskeyCredential(cred);
+  }
+
+  getPasskeyCredential(id: string): PasskeyCredentialRecord | null {
+    return this.cache.getPasskeyCredential(id);
+  }
+
+  listPasskeyCredentials(): readonly PasskeyCredentialRecord[] {
+    return this.cache.listPasskeyCredentials();
   }
 
   addApiToken(token: ApiTokenRecord): ApiTokenRecord {
@@ -1147,11 +1438,12 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
     }
     const createdAt = input.createdAt ?? new Date().toISOString();
     const eventId = `ev_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+    const trustLabel = defaultTrustLabelForZone(input.zone, input.trustLabel);
     const returned = this.driver.queryJsonValue(`
-      INSERT INTO events (event_id, workspace_id, djinn_id, run_id, kind, zone, source_event_ids, payload_json, created_at)
+      INSERT INTO events (event_id, workspace_id, djinn_id, run_id, kind, zone, trust_label, source_event_ids, payload_json, created_at)
       VALUES (${sqlLiteral(eventId)}, ${sqlLiteral(input.workspaceId)}, ${sqlLiteral(input.djinnId)},
               ${sqlLiteral(input.runId)}, ${sqlLiteral(input.kind)}, ${sqlLiteral(input.zone)},
-              ${sqlTextArray(input.sourceEventIds)}, ${sqlJsonb(input.payload)},
+              ${sqlLiteral(trustLabel)}, ${sqlTextArray(input.sourceEventIds)}, ${sqlJsonb(input.payload)},
               ${sqlLiteral(createdAt)}::TIMESTAMPTZ)
       RETURNING json_build_object('seq', seq)::text;
     `);
@@ -1164,6 +1456,8 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
       run_id: input.runId,
       kind: input.kind,
       zone: input.zone,
+      trust_label: trustLabel,
+      trustLabel,
       source_event_ids: [...input.sourceEventIds],
       payload: input.payload,
       created_at: createdAt,

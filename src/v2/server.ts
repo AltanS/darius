@@ -21,6 +21,7 @@ import { McpEventsHub } from "./control-plane/mcp-events-hub.ts";
 import { ProviderModelCatalogCache } from "./control-plane/model-catalog.ts";
 import { tickDueJobs } from "./control-plane/scheduler.ts";
 import { MemoryControlPlaneStore, type ControlPlaneStore } from "./control-plane/store.ts";
+import type { PasskeyVerifier } from "./control-plane/webauthn.ts";
 import { WorkerHub, type WorkerSocket } from "./control-plane/worker-hub.ts";
 
 const WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -122,6 +123,10 @@ export interface StartControlPlaneOptions {
   readonly requireWorkerAuth?: boolean;
   readonly tickIntervalMs?: number;
   readonly providerFactory?: (input: DjinnProviderFactoryInput) => PiModelProvider;
+  readonly passkeyVerifier?: PasskeyVerifier;
+  readonly passkeyBootstrapSecret?: string | null;
+  readonly bayWriteFetchFn?: typeof fetch;
+  readonly bayWriteAllowedDomains?: readonly string[];
 }
 
 export interface RunningControlPlane {
@@ -178,6 +183,16 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
     onApprovalResolved: (resolved) => {
       workerHub.notifyApprovalResolved(resolved);
     },
+    onRunTaintSealed: (sealed) => {
+      workerHub.sendTaintSealed(sealed);
+    },
+    onThawRun: (thaw) => {
+      workerHub.thawRun(thaw);
+    },
+    passkeyVerifier: opts.passkeyVerifier,
+    passkeyBootstrapSecret: opts.passkeyBootstrapSecret,
+    bayWriteFetchFn: opts.bayWriteFetchFn,
+    bayWriteAllowedDomains: opts.bayWriteAllowedDomains,
   });
 
   const server = createServer(handler);
@@ -188,6 +203,16 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
     const wsKey = isString(req.headers["sec-websocket-key"]) ? req.headers["sec-websocket-key"] : null;
     if (path !== "/v2/ws/worker" || wsKey === null) {
       socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    const rawSecFetchSite = req.headers["sec-fetch-site"];
+    const isCrossSiteFetch =
+      (isString(rawSecFetchSite) && rawSecFetchSite.trim().toLowerCase() === "cross-site") ||
+      (Array.isArray(rawSecFetchSite) &&
+        rawSecFetchSite.some((value) => value.trim().toLowerCase() === "cross-site"));
+    if (req.headers.origin !== undefined || isCrossSiteFetch) {
+      socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       socket.destroy();
       return;
     }
@@ -215,8 +240,8 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
   });
 
   const tickTimer = setInterval(() => {
-    const queued = tickDueJobs(store);
-    for (const run of queued) workerHub.dispatchRun(run);
+    tickDueJobs(store);
+    workerHub.dispatchQueuedRuns();
     workerHub.pruneStaleWorkers();
   }, opts.tickIntervalMs ?? 15_000);
   tickTimer.unref();

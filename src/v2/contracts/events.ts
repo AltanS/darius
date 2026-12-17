@@ -7,6 +7,7 @@ import type { JsonRecord, ParseResult } from "./json.ts";
 import { err, isJsonRecord, isNonEmptyString, isString, ok, parseJsonRecord, readStringArray } from "./json.ts";
 
 export type TrustZone = "trusted" | "untrusted";
+export type TrustLabel = "trusted" | "untrusted_internal" | "untrusted_external";
 export type DjinnRole = "master" | "task";
 export type DjinnStatus = "idle" | "running" | "waiting_human" | "blocked" | "completed" | "failed" | "cancelled";
 export type CandleState = "lit" | "answered" | "accepted" | "out";
@@ -29,10 +30,14 @@ export type EventKind =
   | "approval.requested"
   | "approval.resolved"
   | "operator.ruling"
-  | "workspace.contract_event";
+  | "workspace.contract_event"
+  | "jit.deopt"
+  | "run.checkpointed"
+  | "run.forked";
 
 const TRUST_ZONES: ReadonlySet<string> = new Set<TrustZone>(["trusted", "untrusted"]);
-const EVENT_KINDS: ReadonlySet<string> = new Set<EventKind>([
+const TRUST_LABELS: ReadonlySet<string> = new Set<TrustLabel>(["trusted", "untrusted_internal", "untrusted_external"]);
+export const EVENT_KINDS: ReadonlySet<string> = new Set<EventKind>([
   "djinn.turn",
   "djinn.tool_call",
   "djinn.message",
@@ -48,6 +53,9 @@ const EVENT_KINDS: ReadonlySet<string> = new Set<EventKind>([
   "approval.resolved",
   "operator.ruling",
   "workspace.contract_event",
+  "jit.deopt",
+  "run.checkpointed",
+  "run.forked",
 ]);
 
 export interface ImmutableEvent {
@@ -57,6 +65,7 @@ export interface ImmutableEvent {
   readonly run_id: string | null;
   readonly kind: EventKind;
   readonly zone: TrustZone;
+  readonly trust_label?: TrustLabel;
   readonly source_event_ids: readonly string[];
   readonly payload: JsonRecord;
   readonly created_at: string;
@@ -64,6 +73,15 @@ export interface ImmutableEvent {
 
 export function isTrustZone(value: string): value is TrustZone {
   return TRUST_ZONES.has(value);
+}
+
+export function isTrustLabel(value: string): value is TrustLabel {
+  return TRUST_LABELS.has(value);
+}
+
+/** Map a three-level trust label down to the two-zone storage trust zone. */
+export function trustLabelToZone(label: TrustLabel): TrustZone {
+  return label === "trusted" ? "trusted" : "untrusted";
 }
 
 export function isEventKind(value: string): value is EventKind {
@@ -83,6 +101,19 @@ export function parseImmutableEventJson(raw: string): ParseResult<ImmutableEvent
   return parseImmutableEventRecord(rec.value);
 }
 
+interface MutableImmutableEvent {
+  event_id: string;
+  workspace_id: string;
+  djinn_id: string | null;
+  run_id: string | null;
+  kind: EventKind;
+  zone: TrustZone;
+  trust_label?: TrustLabel;
+  source_event_ids: readonly string[];
+  payload: JsonRecord;
+  created_at: string;
+}
+
 /** Parse and validate an immutable event envelope from a JSON record. */
 export function parseImmutableEventRecord(record: JsonRecord): ParseResult<ImmutableEvent> {
   if (!isNonEmptyString(record.event_id)) return err("event_id must be a non-empty string");
@@ -100,6 +131,14 @@ export function parseImmutableEventRecord(record: JsonRecord): ParseResult<Immut
   if (!isString(record.kind) || !isEventKind(record.kind)) return err("kind is not a valid EventKind");
   if (!isString(record.zone) || !isTrustZone(record.zone)) return err("zone must be 'trusted' or 'untrusted'");
 
+  let trustLabel: TrustLabel | undefined;
+  if (record.trust_label !== undefined) {
+    if (!isString(record.trust_label) || !isTrustLabel(record.trust_label)) {
+      return err("trust_label must be 'trusted', 'untrusted_internal', or 'untrusted_external'");
+    }
+    trustLabel = record.trust_label;
+  }
+
   const sources = readStringArray(record.source_event_ids);
   if (sources === null) return err("source_event_ids must be an array of strings");
 
@@ -108,7 +147,7 @@ export function parseImmutableEventRecord(record: JsonRecord): ParseResult<Immut
     return err("created_at must be an ISO timestamp string");
   }
 
-  return ok({
+  const parsed: MutableImmutableEvent = {
     event_id: record.event_id,
     workspace_id: record.workspace_id,
     djinn_id: djinnRaw ?? null,
@@ -118,5 +157,9 @@ export function parseImmutableEventRecord(record: JsonRecord): ParseResult<Immut
     source_event_ids: sources,
     payload: record.payload,
     created_at: record.created_at,
-  });
+  };
+  if (trustLabel !== undefined) {
+    parsed.trust_label = trustLabel;
+  }
+  return ok(parsed);
 }

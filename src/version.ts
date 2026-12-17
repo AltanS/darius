@@ -1,2 +1,2 @@
 /** Kept in step with package.json and CHANGELOG.md by scripts/check-version.sh. */
-export const VERSION = "0.172.2";
+export const VERSION = "0.173.0";

@@ -18,6 +18,27 @@ export interface ControlPlaneEnvConfig {
   readonly port: number;
   readonly databaseUrl: string | null;
   readonly authConfig: AuthConfig;
+  readonly passkeyBootstrapSecret?: string | null;
+  readonly bayWriteAllowedDomains?: readonly string[];
+}
+
+interface MutableControlPlaneEnvConfig {
+  host: string;
+  port: number;
+  databaseUrl: string | null;
+  authConfig: AuthConfig;
+  passkeyBootstrapSecret?: string | null;
+  bayWriteAllowedDomains?: readonly string[];
+}
+
+interface MutableAuthConfig {
+  proxyIps: readonly string[];
+  allowedHosts: readonly string[];
+  allowedDevices: readonly string[];
+  approverDevices?: readonly string[];
+  requirePasskeyForApprove?: boolean;
+  webauthnRpId?: string | null;
+  vaultMasterKeyHex: string | null;
 }
 
 function splitCsv(raw: string | undefined): readonly string[] {
@@ -41,8 +62,14 @@ export function parseControlPlaneEnv(env: Readonly<Record<string, string | undef
   const proxyIps = splitCsv(env.PROXY_IPS);
   const allowedHosts = splitCsv(env.ALLOWED_HOSTS);
   const allowedDevices = splitCsv(env.ALLOWED_DEVICES);
+  const approverDevices = splitCsv(env.APPROVER_DEVICES);
+  const rawRequirePasskey = env.REQUIRE_PASSKEY_APPROVE?.trim() ?? "";
+  const rawWebauthnRpId = env.WEBAUTHN_RP_ID?.trim() ?? "";
   const rawVaultKey = env.VAULT_MASTER_KEY_HEX?.trim() ?? "";
   const vaultMasterKeyHex = rawVaultKey.length > 0 ? rawVaultKey : null;
+  const rawPasskeyBoot = env.PASSKEY_BOOTSTRAP_SECRET?.trim() ?? "";
+  const passkeyBootstrapSecret = rawPasskeyBoot.length > 0 ? rawPasskeyBoot : null;
+  const bayWriteAllowedDomains = splitCsv(env.BAY_WRITE_ALLOWED_DOMAINS);
   const rawDb = env.DATABASE_URL?.trim() ?? "";
   const databaseUrl = rawDb.length > 0 ? rawDb : null;
 
@@ -56,17 +83,35 @@ export function parseControlPlaneEnv(env: Readonly<Record<string, string | undef
     if (allowedDevices.length === 0) throw new Error("ALLOWED_DEVICES is required in production");
   }
 
-  return {
+  const authConfig: MutableAuthConfig = {
+    proxyIps,
+    allowedHosts,
+    allowedDevices,
+    vaultMasterKeyHex,
+  };
+  if (approverDevices.length > 0) {
+    authConfig.approverDevices = approverDevices;
+  }
+  if (rawRequirePasskey.length > 0) {
+    authConfig.requirePasskeyForApprove = rawRequirePasskey === "1";
+  }
+  if (rawWebauthnRpId.length > 0) {
+    authConfig.webauthnRpId = rawWebauthnRpId;
+  }
+
+  const result: MutableControlPlaneEnvConfig = {
     host,
     port,
     databaseUrl,
-    authConfig: {
-      proxyIps,
-      allowedHosts,
-      allowedDevices,
-      vaultMasterKeyHex,
-    },
+    authConfig,
   };
+  if (passkeyBootstrapSecret !== null) {
+    result.passkeyBootstrapSecret = passkeyBootstrapSecret;
+  }
+  if (bayWriteAllowedDomains.length > 0) {
+    result.bayWriteAllowedDomains = bayWriteAllowedDomains;
+  }
+  return result;
 }
 
 async function runMain(): Promise<void> {
@@ -107,6 +152,8 @@ async function runMain(): Promise<void> {
     store,
     authConfig: cfg.authConfig,
     requireWorkerAuth: cfg.authConfig.allowedHosts.length > 0,
+    passkeyBootstrapSecret: cfg.passkeyBootstrapSecret,
+    bayWriteAllowedDomains: cfg.bayWriteAllowedDomains,
   });
 
   console.log(
