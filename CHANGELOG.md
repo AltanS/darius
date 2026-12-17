@@ -2,6 +2,14 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.173.3] - 2026-12-17
+
+Terminal UX: stop Bun from coloring `started run` notices red and stream live elapsed progress and masked run activity in interactive terminals during manual runs.
+
+### Fixed
+
+- **Non-red `started run` output and live interactive TTY progress (`src/cli/run-progress.ts`, `src/cli/run-due.ts`, `src/cli/order.ts`).** Replaced `console.error` (which Bun tints red in a terminal) with `process.stderr.write` for `darius run now`, `darius run resume`, `darius run follow-up`, and `darius order` start notices and stderr reports. In interactive TTY runs without `--json`, prints a positive green `✓ started run <id>` line followed by a live elapsed-time spinner and secret-masked tool, gate, and log activity stream, while keeping non-TTY and `--json` output byte-identical for `darius-web` and scripts.
+
 ## [0.173.2] - 2026-12-17
 
 Passkey enrollment and approval step-up UI in Lut Gholein `/v2/ui`, plus passkey revocation with anti-lockout protection so `REQUIRE_PASSKEY_APPROVE=1` can run end to end in the browser.

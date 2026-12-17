@@ -40,6 +40,7 @@ import { runDue, viewRun, DEFAULT_RUN_TIMEOUT_MS, type RunDueOptions } from "../
 import { deliverReport, skipAlerts, type BatchReport, type ReportScope } from "../runner/report.ts";
 import { errorMessage } from "../runtime.ts";
 import { NotFoundError, UsageError, type Command, type ParsedArgs } from "./registry.ts";
+import { createRunProgressSlot } from "./run-progress.ts";
 
 const EXIT_OK = 0;
 const EXIT_FAILED = 1;
@@ -314,6 +315,7 @@ export async function runNow(args: ParsedArgs): Promise<number> {
   const now: NonNullable<RunDueOptions["now"]> = {};
   const profile = stringFlag(args, "profile");
   if (profile !== undefined && profile !== "") now.profile = profile;
+  const progress = createRunProgressSlot();
   const options: RunDueOptions = {
     projects: [project],
     only: slug,
@@ -322,10 +324,23 @@ export async function runNow(args: ParsedArgs): Promise<number> {
     timeoutMs: timeoutFlag(args),
     now,
     onStarted: (run) => {
-      console.error(`${NOW_STARTED_PREFIX}${run} on ${hostId()}`);
+      progress.start({
+        prefix: NOW_STARTED_PREFIX,
+        run,
+        host: hostId(),
+        label: slug,
+        runDir: join(store.root, "runs", run),
+        isJson: args.json,
+      });
     },
   };
-  const { report, cfg } = await runDue(options);
+  let outcome: Awaited<ReturnType<typeof runDue>>;
+  try {
+    outcome = await runDue(options);
+  } finally {
+    progress.stop();
+  }
+  const { report, cfg } = outcome;
   await deliverReport(report, { webhook: cfg?.notify.webhook ?? "", isJson: args.json, scope: "all" });
   await alertBatch(report, "run now");
   for (const failure of report.errors) console.error(`darius run now: ${failure.project}: ${failure.error}`);
@@ -371,18 +386,33 @@ export async function runResume(args: ParsedArgs): Promise<number> {
   const doc = store.readItem<Ritual>("ritual", view.item.slice(RITUAL_PREFIX.length));
   const wrongHost = doc === null ? undefined : refuseWrongHost(args, { project: store, ledger, doc });
   if (wrongHost !== undefined) return wrongHost;
+  const slug = view.item.slice(RITUAL_PREFIX.length);
+  const progress = createRunProgressSlot();
   const options: RunDueOptions = {
     projects: [project],
-    only: view.item.slice(RITUAL_PREFIX.length),
+    only: slug,
     isDryRun: false,
     who: stringFlag(args, "who") ?? defaultWho(),
     timeoutMs: timeoutFlag(args),
     resume: { run },
     onStarted: (resumed) => {
-      console.error(`${RESUME_STARTED_PREFIX}${resumed} on ${hostId()}`);
+      progress.start({
+        prefix: RESUME_STARTED_PREFIX,
+        run: resumed,
+        host: hostId(),
+        label: slug,
+        runDir: join(store.root, "runs", resumed),
+        isJson: args.json,
+      });
     },
   };
-  const { report, cfg } = await runDue(options);
+  let outcome: Awaited<ReturnType<typeof runDue>>;
+  try {
+    outcome = await runDue(options);
+  } finally {
+    progress.stop();
+  }
+  const { report, cfg } = outcome;
   await deliverReport(report, { webhook: cfg?.notify.webhook ?? "", isJson: args.json, scope: "all" });
   await alertBatch(report, "run resume");
   for (const failure of report.errors) console.error(`darius run resume: ${failure.project}: ${failure.error}`);
@@ -408,7 +438,14 @@ async function drainOrders(store: Project, at: { run: string; who: string }): Pr
     { project: store.name, order, who: at.who },
     {
       onReport: async (report, cfg) => {
-        await deliverReport(report, { webhook: cfg?.notify.webhook ?? "", isJson: false, scope: "all", print: (line) => console.error(line) });
+        await deliverReport(report, {
+          webhook: cfg?.notify.webhook ?? "",
+          isJson: false,
+          scope: "all",
+          print: (line) => {
+            process.stderr.write(`${line}\n`);
+          },
+        });
         await alertBatch(report, "order work");
       },
     },
@@ -480,6 +517,7 @@ export async function runFollowUp(args: ParsedArgs, hooks: FollowUpHooks = {}): 
   if (doc === null) throw new UsageError(`run follow-up: no ritual '${slug}' in ${project}`);
   const wrongHost = refuseWrongHost(args, { project: store, ledger, doc });
   if (wrongHost !== undefined) return wrongHost;
+  const progress = createRunProgressSlot();
   const options: RunDueOptions = {
     projects: [project],
     only: slug,
@@ -488,7 +526,14 @@ export async function runFollowUp(args: ParsedArgs, hooks: FollowUpHooks = {}): 
     timeoutMs: timeoutFlag(args),
     followUp,
     onStarted: (run) => {
-      console.error(`${STARTED_PREFIX}${run} on ${hostId()}`);
+      progress.start({
+        prefix: STARTED_PREFIX,
+        run,
+        host: hostId(),
+        label: slug,
+        runDir: join(store.root, "runs", run),
+        isJson: args.json,
+      });
       hooks.onStarted?.(run);
     },
   };
@@ -497,7 +542,13 @@ export async function runFollowUp(args: ParsedArgs, hooks: FollowUpHooks = {}): 
     for (const line of plan.grants) console.log(`  ${line}`);
     if (plan.items.length > 0) console.log(`approved item(s): ${plan.items.join(", ")}`);
   }
-  const { report, cfg } = await runDue(options);
+  let outcome: Awaited<ReturnType<typeof runDue>>;
+  try {
+    outcome = await runDue(options);
+  } finally {
+    progress.stop();
+  }
+  const { report, cfg } = outcome;
   const target: Parameters<typeof deliverReport>[1] = { webhook: cfg?.notify.webhook ?? "", isJson: args.json, scope: "all" };
   if (hooks.print !== undefined) target.print = hooks.print;
   await deliverReport(report, target);

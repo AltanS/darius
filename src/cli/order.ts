@@ -9,6 +9,8 @@
  * the broker passes only `run hold` and `run complete`, so it fails there too.
  */
 
+import { join } from "node:path";
+
 import { defaultWho, readLedger } from "../core/ledger.ts";
 import type { JsonValue } from "../core/model.ts";
 import { listOrders, ORDER_CREATED, orderView, type OrderView } from "../core/orders.ts";
@@ -20,6 +22,7 @@ import { addOrder, closeOrder, continueOrder, workOrder, type OrderAct, type Ord
 import { deliverReport, FAILING_SKIPS } from "../runner/report.ts";
 import { alertBatch } from "./run-due.ts";
 import { NotFoundError, UsageError, type Command, type ParsedArgs } from "./registry.ts";
+import { createRunProgressSlot } from "./run-progress.ts";
 
 const VERBS = "add | continue | list | show | done | cancel | work";
 const EXIT_OK = 0;
@@ -63,22 +66,41 @@ function refuse(args: ParsedArgs, reason: string): number {
   return EXIT_FAILED;
 }
 
+interface WaitHooksHandle {
+  readonly hooks: OrderHooks;
+  readonly stop: () => void;
+}
+
 /** The hooks of a run in this process (`--wait`): the report goes to stderr, so stdout keeps the one answer. */
-function waitHooks(verb: string): OrderHooks {
+function waitHooks(verb: string, project: string, isJson: boolean): WaitHooksHandle {
+  const progress = createRunProgressSlot();
+  const store = openProject(project);
   return {
-    onReport: async (report, cfg) => {
-      await deliverReport(report, {
-        webhook: cfg?.notify.webhook ?? "",
-        isJson: false,
-        scope: "all",
-        print: (line) => {
-          console.error(line);
-        },
-      });
-      await alertBatch(report, `order ${verb}`);
+    hooks: {
+      onReport: async (report, cfg) => {
+        progress.stop();
+        await deliverReport(report, {
+          webhook: cfg?.notify.webhook ?? "",
+          isJson: false,
+          scope: "all",
+          print: (line) => {
+            process.stderr.write(`${line}\n`);
+          },
+        });
+        await alertBatch(report, `order ${verb}`);
+      },
+      onStarted: (run) => {
+        progress.start({
+          prefix: `darius order ${verb}: started run `,
+          run,
+          label: `order ${verb}`,
+          runDir: join(store.root, "runs", run),
+          isJson,
+        });
+      },
     },
-    onStarted: (run) => {
-      console.error(`darius order ${verb}: started run ${run}`);
+    stop: () => {
+      progress.stop();
     },
   };
 }
@@ -131,7 +153,12 @@ async function orderAdd(args: ParsedArgs): Promise<number> {
   const req: Parameters<typeof addOrder>[0] = { project, text, who: whoOf(args), isWait: args.flags.wait === true };
   const key = stringFlag(args, "key");
   if (key !== undefined) req.key = key;
-  return printAct(args, project, await addOrder(req, waitHooks("add")));
+  const wait = waitHooks("add", project, args.json);
+  try {
+    return printAct(args, project, await addOrder(req, wait.hooks));
+  } finally {
+    wait.stop();
+  }
 }
 
 async function orderContinue(args: ParsedArgs): Promise<number> {
@@ -141,7 +168,12 @@ async function orderContinue(args: ParsedArgs): Promise<number> {
   const req: Parameters<typeof continueOrder>[0] = { project, order, text, who: whoOf(args), isWait: args.flags.wait === true };
   const key = stringFlag(args, "key");
   if (key !== undefined) req.key = key;
-  return printAct(args, project, await continueOrder(req, waitHooks("continue")));
+  const wait = waitHooks("continue", project, args.json);
+  try {
+    return printAct(args, project, await continueOrder(req, wait.hooks));
+  } finally {
+    wait.stop();
+  }
 }
 
 function storeOf(name: string): Project {
@@ -222,16 +254,30 @@ function orderClose(args: ParsedArgs, why: "done" | "cancelled"): number {
 async function orderWork(args: ParsedArgs): Promise<number> {
   const project = projectOf(args);
   const order = orderArg(args, "work");
+  const progress = createRunProgressSlot();
+  const store = openProject(project);
   const hooks: OrderHooks = {
     onReport: async (report, cfg) => {
+      progress.stop();
       await deliverReport(report, { webhook: cfg?.notify.webhook ?? "", isJson: args.json, scope: "all" });
       await alertBatch(report, "order work");
     },
     onStarted: (run) => {
-      console.error(`darius order work: started run ${run}`);
+      progress.start({
+        prefix: "darius order work: started run ",
+        run,
+        label: `order ${order}`,
+        runDir: join(store.root, "runs", run),
+        isJson: args.json,
+      });
     },
   };
-  const result = await workOrder({ project, order, who: whoOf(args) }, hooks);
+  let result: Awaited<ReturnType<typeof workOrder>>;
+  try {
+    result = await workOrder({ project, order, who: whoOf(args) }, hooks);
+  } finally {
+    progress.stop();
+  }
   if (result.refused !== undefined) return refuse(args, result.refused);
   const failed = result.entries.some((entry) => entry.end === "failed" || FAILING_SKIPS.has(entry.reason ?? ""));
   return failed ? EXIT_FAILED : EXIT_OK;
