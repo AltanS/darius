@@ -115,6 +115,7 @@ import {
   renderWorkspaceHtml,
   resolveUiAsset,
   type DjinnThreadItem,
+  type PasskeyUiState,
   type WorkspaceStatsRow,
   type WorkspaceTab,
 } from "../web/dashboard-ui.ts";
@@ -734,6 +735,20 @@ function requireHumanApproval(input: RequireHumanApprovalInput): HumanApprovalRe
   return { ok: true, principal: upgraded };
 }
 
+function buildPasskeyUiState(
+  req: HttpRequestInput,
+  principal: AuthPrincipal,
+  deps: ControlPlaneDeps,
+): PasskeyUiState {
+  return {
+    requirePasskeyForApprove: deps.authConfig.requirePasskeyForApprove === true,
+    rpId: resolveWebAuthnRpId(deps, req),
+    bootstrapConfigured: isNonEmptyString(deps.passkeyBootstrapSecret),
+    canStepUp: principal.canStepUpWithPasskey !== false,
+    credentials: deps.store.listPasskeyCredentials(),
+  };
+}
+
 function handlePasskeyRoutes(
   req: HttpRequestInput,
   path: string,
@@ -744,7 +759,17 @@ function handlePasskeyRoutes(
     const denied = requireAuth(principal, "fleet.read", null);
     if (denied !== null) return denied;
     const credentials = deps.store.listPasskeyCredentials().map(serializePasskeyCredential);
-    return { status: 200, body: { ok: true, credentials } };
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        credentials,
+        requirePasskeyForApprove: deps.authConfig.requirePasskeyForApprove === true,
+        rpId: resolveWebAuthnRpId(deps, req),
+        bootstrapConfigured: isNonEmptyString(deps.passkeyBootstrapSecret),
+        canStepUp: principal.canStepUpWithPasskey !== false,
+      },
+    };
   }
 
   if (req.method === "POST" && path === "/v2/auth/passkeys/challenge") {
@@ -877,6 +902,44 @@ function handlePasskeyRoutes(
       lastUsedAt: null,
     });
     return { status: 201, body: { ok: true, credential: serializePasskeyCredential(saved) } };
+  }
+
+  const deletePasskeyMatch = /^\/v2\/auth\/passkeys\/([^/]+)$/u.exec(path);
+  if (req.method === "DELETE" && deletePasskeyMatch !== null) {
+    const credId = decodeURIComponent(deletePasskeyMatch[1] ?? "").trim();
+    const preDenied = requirePreStepUpAuth(principal, "policy.write", null, deps);
+    if (preDenied !== null) return preDenied;
+    if (credId.length === 0) return jsonError(400, "credential id is required");
+    const existing = deps.store.getPasskeyCredential(credId);
+    if (existing === null) return jsonError(404, `passkey credential not found: ${credId}`);
+    const parsed = req.body.trim().length === 0 ? null : parseJsonRecord(req.body);
+    if (parsed !== null && !parsed.ok) return jsonError(400, parsed.error);
+    const reqBodyRec: JsonRecord = parsed === null ? {} : parsed.value;
+    const approval = requireHumanApproval({
+      principal,
+      reqBodyRec,
+      operation: "policy.write",
+      workspaceId: null,
+      bindingFields: {
+        operation: "passkey.revoke",
+        credentialId: credId,
+      },
+      deps,
+      req,
+    });
+    if (!approval.ok) return approval.response;
+    const allCreds = deps.store.listPasskeyCredentials();
+    if (deps.authConfig.requirePasskeyForApprove === true && allCreds.length <= 1) {
+      return jsonError(
+        409,
+        "cannot revoke the last enrolled passkey while REQUIRE_PASSKEY_APPROVE is enabled; enroll a replacement passkey first",
+      );
+    }
+    const deleted = deps.store.deletePasskeyCredential(credId);
+    return {
+      status: deleted ? 200 : 404,
+      body: { ok: deleted, deleted, id: credId },
+    };
   }
 
   return null;
@@ -2818,6 +2881,7 @@ export async function handleControlPlaneRequest(
       overrides: deps.store.listModelOverrides(),
       workspaceStats,
       finder: buildFleetFinderPayload(workspaces, allMilestones),
+      passkeyState: buildPasskeyUiState(req, principal, deps),
     });
     return htmlResponse(html);
   }
@@ -2883,6 +2947,16 @@ export async function handleControlPlaneRequest(
     return htmlResponse(html);
   }
 
+  if (req.method === "GET" && path === "/v2/ui/settings/passkeys") {
+    const denied = requireAuth(principal, "dashboard.read", null);
+    if (denied !== null) return denied;
+    return {
+      status: 302,
+      body: { ok: true, redirect: "/v2/ui/settings/models#passkeys" },
+      headers: [{ name: "location", value: "/v2/ui/settings/models#passkeys" }],
+    };
+  }
+
   if (req.method === "GET" && path === "/v2/ui/settings/models") {
     const denied = requireAuth(principal, "dashboard.read", null);
     if (denied !== null) return denied;
@@ -2894,6 +2968,7 @@ export async function handleControlPlaneRequest(
       keys: deps.store.listWorkspaceKeys(),
       overrides: deps.store.listModelOverrides(),
       finder: buildFleetFinderPayload(workspaces, deps.store.listMilestones()),
+      passkeyState: buildPasskeyUiState(req, principal, deps),
     });
     return htmlResponse(html);
   }
@@ -2975,6 +3050,7 @@ export async function handleControlPlaneRequest(
       milestones,
       milestoneProgress,
       masterThread,
+      passkeyState: buildPasskeyUiState(req, principal, deps),
     });
     return htmlResponse(html);
   }

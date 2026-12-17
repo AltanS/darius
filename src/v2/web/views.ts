@@ -23,6 +23,7 @@ import type {
   WorklogThreadRecord,
   WorkspaceRecord,
 } from "../control-plane/store.ts";
+import type { PasskeyCredentialRecord } from "../control-plane/webauthn.ts";
 import type { MilestoneFinderResult } from "../tracker/finder.ts";
 import {
   escapeHtml,
@@ -44,9 +45,29 @@ import {
   toFinderEntries,
   type FinderPayloadEntry,
   type ShellFinderPayload,
+  type ShellPasskeyConfig,
   type UiDensity,
   type UiTheme,
 } from "./shell.ts";
+
+export interface PasskeyUiState {
+  readonly requirePasskeyForApprove: boolean;
+  readonly rpId: string;
+  readonly bootstrapConfigured: boolean;
+  readonly canStepUp: boolean;
+  readonly credentials: readonly PasskeyCredentialRecord[];
+}
+
+function toShellPasskeyConfig(state?: PasskeyUiState): ShellPasskeyConfig | undefined {
+  if (state === undefined) return undefined;
+  return {
+    requirePasskeyForApprove: state.requirePasskeyForApprove,
+    rpId: state.rpId,
+    bootstrapConfigured: state.bootstrapConfigured,
+    canStepUp: state.canStepUp,
+    credentialIds: state.credentials.map((c) => c.id),
+  };
+}
 
 export interface UiPrefs {
   readonly theme?: UiTheme;
@@ -71,6 +92,7 @@ export interface FleetDashboardRenderOptions extends UiPrefs {
   readonly overrides?: readonly ModelOverrideRecord[];
   readonly workspaceStats?: readonly WorkspaceStatsRow[];
   readonly finder?: ShellFinderPayload;
+  readonly passkeyState?: PasskeyUiState;
 }
 
 export type WorkspaceTab = "overview" | "milestones" | "djinns" | "candles" | "memory";
@@ -98,6 +120,7 @@ export interface WorkspacePageRenderOptions extends UiPrefs {
   readonly milestones?: readonly MilestoneRecord[];
   readonly milestoneProgress?: ReadonlyMap<string, { readonly verified: number; readonly total: number }>;
   readonly masterThread?: readonly DjinnThreadItem[];
+  readonly passkeyState?: PasskeyUiState;
 }
 
 export interface MilestoneSpecDetail {
@@ -142,6 +165,7 @@ export interface ModelsKeysPageRenderOptions extends UiPrefs {
   readonly keys: readonly EncryptedWorkspaceKeyRecord[];
   readonly overrides: readonly ModelOverrideRecord[];
   readonly finder: ShellFinderPayload;
+  readonly passkeyState?: PasskeyUiState;
 }
 
 export interface MemoryPageRenderOptions extends UiPrefs {
@@ -193,12 +217,26 @@ function renderCandleAttention(candle: DashboardCandleSummary, wsSlugMap: Readon
   });
 }
 
-function renderApprovalAttention(approval: ApprovalRecord, wsSlugMap: ReadonlyMap<string, string>): string {
+function renderApprovalAttention(
+  approval: ApprovalRecord,
+  wsSlugMap: ReadonlyMap<string, string>,
+  requirePasskey = false,
+): string {
   const slug = wsSlugMap.get(approval.workspaceId) ?? approval.workspaceId;
-  const footHtml = `<div class="att-form" data-approval-box data-id="${escapeHtml(approval.id)}">
+  const payloadSha = approval.payloadSha256 ?? "";
+  const approveLabel = requirePasskey ? "Approve with Passkey" : "Approve";
+  const denyLabel = requirePasskey ? "Deny with Passkey" : "Deny";
+  const noteParts = [`Run ${approval.runId} · Djinn ${approval.djinnId}`];
+  if (approval.method !== undefined && approval.method !== null && approval.targetUrl !== undefined && approval.targetUrl !== null) {
+    noteParts.push(`${approval.method} ${approval.targetUrl}`);
+  }
+  if (payloadSha.length > 0) {
+    noteParts.push(`sha256:${payloadSha.slice(0, 12)}`);
+  }
+  const footHtml = `<div class="att-form" data-approval-box data-id="${escapeHtml(approval.id)}" data-ws="${escapeHtml(approval.workspaceId)}" data-payload-sha="${escapeHtml(payloadSha)}">
     <input type="text" name="note" placeholder="Optional note for this decision..." aria-label="Approval note">
-    <button type="button" class="act-btn" data-approval-decision="approved">Approve</button>
-    <button type="button" class="act-btn-danger" data-approval-decision="denied">Deny</button>
+    <button type="button" class="act-btn" data-approval-decision="approved">${approveLabel}</button>
+    <button type="button" class="act-btn-danger" data-approval-decision="denied">${denyLabel}</button>
     <div class="status-msg" data-msg></div>
   </div>`;
   return renderAttentionCard({
@@ -206,8 +244,8 @@ function renderApprovalAttention(approval: ApprovalRecord, wsSlugMap: ReadonlyMa
     stateHtml: renderStateMark("pending", "Approval"),
     subLabel: `${slug} · ${approval.capability}`,
     title: approval.summary,
-    note: `Run ${approval.runId} · Djinn ${approval.djinnId}`,
-    footSummary: "Approve or deny capability",
+    note: noteParts.join(" · "),
+    footSummary: requirePasskey ? "Approve or deny with Passkey" : "Approve or deny capability",
     footBodyHtml: footHtml,
   });
 }
@@ -454,9 +492,10 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
     workspaceCount: opts.workspaces.length,
   });
 
+  const requirePasskey = opts.passkeyState?.requirePasskeyForApprove === true;
   const attentionCards: string[] = [
     ...opts.snapshot.litCandles.map((c) => renderCandleAttention(c, wsSlugMap)),
-    ...pendingApprovals.map((a) => renderApprovalAttention(a, wsSlugMap)),
+    ...pendingApprovals.map((a) => renderApprovalAttention(a, wsSlugMap, requirePasskey)),
     ...waitingDjinns.map((d) => renderDjinnAttention(d, wsSlugMap)),
   ];
 
@@ -543,9 +582,19 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
   const keysList = opts.keys ?? [];
   const overridesList = opts.overrides ?? [];
   const providers = [...new Set(keysList.map((k) => k.provider))].toSorted();
+  const passkeyCount = opts.passkeyState?.credentials.length ?? 0;
+  const passkeyFactHtml =
+    opts.passkeyState === undefined
+      ? `<a href="/v2/ui/settings/models#passkeys">Manage passkeys</a>`
+      : opts.passkeyState.requirePasskeyForApprove
+        ? passkeyCount === 0
+          ? `<span class="mono">Required · 0 enrolled</span> · <a href="/v2/ui/settings/models#passkeys">Enroll first passkey</a>`
+          : `<span class="mono">Required · ${escapeHtml(plural(passkeyCount, "passkey", "passkeys"))}</span> · <a href="/v2/ui/settings/models#passkeys">Manage</a>`
+        : `<span class="muted">Optional (${escapeHtml(plural(passkeyCount, "passkey", "passkeys"))})</span> · <a href="/v2/ui/settings/models#passkeys">Manage</a>`;
   const globalFacts = renderFactsTable([
     { label: "State scope", valueHtml: "Global on Control Plane (shared across all allowed devices)" },
     { label: "Scheduler", valueHtml: `Central single-dispatch (${String(opts.jobs.length)} v2 jobs, no double-runs)` },
+    { label: "Passkeys", valueHtml: passkeyFactHtml },
     {
       label: "Vaulted keys",
       valueHtml:
@@ -601,6 +650,7 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
     workspaces: opts.workspaces,
     snapshot: opts.snapshot,
     finder: opts.finder ?? EMPTY_FINDER,
+    passkeyConfig: toShellPasskeyConfig(opts.passkeyState),
     theme: opts.theme,
     density: opts.density,
     mainHtml,
@@ -697,9 +747,10 @@ export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
 
   let bodyHtml = "";
   if (tab === "overview") {
+    const requirePasskey = opts.passkeyState?.requirePasskeyForApprove === true;
     const attention = [
       ...wsCandles.map((c) => renderCandleAttention(c, wsSlugMap)),
-      ...wsApprovals.map((a) => renderApprovalAttention(a, wsSlugMap)),
+      ...wsApprovals.map((a) => renderApprovalAttention(a, wsSlugMap, requirePasskey)),
       ...waitingDjinns.map((d) => renderDjinnAttention(d, wsSlugMap)),
     ];
     const needsHtml =
@@ -872,6 +923,7 @@ export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
     workspaces: opts.workspaces,
     snapshot: opts.snapshot,
     finder: shellFinder,
+    passkeyConfig: toShellPasskeyConfig(opts.passkeyState),
     theme: opts.theme,
     density: opts.density,
     mainHtml,
@@ -1150,14 +1202,104 @@ export function renderWorkersPageHtml(opts: WorkersPageRenderOptions): string {
   });
 }
 
+function renderPasskeysPanel(state?: PasskeyUiState): string {
+  const requirePasskey = state?.requirePasskeyForApprove === true;
+  const rpId = state?.rpId ?? "";
+  const bootstrapConfigured = state?.bootstrapConfigured === true;
+  const canStepUp = state?.canStepUp !== false;
+  const credentials = state?.credentials ?? [];
+  const lastProtected = requirePasskey && credentials.length <= 1;
+
+  const factsHtml = renderFactsTable([
+    {
+      label: "Enforcement",
+      valueHtml: requirePasskey
+        ? renderStateMark("ok", "Required (REQUIRE_PASSKEY_APPROVE=1)")
+        : renderStateMark("quiet", "Optional (REQUIRE_PASSKEY_APPROVE off)"),
+    },
+    { label: "Relying Party ID", valueHtml: `<span class="mono">${escapeHtml(rpId || "auto")}</span>` },
+    {
+      label: "This device",
+      valueHtml: canStepUp
+        ? `<span class="mono">Allowed to enroll and approve</span>`
+        : `<span class="muted">Read/order only (not in APPROVER_DEVICES)</span>`,
+    },
+    ...(credentials.length === 0
+      ? [
+          {
+            label: "Bootstrap secret",
+            valueHtml: bootstrapConfigured
+              ? `<span class="mono">Configured on server (ready for first enrollment)</span>`
+              : `<span class="muted">Not set (configure PASSKEY_BOOTSTRAP_SECRET on server)</span>`,
+          },
+        ]
+      : []),
+  ]);
+
+  const warningBanner =
+    requirePasskey && credentials.length === 0
+      ? `<div class="pk-notice" role="status"><strong>Action needed:</strong> Passkey approval step-up is active, and zero passkeys are enrolled yet. ${
+          bootstrapConfigured
+            ? "Enroll your first passkey below using your one-time bootstrap secret."
+            : "Set PASSKEY_BOOTSTRAP_SECRET on the Control Plane before enrolling your first passkey."
+        }</div>`
+      : "";
+
+  const credTable =
+    credentials.length === 0
+      ? renderEmptyState("lock", "No WebAuthn passkeys enrolled yet. Enroll your phone, laptop, or security key below.")
+      : `<div class="tbl-wrap mt-10"><table class="tbl tbl-cards">
+          <thead><tr><th>Label</th><th>Alg</th><th>Credential ID</th><th>Uses</th><th>Last used</th><th></th></tr></thead>
+          <tbody>${credentials
+            .map((cred) => {
+              const shortId = cred.id.length > 18 ? `${cred.id.slice(0, 14)}...` : cred.id;
+              const revokeBtn = lastProtected
+                ? `<button type="button" class="act-btn-quiet" disabled title="Enroll a replacement passkey before revoking your last passkey">Last key</button>`
+                : `<button type="button" class="act-btn-danger" data-revoke-passkey data-id="${escapeHtml(cred.id)}" data-label="${escapeHtml(cred.label)}">Revoke</button>`;
+              return `<tr>
+                <td class="cell-primary"><div class="cell-entity">${renderIcon("lock", 14, "ico")}${escapeHtml(cred.label)}</div></td>
+                <td data-label="Alg" class="mono small">${escapeHtml(cred.algorithm)}</td>
+                <td data-label="Credential" class="mono small muted" title="${escapeHtml(cred.id)}">${escapeHtml(shortId)}</td>
+                <td data-label="Uses" class="mono small">${String(cred.signCount)}</td>
+                <td data-label="Last used">${cred.lastUsedAt === null ? `<span class="muted small">never</span>` : renderRelTime(cred.lastUsedAt)}</td>
+                <td class="cell-actions">${revokeBtn}</td>
+              </tr>`;
+            })
+            .join("")}</tbody>
+        </table></div>`;
+
+  const bootstrapField =
+    credentials.length === 0
+      ? `<div class="field"><label for="pk-bootstrap">Bootstrap secret (first passkey only)</label><input id="pk-bootstrap" type="password" autocomplete="off" placeholder="Paste PASSKEY_BOOTSTRAP_SECRET"></div>`
+      : `<p class="small muted mt-0 mb-0">Adding another device requires confirmation from an already enrolled passkey.</p>`;
+
+  const enrollLabel = credentials.length === 0 ? "Enroll First Passkey" : "Enroll Additional Passkey";
+
+  return `<section class="panel" id="passkeys" data-passkeys-panel>
+    <div class="panel-head">
+      <h2 class="panel-title">${renderIcon("lock", 15, "ico")}Passkeys &amp; Approval Step-Up</h2>
+      <span class="panel-count">${escapeHtml(plural(credentials.length, "passkey", "passkeys"))}</span>
+    </div>
+    ${factsHtml}
+    ${warningBanner}
+    ${credTable}
+    <form id="passkey-enroll-form" class="form-grid mt-14" data-enrolled-count="${String(credentials.length)}">
+      <div class="field"><label for="pk-label">Passkey label</label><input id="pk-label" type="text" placeholder="Pixel 10a, Laptop TouchID, or YubiKey"></div>
+      ${bootstrapField}
+      <button type="submit" class="act-btn" id="pk-enroll-btn"${canStepUp ? "" : " disabled"}>${enrollLabel}</button>
+    </form>
+    <div class="status-msg" id="pk-msg"></div>
+  </section>`;
+}
+
 /** 6. Models & Keys (`/v2/ui/settings/models`). */
 export function renderModelsKeysPageHtml(opts: ModelsKeysPageRenderOptions): string {
   const wsSlugMap = buildWorkspaceSlugMap(opts.workspaces);
   const wsOptions =
-    `<option value="__global__">Global (all workspaces)</option>` +
+    `<option value="__global__" data-ws-id="">Global (all workspaces)</option>` +
     opts.workspaces
       .toSorted((a, b) => a.slug.localeCompare(b.slug))
-      .map((w) => `<option value="${escapeHtml(w.slug)}">${escapeHtml(w.displayName)} (${escapeHtml(w.slug)})</option>`)
+      .map((w) => `<option value="${escapeHtml(w.slug)}" data-ws-id="${escapeHtml(w.id)}">${escapeHtml(w.displayName)} (${escapeHtml(w.slug)})</option>`)
       .join("");
 
   const keysTable =
@@ -1192,7 +1334,7 @@ export function renderModelsKeysPageHtml(opts: ModelsKeysPageRenderOptions): str
                 <td data-label="Target" class="mono">${escapeHtml(o.toModel)}</td>
                 <td data-label="Scope" class="mono small">${escapeHtml(o.workspaceId === null ? "global" : wsSlug)}</td>
                 <td data-label="Approved by" class="mono small muted">${escapeHtml(o.approvedBy)}</td>
-                <td class="cell-actions"><button type="button" class="act-btn-danger" data-delete-override data-from="${escapeHtml(o.fromModel)}" data-ws="${escapeHtml(wsSlug)}" data-scope="${scope}">Remove</button></td>
+                <td class="cell-actions"><button type="button" class="act-btn-danger" data-delete-override data-from="${escapeHtml(o.fromModel)}" data-ws="${escapeHtml(wsSlug)}" data-ws-id="${escapeHtml(o.workspaceId ?? "")}" data-scope="${scope}">Remove</button></td>
               </tr>`;
             })
             .join("")}</tbody>
@@ -1228,6 +1370,8 @@ export function renderModelsKeysPageHtml(opts: ModelsKeysPageRenderOptions): str
       </div>
 
       <div class="board-col">
+        ${renderPasskeysPanel(opts.passkeyState)}
+
         <section class="panel">
           <div class="panel-head"><h2 class="panel-title">${renderIcon("key", 15, "ico")}Vaulted API Keys</h2></div>
           ${keysTable}
@@ -1269,6 +1413,7 @@ export function renderModelsKeysPageHtml(opts: ModelsKeysPageRenderOptions): str
     workspaces: opts.workspaces,
     snapshot: opts.snapshot,
     finder: opts.finder,
+    passkeyConfig: toShellPasskeyConfig(opts.passkeyState),
     theme: opts.theme,
     density: opts.density,
     mainHtml,

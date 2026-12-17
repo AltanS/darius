@@ -2,6 +2,15 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.173.2] - 2026-12-17
+
+Passkey enrollment and approval step-up UI in Lut Gholein `/v2/ui`, plus passkey revocation with anti-lockout protection so `REQUIRE_PASSKEY_APPROVE=1` can run end to end in the browser.
+
+### Added
+
+- **Lut Gholein `/v2/ui` passkey enrollment, management, and approval step-up (`src/v2/web/views.ts`, `src/v2/web/shell.ts`, `src/v2/web/client.ts`, `src/v2/web/styles.ts`, `src/v2/control-plane/http.ts`).** Added a Passkeys and Approval Step-Up panel at `/v2/ui/settings/models#passkeys` (with `/v2/ui/settings/passkeys` redirect and an Overview status link) supporting zero-dependency browser WebAuthn registration (`navigator.credentials.create` with SPKI DER-to-PEM extraction for ES256 and EdDSA), first-key bootstrap enrollment, existing-passkey authorization for additional devices, and automatic `navigator.credentials.get` approval step-up across pending approvals, Candle decisions, API key vault writes, model overrides, and passkey revocation.
+- **Passkey policy metadata and anti-lockout revocation (`src/v2/control-plane/http.ts`, `src/v2/control-plane/store.ts`, `src/v2/control-plane/pg-store.ts`).** Extended `GET /v2/auth/passkeys` with non-secret policy metadata (`requirePasskeyForApprove`, `rpId`, `bootstrapConfigured`, `canStepUp`) and added `DELETE /v2/auth/passkeys/:id` gated by `requireHumanApproval` (`passkey.revoke`) with a `409` anti-lockout guard refusing revocation of the last remaining passkey while `REQUIRE_PASSKEY_APPROVE=1`.
+
 ## [0.173.1] - 2026-12-17
 
 Skills and status freshness: teach v2 Control Plane and M4 capabilities in `darius --skill`, ship `darius-v2` and `darius-crystal-compiler` as managed procedure skills, and check or refresh skills from `darius console status`, `darius status`, and `darius update`.

@@ -30,6 +30,7 @@ export {
   type MilestoneSpecDetail,
   type MilestoneWorklogDetail,
   type ModelsKeysPageRenderOptions,
+  type PasskeyUiState,
   type WorkersPageRenderOptions,
   type WorkspacePageRenderOptions,
   type WorkspaceStatsRow,

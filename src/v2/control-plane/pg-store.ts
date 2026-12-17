@@ -1342,6 +1342,12 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
     return this.cache.listPasskeyCredentials();
   }
 
+  deletePasskeyCredential(id: string): boolean {
+    if (this.cache.getPasskeyCredential(id) === null) return false;
+    this.driver.exec(`DELETE FROM webauthn_credentials WHERE id = ${sqlLiteral(id)};`);
+    return this.cache.deletePasskeyCredential(id);
+  }
+
   addApiToken(token: ApiTokenRecord): ApiTokenRecord {
     if (token.scope === "approve" && !token.isHuman) {
       throw new Error("approve scope tokens must belong to a verified human operator");

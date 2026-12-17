@@ -178,6 +178,260 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
     return { status: res.status, ok: res.ok, json };
   };
 
+  // WebAuthn Passkey helpers (zero dependencies; ES256 and EdDSA)
+  const b64UrlToBytes = (b64u) => {
+    const clean = String(b64u || "").replaceAll("-", "+").replaceAll("_", "/");
+    const pad = clean.length % 4 === 0 ? "" : "=".repeat(4 - (clean.length % 4));
+    const bin = atob(clean + pad);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+    return out;
+  };
+
+  const bytesToB64Url = (input) => {
+    const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  };
+
+  const spkiDerToPem = (buf) => {
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+    const b64 = btoa(bin);
+    const lines = [];
+    for (let i = 0; i < b64.length; i += 64) lines.push(b64.slice(i, i + 64));
+    return "-----BEGIN PUBLIC KEY-----\\n" + lines.join("\\n") + "\\n-----END PUBLIC KEY-----\\n";
+  };
+
+  const coseAlgToName = (alg) => {
+    if (alg === -7) return "ES256";
+    if (alg === -8) return "EdDSA";
+    throw new Error("Unsupported passkey algorithm (COSE " + String(alg) + "); expected ES256 (-7) or EdDSA (-8).");
+  };
+
+  const ensureWebAuthnSupport = () => {
+    if (!window.isSecureContext) {
+      throw new Error("WebAuthn passkeys require HTTPS (or localhost).");
+    }
+    if (typeof window.PublicKeyCredential === "undefined" || !navigator.credentials) {
+      throw new Error("This browser does not support WebAuthn passkeys.");
+    }
+  };
+
+  let cachedPasskeyPolicy = null;
+  const passkeyConfigEl = document.getElementById("passkey-config");
+  if (passkeyConfigEl && passkeyConfigEl.textContent) {
+    try { cachedPasskeyPolicy = JSON.parse(passkeyConfigEl.textContent); } catch {}
+  }
+
+  const getPasskeyPolicy = async (forceRefresh) => {
+    if (!forceRefresh && cachedPasskeyPolicy) return cachedPasskeyPolicy;
+    const out = await apiJson("/v2/auth/passkeys", "GET");
+    if (!out.ok) {
+      throw new Error(out.json.error || ("Failed to load passkey policy (HTTP " + out.status + ")"));
+    }
+    const creds = Array.isArray(out.json.credentials) ? out.json.credentials : [];
+    cachedPasskeyPolicy = {
+      requirePasskeyForApprove: out.json.requirePasskeyForApprove === true,
+      rpId: out.json.rpId || window.location.hostname,
+      bootstrapConfigured: out.json.bootstrapConfigured === true,
+      canStepUp: out.json.canStepUp !== false,
+      credentialIds: creds.map((c) => c.id).filter(Boolean),
+    };
+    return cachedPasskeyPolicy;
+  };
+
+  const buildDescriptorList = (ids) => {
+    const list = [];
+    for (const id of ids || []) {
+      try {
+        const bytes = b64UrlToBytes(id);
+        if (bytes.length > 0) list.push({ type: "public-key", id: bytes });
+      } catch {}
+    }
+    return list;
+  };
+
+  const signPasskeyChallenge = async (purpose, bindingFields, policy) => {
+    ensureWebAuthnSupport();
+    const chRes = await apiJson("/v2/auth/passkeys/challenge", "POST", { purpose, bindingFields });
+    if (!chRes.ok || !chRes.json.challengeB64Url) {
+      throw new Error(chRes.json.error || ("Failed to request passkey challenge (HTTP " + chRes.status + ")"));
+    }
+    const allowCredentials = buildDescriptorList(policy.credentialIds);
+    const publicKey = {
+      challenge: b64UrlToBytes(chRes.json.challengeB64Url),
+      rpId: chRes.json.rpId || policy.rpId || window.location.hostname,
+      userVerification: "required",
+      timeout: 60000,
+    };
+    if (allowCredentials.length > 0) publicKey.allowCredentials = allowCredentials;
+    const assertion = await navigator.credentials.get({ publicKey });
+    if (!assertion || !assertion.response) {
+      throw new Error("Passkey verification was cancelled.");
+    }
+    return {
+      challengeB64Url: chRes.json.challengeB64Url,
+      expectedOrigin: window.location.origin,
+      passkeyAssertion: {
+        credentialId: assertion.id,
+        clientDataJsonB64Url: bytesToB64Url(assertion.response.clientDataJSON),
+        authenticatorDataB64Url: bytesToB64Url(assertion.response.authenticatorData),
+        signatureB64Url: bytesToB64Url(assertion.response.signature),
+      },
+    };
+  };
+
+  const withPasskeyStepUp = async (bindingFields, body, msgEl) => {
+    const policy = await getPasskeyPolicy(false);
+    if (!policy.requirePasskeyForApprove) return body;
+    if (!policy.canStepUp) {
+      throw new Error("This device is not permitted to step up with a passkey.");
+    }
+    if (!policy.credentialIds || policy.credentialIds.length === 0) {
+      throw new Error("No passkey enrolled yet. Enroll your first passkey under Models & Keys -> Passkeys.");
+    }
+    setMsg(msgEl, "Confirm with your passkey...", "");
+    const signed = await signPasskeyChallenge("approve", bindingFields, policy);
+    return { ...body, ...signed };
+  };
+
+  const selectedWsId = (selectEl) => {
+    if (!selectEl || selectEl.selectedIndex < 0) return null;
+    const opt = selectEl.options[selectEl.selectedIndex];
+    if (!opt) return null;
+    const raw = (opt.getAttribute("data-ws-id") || "").trim();
+    return raw.length > 0 ? raw : null;
+  };
+
+  // Passkey enrollment & revocation on /v2/ui/settings/models#passkeys
+  const passkeyEnrollForm = document.getElementById("passkey-enroll-form");
+  if (passkeyEnrollForm) {
+    passkeyEnrollForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const labelEl = document.getElementById("pk-label");
+      const bootstrapEl = document.getElementById("pk-bootstrap");
+      const submitBtn = document.getElementById("pk-enroll-btn");
+      const msg = document.getElementById("pk-msg");
+      const label = labelEl ? labelEl.value.trim() : "";
+      const bootstrapSecret = bootstrapEl ? bootstrapEl.value.trim() : "";
+      if (!label) { setMsg(msg, "Enter a label for this passkey (for example Pixel 10a or Laptop).", "err"); return; }
+
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        ensureWebAuthnSupport();
+        const policy = await getPasskeyPolicy(true);
+        const isFirst = policy.credentialIds.length === 0;
+        if (isFirst && !bootstrapSecret) {
+          throw new Error("Enter the server PASSKEY_BOOTSTRAP_SECRET to enroll your first passkey.");
+        }
+        setMsg(msg, "Requesting registration challenge...", "");
+        const createCh = await apiJson("/v2/auth/passkeys/challenge", "POST", {
+          purpose: "register",
+          bindingFields: { operation: "passkey.register.create", label },
+        });
+        if (!createCh.ok || !createCh.json.challengeB64Url) {
+          throw new Error(createCh.json.error || ("Challenge request failed (HTTP " + createCh.status + ")"));
+        }
+        const rpId = createCh.json.rpId || policy.rpId || window.location.hostname;
+        const userId = new Uint8Array(16);
+        crypto.getRandomValues(userId);
+        setMsg(msg, "Touch your authenticator to create the new passkey...", "");
+        const created = await navigator.credentials.create({
+          publicKey: {
+            challenge: b64UrlToBytes(createCh.json.challengeB64Url),
+            rp: { name: "darius", id: rpId },
+            user: { id: userId, name: "operator@" + rpId, displayName: "darius Operator" },
+            pubKeyCredParams: [
+              { type: "public-key", alg: -7 },
+              { type: "public-key", alg: -8 },
+            ],
+            authenticatorSelection: {
+              userVerification: "required",
+              residentKey: "preferred",
+            },
+            excludeCredentials: buildDescriptorList(policy.credentialIds),
+            attestation: "none",
+            timeout: 60000,
+          },
+        });
+        if (!created || !created.response) {
+          throw new Error("Passkey creation was cancelled.");
+        }
+        if (typeof created.response.getPublicKey !== "function" || typeof created.response.getPublicKeyAlgorithm !== "function") {
+          throw new Error("This browser does not expose SPKI public keys from WebAuthn registration.");
+        }
+        const spki = created.response.getPublicKey();
+        if (!spki) {
+          throw new Error("Authenticator did not return a public key.");
+        }
+        const algorithm = coseAlgToName(created.response.getPublicKeyAlgorithm());
+        const publicKeyPem = spkiDerToPem(spki);
+        const payload = {
+          id: created.id,
+          label,
+          algorithm,
+          publicKeyPem,
+        };
+        if (isFirst) {
+          payload.bootstrapSecret = bootstrapSecret;
+        } else {
+          setMsg(msg, "New passkey created. Confirm with an existing passkey to authorize enrollment...", "");
+          const signed = await signPasskeyChallenge(
+            "register",
+            {
+              operation: "passkey.register",
+              id: created.id,
+              algorithm,
+              publicKeyPem,
+              label,
+            },
+            policy,
+          );
+          payload.challengeB64Url = signed.challengeB64Url;
+          payload.expectedOrigin = signed.expectedOrigin;
+          payload.existingPasskeyAssertion = signed.passkeyAssertion;
+        }
+        const res = await apiJson("/v2/auth/passkeys/register/verify", "POST", payload);
+        if (bootstrapEl) bootstrapEl.value = "";
+        if (!res.ok) {
+          throw new Error(res.json.error || ("Enrollment failed (HTTP " + res.status + ")"));
+        }
+        setMsg(msg, "Passkey enrolled (" + label + ", " + algorithm + "). Reloading...", "ok");
+        setTimeout(() => window.location.reload(), 500);
+      } catch (err) {
+        if (bootstrapEl) bootstrapEl.value = "";
+        setMsg(msg, err instanceof Error ? err.message : String(err), "err");
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+  }
+
+  document.querySelectorAll("[data-revoke-passkey]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.getAttribute("data-id") || "";
+      const label = btn.getAttribute("data-label") || id;
+      const msg = document.getElementById("pk-msg");
+      if (!id) return;
+      btn.disabled = true;
+      try {
+        const body = await withPasskeyStepUp({ operation: "passkey.revoke", credentialId: id }, {}, msg);
+        const res = await apiJson("/v2/auth/passkeys/" + encodeURIComponent(id), "DELETE", body);
+        if (!res.ok) {
+          throw new Error(res.json.error || ("Revoke failed (HTTP " + res.status + ")"));
+        }
+        setMsg(msg, "Passkey revoked (" + label + "). Reloading...", "ok");
+        setTimeout(() => window.location.reload(), 450);
+      } catch (err) {
+        btn.disabled = false;
+        setMsg(msg, err instanceof Error ? err.message : String(err), "err");
+      }
+    });
+  });
+
   // Inline Candle actions
   document.querySelectorAll("[data-candle-action]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -193,15 +447,27 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
         setMsg(msg, "Enter a ruling note before clicking Answer.", "err");
         return;
       }
+      const op = action === "answer" ? "candle.answer" : action === "accept" ? "candle.accept" : "candle.out";
       btn.disabled = true;
-      const out = await apiJson("/v2/candles/action", "POST", { workspaceId: ws, key, action, note: note || null });
-      btn.disabled = false;
-      if (!out.ok) {
-        setMsg(msg, out.json.error || ("HTTP " + out.status), "err");
-        return;
+      try {
+        const baseBody = { workspaceId: ws, key, action, note: note || null };
+        const reqBody = await withPasskeyStepUp(
+          { operation: op, workspaceId: ws, key, action, note: note || null },
+          baseBody,
+          msg,
+        );
+        const out = await apiJson("/v2/candles/action", "POST", reqBody);
+        btn.disabled = false;
+        if (!out.ok) {
+          setMsg(msg, out.json.error || ("HTTP " + out.status), "err");
+          return;
+        }
+        setMsg(msg, "Candle updated (" + action + "). Reloading...", "ok");
+        setTimeout(() => window.location.reload(), 450);
+      } catch (err) {
+        btn.disabled = false;
+        setMsg(msg, err instanceof Error ? err.message : String(err), "err");
       }
-      setMsg(msg, "Candle updated (" + action + "). Reloading...", "ok");
-      setTimeout(() => window.location.reload(), 450);
     });
   });
 
@@ -211,19 +477,30 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
       const box = btn.closest("[data-approval-box]");
       if (!box) return;
       const id = box.getAttribute("data-id") || "";
+      const ws = box.getAttribute("data-ws") || "";
+      const payloadSha = (box.getAttribute("data-payload-sha") || "").trim();
       const decision = btn.getAttribute("data-approval-decision") || "denied";
       const noteEl = box.querySelector("input[name=note]");
       const note = noteEl ? noteEl.value.trim() : "";
       const msg = box.querySelector("[data-msg]");
       btn.disabled = true;
-      const out = await apiJson("/v2/approvals/" + encodeURIComponent(id) + "/resolve", "POST", { decision, note: note || null });
-      btn.disabled = false;
-      if (!out.ok) {
-        setMsg(msg, out.json.error || ("HTTP " + out.status), "err");
-        return;
+      try {
+        const bindingFields = payloadSha
+          ? { operation: "approval.resolve", approvalId: id, workspaceId: ws, decision, note: note || null, payloadSha256: payloadSha }
+          : { operation: "approval.resolve", approvalId: id, workspaceId: ws, decision, note: note || null };
+        const reqBody = await withPasskeyStepUp(bindingFields, { decision, note: note || null }, msg);
+        const out = await apiJson("/v2/approvals/" + encodeURIComponent(id) + "/resolve", "POST", reqBody);
+        btn.disabled = false;
+        if (!out.ok) {
+          setMsg(msg, out.json.error || ("HTTP " + out.status), "err");
+          return;
+        }
+        setMsg(msg, "Approval " + decision + ". Reloading...", "ok");
+        setTimeout(() => window.location.reload(), 450);
+      } catch (err) {
+        btn.disabled = false;
+        setMsg(msg, err instanceof Error ? err.message : String(err), "err");
       }
-      setMsg(msg, "Approval " + decision + ". Reloading...", "ok");
-      setTimeout(() => window.location.reload(), 450);
     });
   });
 
@@ -585,27 +862,48 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
   const keyBtn = document.getElementById("save-key-btn");
   if (keyBtn) {
     keyBtn.addEventListener("click", async () => {
-      const provider = (document.getElementById("key-provider")?.value || "").trim();
+      const provider = (document.getElementById("key-provider")?.value || "").trim().toLowerCase();
       const label = (document.getElementById("key-label")?.value || "").trim() || ("default-" + provider);
-      const wsVal = (document.getElementById("key-ws")?.value || "").trim();
+      const wsSelect = document.getElementById("key-ws");
+      const wsVal = (wsSelect?.value || "").trim();
+      const wsId = wsVal === "__global__" || !wsVal ? null : (selectedWsId(wsSelect) || wsVal);
       const budgetRaw = (document.getElementById("key-budget")?.value || "").trim();
+      const budget = budgetRaw ? Number(budgetRaw) : null;
       const secretEl = document.getElementById("key-secret");
       const secret = secretEl ? secretEl.value.trim() : "";
       const msg = document.getElementById("key-msg");
       if (!provider || !secret) { setMsg(msg, "Provider and API key are required.", "err"); return; }
       keyBtn.disabled = true;
-      const out = await apiJson("/v2/keys", "POST", {
-        provider,
-        label,
-        workspaceId: wsVal === "__global__" || !wsVal ? null : wsVal,
-        secret,
-        monthlyBudgetUsd: budgetRaw ? Number(budgetRaw) : null,
-      });
-      if (secretEl) secretEl.value = "";
-      keyBtn.disabled = false;
-      if (!out.ok) { setMsg(msg, out.json.error || ("HTTP " + out.status), "err"); return; }
-      setMsg(msg, "Encrypted key saved (" + provider + "/" + label + "). Reloading...", "ok");
-      setTimeout(() => window.location.reload(), 600);
+      try {
+        const reqBody = await withPasskeyStepUp(
+          {
+            operation: "policy.write",
+            resource: "workspace_key",
+            workspaceId: wsId,
+            provider,
+            label,
+            monthlyBudgetUsd: budget,
+          },
+          {
+            provider,
+            label,
+            workspaceId: wsId,
+            secret,
+            monthlyBudgetUsd: budget,
+          },
+          msg,
+        );
+        const out = await apiJson("/v2/keys", "POST", reqBody);
+        if (secretEl) secretEl.value = "";
+        keyBtn.disabled = false;
+        if (!out.ok) { setMsg(msg, out.json.error || ("HTTP " + out.status), "err"); return; }
+        setMsg(msg, "Encrypted key saved (" + provider + "/" + label + "). Reloading...", "ok");
+        setTimeout(() => window.location.reload(), 600);
+      } catch (err) {
+        if (secretEl) secretEl.value = "";
+        keyBtn.disabled = false;
+        setMsg(msg, err instanceof Error ? err.message : String(err), "err");
+      }
     });
   }
 
@@ -616,32 +914,55 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
       e.preventDefault();
       const fromModel = (document.getElementById("ov-from")?.value || "").trim();
       const toModel = (document.getElementById("ov-to")?.value || "").trim();
-      const scopeVal = (document.getElementById("ov-scope")?.value || "__global__").trim();
+      const scopeSelect = document.getElementById("ov-scope");
+      const scopeVal = (scopeSelect?.value || "__global__").trim();
       const msg = document.getElementById("ov-msg");
       if (!fromModel || !toModel) { setMsg(msg, "From model and target model are required.", "err"); return; }
       const isGlobal = scopeVal === "__global__";
       const ws = isGlobal ? "_global" : scopeVal;
-      const out = await apiJson("/v2/workspaces/" + encodeURIComponent(ws) + "/model-overrides", "POST", {
-        fromModel,
-        toModel,
-        scope: isGlobal ? "global" : "workspace",
-      });
-      if (!out.ok) { setMsg(msg, out.json.error || ("HTTP " + out.status), "err"); return; }
-      setMsg(msg, "Trusted override saved: " + fromModel + " -> " + toModel + ". Reloading...", "ok");
-      setTimeout(() => window.location.reload(), 500);
+      const targetWs = isGlobal ? null : (selectedWsId(scopeSelect) || scopeVal);
+      try {
+        const reqBody = await withPasskeyStepUp(
+          { operation: "policy.write", workspaceId: targetWs, fromModel, toModel },
+          { fromModel, toModel, scope: isGlobal ? "global" : "workspace" },
+          msg,
+        );
+        const out = await apiJson("/v2/workspaces/" + encodeURIComponent(ws) + "/model-overrides", "POST", reqBody);
+        if (!out.ok) { setMsg(msg, out.json.error || ("HTTP " + out.status), "err"); return; }
+        setMsg(msg, "Trusted override saved: " + fromModel + " -> " + toModel + ". Reloading...", "ok");
+        setTimeout(() => window.location.reload(), 500);
+      } catch (err) {
+        setMsg(msg, err instanceof Error ? err.message : String(err), "err");
+      }
     });
   }
 
   document.querySelectorAll("[data-delete-override]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const fromModel = btn.getAttribute("data-from") || "";
+      const fromModel = (btn.getAttribute("data-from") || "").trim().toLowerCase();
       const ws = btn.getAttribute("data-ws") || "_global";
       const isGlobal = btn.getAttribute("data-scope") === "global";
+      const wsIdAttr = (btn.getAttribute("data-ws-id") || "").trim();
+      const targetWs = isGlobal ? null : (wsIdAttr || ws);
+      const msg = document.getElementById("ov-msg");
       btn.disabled = true;
-      const qs = isGlobal ? "?scope=global" : "";
-      const out = await apiJson("/v2/workspaces/" + encodeURIComponent(ws) + "/model-overrides/" + encodeURIComponent(fromModel) + qs, "DELETE");
-      if (out.ok) window.location.reload();
-      else btn.disabled = false;
+      try {
+        const reqBody = await withPasskeyStepUp(
+          { operation: "policy.write", action: "delete_model_override", workspaceId: targetWs, fromModel },
+          {},
+          msg,
+        );
+        const qs = isGlobal ? "?scope=global" : "";
+        const out = await apiJson("/v2/workspaces/" + encodeURIComponent(ws) + "/model-overrides/" + encodeURIComponent(fromModel) + qs, "DELETE", reqBody);
+        if (out.ok) window.location.reload();
+        else {
+          btn.disabled = false;
+          setMsg(msg, out.json.error || ("HTTP " + out.status), "err");
+        }
+      } catch (err) {
+        btn.disabled = false;
+        setMsg(msg, err instanceof Error ? err.message : String(err), "err");
+      }
     });
   });
 
@@ -706,10 +1027,24 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
       btn.addEventListener("click", async () => {
         const fromModel = btn.getAttribute("data-quick-map") || "balanced";
         const toModel = btn.getAttribute("data-model") || "";
+        const msg = document.getElementById("ov-msg");
         btn.disabled = true;
-        const res = await apiJson("/v2/workspaces/_global/model-overrides", "POST", { fromModel, toModel, scope: "global" });
-        if (res.ok) window.location.reload();
-        else btn.disabled = false;
+        try {
+          const reqBody = await withPasskeyStepUp(
+            { operation: "policy.write", workspaceId: null, fromModel, toModel },
+            { fromModel, toModel, scope: "global" },
+            msg,
+          );
+          const res = await apiJson("/v2/workspaces/_global/model-overrides", "POST", reqBody);
+          if (res.ok) window.location.reload();
+          else {
+            btn.disabled = false;
+            setMsg(msg, res.json.error || ("HTTP " + res.status), "err");
+          }
+        } catch (err) {
+          btn.disabled = false;
+          setMsg(msg, err instanceof Error ? err.message : String(err), "err");
+        }
       });
     });
   };

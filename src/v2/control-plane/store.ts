@@ -425,6 +425,7 @@ export interface ControlPlaneStore {
   upsertPasskeyCredential(cred: PasskeyCredentialRecord): PasskeyCredentialRecord;
   getPasskeyCredential(id: string): PasskeyCredentialRecord | null;
   listPasskeyCredentials(): readonly PasskeyCredentialRecord[];
+  deletePasskeyCredential(id: string): boolean;
 
   addApiToken(token: ApiTokenRecord): ApiTokenRecord;
   findApiTokenByHash(hash: string): ApiTokenRecord | null;
@@ -756,6 +757,10 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
 
   listPasskeyCredentials(): readonly PasskeyCredentialRecord[] {
     return [...this.passkeyCredentials.values()];
+  }
+
+  deletePasskeyCredential(id: string): boolean {
+    return this.passkeyCredentials.delete(id);
   }
 
   addApiToken(token: ApiTokenRecord): ApiTokenRecord {

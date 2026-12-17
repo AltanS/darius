@@ -17,6 +17,8 @@ import {
 import { executeApprovedWriteOnBay } from "../src/v2/control-plane/bay-executor.ts";
 import { computeApprovalPayloadHash } from "../src/v2/control-plane/causal-kernel.ts";
 import { checkCrossSiteRequest } from "../src/v2/control-plane/csrf.ts";
+import { handleControlPlaneRequest } from "../src/v2/control-plane/http.ts";
+import { McpEventsHub } from "../src/v2/control-plane/mcp-events-hub.ts";
 import {
   HYDRATE_ALL_SQL,
   PostgresControlPlaneStore,
@@ -1115,4 +1117,239 @@ test("PostgresControlPlaneStore fails closed on null consumeApprovalOnce result 
     /simulated postgres write failure/u,
   );
   assert.equal(pgStore.listJournalEntries("run_1", 1).length, 0);
+});
+
+test("GET /v2/auth/passkeys exposes policy metadata and DELETE /v2/auth/passkeys/:id enforces passkey step-up and anti-lockout", async () => {
+  const store = new MemoryControlPlaneStore();
+  const verifier = new PasskeyVerifier();
+  const rpId = "darius.example.internal";
+  const origin = "https://darius.example.internal";
+  const bootstrapSecret = "bootstrap-secret-value-xyz";
+  const deps = {
+    store,
+    authConfig: {
+      proxyIps: ["100.64.0.1"],
+      allowedHosts: [rpId],
+      allowedDevices: ["phone-1"],
+      requirePasskeyForApprove: true,
+      webauthnRpId: rpId,
+      vaultMasterKeyHex: MASTER_KEY,
+    },
+    eventsHub: new McpEventsHub(),
+    passkeyVerifier: verifier,
+    passkeyBootstrapSecret: bootstrapSecret,
+  };
+  const baseReq = {
+    host: rpId,
+    remoteIp: "100.64.0.1",
+    origin,
+    secFetchSite: "same-origin",
+    contentType: "application/json",
+    authorization: null,
+    tailnetDevice: "phone-1",
+  };
+
+  // GET /v2/auth/passkeys returns policy metadata without leaking bootstrapSecret.
+  const listBefore = await handleControlPlaneRequest({ ...baseReq, method: "GET", path: "/v2/auth/passkeys", body: "" }, deps);
+  assert.equal(listBefore.status, 200);
+  assert.equal(listBefore.body.requirePasskeyForApprove, true);
+  assert.equal(listBefore.body.rpId, rpId);
+  assert.equal(listBefore.body.bootstrapConfigured, true);
+  assert.equal(listBefore.body.canStepUp, true);
+  assert.ok(!JSON.stringify(listBefore.body).includes(bootstrapSecret));
+
+  // Enroll first passkey with bootstrapSecret.
+  const key1 = generateKeyPairSync("ec", {
+    namedCurve: "prime256v1",
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  });
+  const reg1 = await handleControlPlaneRequest(
+    {
+      ...baseReq,
+      method: "POST",
+      path: "/v2/auth/passkeys/register/verify",
+      body: JSON.stringify({
+        id: "cred_first_1",
+        label: "Phone 1",
+        algorithm: "ES256",
+        publicKeyPem: key1.publicKey,
+        bootstrapSecret,
+      }),
+    },
+    deps,
+  );
+  assert.equal(reg1.status, 201);
+
+  // DELETE without assertion is rejected (403).
+  const delNoAssertion = await handleControlPlaneRequest(
+    { ...baseReq, method: "DELETE", path: "/v2/auth/passkeys/cred_first_1", body: JSON.stringify({}) },
+    deps,
+  );
+  assert.equal(delNoAssertion.status, 403);
+
+  // DELETE last remaining passkey with valid assertion is blocked with 409 anti-lockout.
+  const chLast = await handleControlPlaneRequest(
+    {
+      ...baseReq,
+      method: "POST",
+      path: "/v2/auth/passkeys/challenge",
+      body: JSON.stringify({
+        purpose: "approve",
+        bindingFields: { operation: "passkey.revoke", credentialId: "cred_first_1" },
+      }),
+    },
+    deps,
+  );
+  assert.equal(chLast.status, 200);
+  const lastAssertion = createTestPasskeyAssertion({
+    algorithm: "ES256",
+    rpId,
+    origin,
+    challengeB64Url: String(chLast.body.challengeB64Url),
+    credentialId: "cred_first_1",
+    publicKeyPem: key1.publicKey,
+    privateKeyPem: key1.privateKey,
+    signCount: 1,
+  });
+  const delLast = await handleControlPlaneRequest(
+    {
+      ...baseReq,
+      method: "DELETE",
+      path: "/v2/auth/passkeys/cred_first_1",
+      body: JSON.stringify({
+        challengeB64Url: chLast.body.challengeB64Url,
+        expectedOrigin: origin,
+        passkeyAssertion: lastAssertion.assertion,
+      }),
+    },
+    deps,
+  );
+  assert.equal(delLast.status, 409);
+  assert.ok(store.getPasskeyCredential("cred_first_1") !== null);
+
+  // Enroll second passkey authorized by first passkey, then revoke second passkey cleanly.
+  const key2 = generateKeyPairSync("ed25519", {
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  });
+  const chReg2 = await handleControlPlaneRequest(
+    {
+      ...baseReq,
+      method: "POST",
+      path: "/v2/auth/passkeys/challenge",
+      body: JSON.stringify({
+        purpose: "register",
+        bindingFields: {
+          operation: "passkey.register",
+          id: "cred_second_2",
+          algorithm: "EdDSA",
+          publicKeyPem: key2.publicKey,
+          label: "Laptop 2",
+        },
+      }),
+    },
+    deps,
+  );
+  assert.equal(chReg2.status, 200);
+  const reg2Assertion = createTestPasskeyAssertion({
+    algorithm: "ES256",
+    rpId,
+    origin,
+    challengeB64Url: String(chReg2.body.challengeB64Url),
+    credentialId: "cred_first_1",
+    publicKeyPem: key1.publicKey,
+    privateKeyPem: key1.privateKey,
+    signCount: 2,
+  });
+  const reg2 = await handleControlPlaneRequest(
+    {
+      ...baseReq,
+      method: "POST",
+      path: "/v2/auth/passkeys/register/verify",
+      body: JSON.stringify({
+        id: "cred_second_2",
+        label: "Laptop 2",
+        algorithm: "EdDSA",
+        publicKeyPem: key2.publicKey,
+        challengeB64Url: chReg2.body.challengeB64Url,
+        expectedOrigin: origin,
+        existingPasskeyAssertion: reg2Assertion.assertion,
+      }),
+    },
+    deps,
+  );
+  assert.equal(reg2.status, 201);
+  assert.equal(store.listPasskeyCredentials().length, 2);
+
+  const chDel2 = await handleControlPlaneRequest(
+    {
+      ...baseReq,
+      method: "POST",
+      path: "/v2/auth/passkeys/challenge",
+      body: JSON.stringify({
+        purpose: "approve",
+        bindingFields: { operation: "passkey.revoke", credentialId: "cred_second_2" },
+      }),
+    },
+    deps,
+  );
+  const del2Assertion = createTestPasskeyAssertion({
+    algorithm: "ES256",
+    rpId,
+    origin,
+    challengeB64Url: String(chDel2.body.challengeB64Url),
+    credentialId: "cred_first_1",
+    publicKeyPem: key1.publicKey,
+    privateKeyPem: key1.privateKey,
+    signCount: 3,
+  });
+  const del2 = await handleControlPlaneRequest(
+    {
+      ...baseReq,
+      method: "DELETE",
+      path: "/v2/auth/passkeys/cred_second_2",
+      body: JSON.stringify({
+        challengeB64Url: chDel2.body.challengeB64Url,
+        expectedOrigin: origin,
+        passkeyAssertion: del2Assertion.assertion,
+      }),
+    },
+    deps,
+  );
+  assert.equal(del2.status, 200);
+  assert.equal(del2.body.deleted, true);
+  assert.equal(store.getPasskeyCredential("cred_second_2"), null);
+  assert.equal(store.listPasskeyCredentials().length, 1);
+
+  // Verify PostgresControlPlaneStore emits DELETE SQL for deletePasskeyCredential.
+  const executedSql: string[] = [];
+  const pgDriver: SyncSqlDriver = {
+    exec(sql: string) {
+      executedSql.push(sql);
+    },
+    queryJsonValue(sql: string) {
+      if (sql === HYDRATE_ALL_SQL) {
+        return {
+          webauthn_credentials: [
+            {
+              id: "cred_pg_1",
+              label: "PG Key",
+              rp_id: rpId,
+              algorithm: "ES256",
+              public_key_pem: key1.publicKey,
+              sign_count: 0,
+              created_at: "2026-12-17T00:00:00Z",
+              last_used_at: null,
+            },
+          ],
+        };
+      }
+      return null;
+    },
+  };
+  const pgStore = new PostgresControlPlaneStore(pgDriver);
+  assert.equal(pgStore.deletePasskeyCredential("cred_pg_1"), true);
+  assert.equal(pgStore.getPasskeyCredential("cred_pg_1"), null);
+  assert.ok(executedSql.some((s) => s.includes("DELETE FROM webauthn_credentials WHERE id = 'cred_pg_1'")));
 });

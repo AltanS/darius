@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { test } from "node:test";
 
 import { hashApiToken, type AuthConfig } from "../src/v2/control-plane/auth.ts";
 import { handleControlPlaneRequest } from "../src/v2/control-plane/http.ts";
 import { McpEventsHub } from "../src/v2/control-plane/mcp-events-hub.ts";
 import { MemoryControlPlaneStore } from "../src/v2/control-plane/store.ts";
+import { PasskeyVerifier } from "../src/v2/control-plane/webauthn.ts";
 import { escapeHtml } from "../src/v2/web/dashboard-ui.ts";
+
+function fakePublicKeyCredential(): void {}
+function noopTimeout(): number {
+  return 0;
+}
 
 function makeUiFixture() {
   const store = new MemoryControlPlaneStore();
@@ -311,4 +318,323 @@ test("POST /v2/approvals/:id/resolve enforces human approve scope and records a 
   assert.equal(humanOk.status, 200);
   assert.equal(deps.store.getApproval("apr_1")?.status, "approved");
   assert.deepEqual(notified, ["apr_1:approved"]);
+});
+
+test("/v2/ui passkey enrollment, management, and approval step-up UI renders policy states safely without leaking secrets", async () => {
+  const baseDeps = makeUiFixture();
+  const bootstrapSecret = "super-secret-bootstrap-passphrase-never-rendered";
+  const deps = {
+    ...baseDeps,
+    authConfig: {
+      ...baseDeps.authConfig,
+      requirePasskeyForApprove: true,
+      webauthnRpId: "darius.example.internal",
+    },
+    passkeyBootstrapSecret: bootstrapSecret,
+  };
+  const baseReq = {
+    host: "darius.example.internal",
+    remoteIp: "100.64.0.1",
+    authorization: null,
+    tailnetDevice: "phone-1",
+    body: "",
+  };
+
+  // Client JS includes WebAuthn helpers and remains valid ES syntax.
+  const jsRes = await handleControlPlaneRequest({ ...baseReq, method: "GET", path: "/v2/ui/assets/app.js" }, deps);
+  assert.equal(jsRes.status, 200);
+  const jsText = jsRes.rawBody ?? "";
+  assert.doesNotThrow(() => new Function(jsText));
+  assert.ok(jsText.includes("navigator.credentials.create"));
+  assert.ok(jsText.includes("navigator.credentials.get"));
+  assert.ok(jsText.includes("/v2/auth/passkeys/register/verify"));
+  assert.ok(jsText.includes("spkiDerToPem"));
+
+  // /v2/ui/settings/passkeys redirects cleanly to /v2/ui/settings/models#passkeys.
+  const redir = await handleControlPlaneRequest({ ...baseReq, method: "GET", path: "/v2/ui/settings/passkeys" }, deps);
+  assert.equal(redir.status, 302);
+  assert.equal(redir.headers?.find((h) => h.name === "location")?.value, "/v2/ui/settings/models#passkeys");
+
+  // With REQUIRE_PASSKEY_APPROVE=1 and 0 passkeys: overview & settings show clear enroll CTA, approval card has passkey labels & metadata, bootstrapSecret never leaks.
+  const fleetRes = await handleControlPlaneRequest({ ...baseReq, method: "GET", path: "/v2/ui" }, deps);
+  assert.equal(fleetRes.status, 200);
+  const fleetHtml = fleetRes.rawBody ?? "";
+  assert.ok(fleetHtml.includes("Required · 0 enrolled"));
+  assert.ok(fleetHtml.includes("Approve with Passkey"));
+  assert.ok(fleetHtml.includes('data-ws="ws_1"'));
+  assert.ok(fleetHtml.includes('id="passkey-config"'));
+  assert.ok(!fleetHtml.includes(bootstrapSecret));
+
+  const zeroRes = await handleControlPlaneRequest({ ...baseReq, method: "GET", path: "/v2/ui/settings/models" }, deps);
+  assert.equal(zeroRes.status, 200);
+  const zeroHtml = zeroRes.rawBody ?? "";
+  assert.ok(zeroHtml.includes('id="passkeys"'));
+  assert.ok(zeroHtml.includes('class="pk-notice"'));
+  assert.ok(zeroHtml.includes('id="pk-bootstrap"'));
+  assert.ok(zeroHtml.includes("Enroll First Passkey"));
+  assert.ok(!zeroHtml.includes(bootstrapSecret));
+
+  // With 1 passkey enrolled: bootstrap field disappears, CTA switches to Additional, and last key cannot be revoked.
+  deps.store.upsertPasskeyCredential({
+    id: "cred_pixel_primary_123456",
+    label: "Phone Primary",
+    rpId: "darius.example.internal",
+    algorithm: "ES256",
+    publicKeyPem: "-----BEGIN PUBLIC KEY-----\nTEST\n-----END PUBLIC KEY-----\n",
+    signCount: 3,
+    createdAt: "2026-12-17T10:00:00Z",
+    lastUsedAt: "2026-12-17T12:00:00Z",
+  });
+  const oneRes = await handleControlPlaneRequest({ ...baseReq, method: "GET", path: "/v2/ui/settings/models" }, deps);
+  assert.equal(oneRes.status, 200);
+  const oneHtml = oneRes.rawBody ?? "";
+  assert.ok(!oneHtml.includes('id="pk-bootstrap"'));
+  assert.ok(!oneHtml.includes('class="pk-notice"'));
+  assert.ok(oneHtml.includes("Phone Primary"));
+  assert.ok(oneHtml.includes("Enroll Additional Passkey"));
+  assert.ok(oneHtml.includes("Last key"));
+  assert.ok(!oneHtml.includes("data-revoke-passkey"));
+
+  // With 2 passkeys enrolled: both show active Revoke buttons.
+  deps.store.upsertPasskeyCredential({
+    id: "cred_laptop_backup_789012",
+    label: "Laptop Backup",
+    rpId: "darius.example.internal",
+    algorithm: "EdDSA",
+    publicKeyPem: "-----BEGIN PUBLIC KEY-----\nTEST2\n-----END PUBLIC KEY-----\n",
+    signCount: 0,
+    createdAt: "2026-12-17T11:00:00Z",
+    lastUsedAt: null,
+  });
+  const twoRes = await handleControlPlaneRequest({ ...baseReq, method: "GET", path: "/v2/ui/settings/models" }, deps);
+  assert.equal(twoRes.status, 200);
+  const twoHtml = twoRes.rawBody ?? "";
+  assert.ok(twoHtml.includes("Laptop Backup"));
+  assert.ok(twoHtml.includes('data-revoke-passkey data-id="cred_pixel_primary_123456"'));
+  assert.ok(twoHtml.includes('data-revoke-passkey data-id="cred_laptop_backup_789012"'));
+});
+
+test("app.js WebAuthn enrollment and approval step-up execute end-to-end with real P-256 SPKI crypto against http.ts", async () => {
+  const baseDeps = makeUiFixture();
+  const rpId = "darius.example.internal";
+  const origin = "https://darius.example.internal";
+  const bootstrapSecret = "e2e-bootstrap-secret-42";
+  const verifier = new PasskeyVerifier();
+  const deps = {
+    ...baseDeps,
+    authConfig: {
+      ...baseDeps.authConfig,
+      requirePasskeyForApprove: true,
+      webauthnRpId: rpId,
+    },
+    passkeyVerifier: verifier,
+    passkeyBootstrapSecret: bootstrapSecret,
+  };
+  const jsRes = await handleControlPlaneRequest(
+    {
+      method: "GET",
+      path: "/v2/ui/assets/app.js",
+      host: rpId,
+      remoteIp: "100.64.0.1",
+      authorization: null,
+      tailnetDevice: "phone-1",
+      body: "",
+    },
+    deps,
+  );
+  const jsText = jsRes.rawBody ?? "";
+
+  // Minimal DOM + WebAuthn navigator harness backed by real P-256 key generation and signing.
+  interface MockEl {
+    id?: string;
+    value: string;
+    disabled: boolean;
+    textContent: string;
+    className: string;
+    attrs: Record<string, string>;
+    listeners: Record<string, Array<(ev: { preventDefault: () => void }) => Promise<void> | void>>;
+    getAttribute: (name: string) => string | null;
+    setAttribute: (name: string, val: string) => void;
+    addEventListener: (ev: string, fn: (e: { preventDefault: () => void }) => Promise<void> | void) => void;
+    closest: (sel: string) => MockEl | null;
+    querySelector: (sel: string) => MockEl | null;
+    querySelectorAll: (sel: string) => MockEl[];
+  }
+  const makeEl = (opts: {
+    id?: string;
+    value?: string;
+    attrs?: Record<string, string>;
+    parent?: MockEl | null;
+    children?: Record<string, MockEl>;
+  } = {}): MockEl => {
+    const el: MockEl = {
+      id: opts.id,
+      value: opts.value ?? "",
+      disabled: false,
+      textContent: "",
+      className: "",
+      attrs: opts.attrs ?? {},
+      listeners: {},
+      getAttribute(name) {
+        return name in el.attrs ? (el.attrs[name] ?? null) : null;
+      },
+      setAttribute(name, val) {
+        el.attrs[name] = val;
+      },
+      addEventListener(ev, fn) {
+        el.listeners[ev] = el.listeners[ev] ?? [];
+        el.listeners[ev]?.push(fn);
+      },
+      closest() {
+        return opts.parent ?? null;
+      },
+      querySelector(sel) {
+        return opts.children?.[sel] ?? null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+    };
+    return el;
+  };
+
+  const pkLabel = makeEl({ id: "pk-label", value: "Pixel 10a" });
+  const pkBootstrap = makeEl({ id: "pk-bootstrap", value: bootstrapSecret });
+  const pkEnrollBtn = makeEl({ id: "pk-enroll-btn" });
+  const pkMsg = makeEl({ id: "pk-msg" });
+  const enrollForm = makeEl({ id: "passkey-enroll-form" });
+
+  const aprNote = makeEl({ value: "Approved via WebAuthn" });
+  const aprMsg = makeEl();
+  const aprBox = makeEl({
+    attrs: { "data-id": "apr_1", "data-ws": "ws_1", "data-payload-sha": "" },
+    children: { "input[name=note]": aprNote, "[data-msg]": aprMsg },
+  });
+  const aprBtn = makeEl({
+    attrs: { "data-approval-decision": "approved" },
+    parent: aprBox,
+  });
+
+  const byId = new Map<string, MockEl>([
+    ["pk-label", pkLabel],
+    ["pk-bootstrap", pkBootstrap],
+    ["pk-enroll-btn", pkEnrollBtn],
+    ["pk-msg", pkMsg],
+    ["passkey-enroll-form", enrollForm],
+  ]);
+  const mockDoc = {
+    documentElement: makeEl(),
+    cookie: "",
+    getElementById: (id: string) => byId.get(id) ?? null,
+    querySelector: () => null,
+    querySelectorAll: (sel: string) => (sel === "[data-approval-decision]" ? [aprBtn] : []),
+    addEventListener: () => {},
+  };
+
+  let privateKeyPem = "";
+  let enrolledCredId = "";
+  let signCounter = 0;
+
+  const mockNavigator = {
+    credentials: {
+      async create() {
+        const pair = generateKeyPairSync("ec", {
+          namedCurve: "prime256v1",
+          publicKeyEncoding: { type: "spki", format: "der" },
+          privateKeyEncoding: { type: "pkcs8", format: "pem" },
+        });
+        privateKeyPem = pair.privateKey;
+        enrolledCredId = Buffer.from("pixel-10a-cred-id-bytes").toString("base64url");
+        const spkiBuf = new Uint8Array(pair.publicKey).buffer;
+        return {
+          id: enrolledCredId,
+          response: {
+            getPublicKey: () => spkiBuf,
+            getPublicKeyAlgorithm: () => -7,
+          },
+        };
+      },
+      async get(opts: { publicKey: { challenge: Uint8Array; rpId: string } }) {
+        signCounter += 1;
+        const challengeB64Url = Buffer.from(opts.publicKey.challenge).toString("base64url");
+        const clientDataBytes = Buffer.from(
+          JSON.stringify({ type: "webauthn.get", challenge: challengeB64Url, origin, crossOrigin: false }),
+          "utf8",
+        );
+        const rpIdHash = createHash("sha256").update(opts.publicKey.rpId, "utf8").digest();
+        const flagsAndCounter = Buffer.alloc(5);
+        flagsAndCounter[0] = 0x05; // UP | UV
+        flagsAndCounter.writeUInt32BE(signCounter, 1);
+        const authDataBytes = Buffer.concat([rpIdHash, flagsAndCounter]);
+        const clientDataHash = createHash("sha256").update(clientDataBytes).digest();
+        const signatureBytes = sign("sha256", Buffer.concat([authDataBytes, clientDataHash]), privateKeyPem);
+        return {
+          id: enrolledCredId,
+          response: {
+            clientDataJSON: new Uint8Array(clientDataBytes).buffer,
+            authenticatorData: new Uint8Array(authDataBytes).buffer,
+            signature: new Uint8Array(signatureBytes).buffer,
+          },
+        };
+      },
+    },
+  };
+
+  const mockFetch = async (url: string, init?: { method?: string; body?: string }) => {
+    const out = await handleControlPlaneRequest(
+      {
+        method: init?.method ?? "GET",
+        path: url,
+        host: rpId,
+        remoteIp: "100.64.0.1",
+        origin,
+        secFetchSite: "same-origin",
+        contentType: "application/json",
+        authorization: null,
+        tailnetDevice: "phone-1",
+        body: init?.body ?? "",
+      },
+      deps,
+    );
+    const bodyText = out.rawBody ?? JSON.stringify(out.body);
+    return {
+      status: out.status,
+      ok: out.status >= 200 && out.status < 300,
+      text: async () => bodyText,
+      json: async () => JSON.parse(bodyText),
+    };
+  };
+
+  const mockWindow = {
+    isSecureContext: true,
+    PublicKeyCredential: fakePublicKeyCredential,
+    location: { origin, hostname: rpId, href: `${origin}/v2/ui/settings/models`, reload: () => {} },
+  };
+  const runApp = new Function("window", "document", "navigator", "fetch", "setTimeout", jsText);
+  runApp(mockWindow, mockDoc, mockNavigator, mockFetch, noopTimeout);
+
+  // 1. Submit #passkey-enroll-form -> runs real SPKI PEM extraction and registers on Control Plane.
+  const submitHandler = enrollForm.listeners.submit?.[0];
+  assert.ok(submitHandler !== undefined, "enroll form submit listener should be attached");
+  await submitHandler({ preventDefault: () => {} });
+  assert.match(pkMsg.textContent, /Passkey enrolled \(Pixel 10a, ES256\)/u, pkMsg.textContent);
+  assert.equal(pkBootstrap.value, "", "bootstrap secret input must be cleared after submit");
+  assert.equal(deps.store.listPasskeyCredentials().length, 1);
+
+  // 2. Refresh cached policy by clicking Approve on apr_1 -> requests challenge, signs with real P-256 key, and resolves approval!
+  // Re-initialize app with a fresh page load (so cachedPasskeyPolicy reads the newly enrolled credential).
+  const aprClickHandler = aprBtn.listeners.click?.[0];
+  assert.ok(aprClickHandler !== undefined);
+  // Reset cached policy by re-running app.js on a fresh page representing /v2/ui after reload.
+  const aprBtn2 = makeEl({ attrs: { "data-approval-decision": "approved" }, parent: aprBox });
+  const mockDoc2 = { ...mockDoc, querySelectorAll: (sel: string) => (sel === "[data-approval-decision]" ? [aprBtn2] : []) };
+  runApp(mockWindow, mockDoc2, mockNavigator, mockFetch, noopTimeout);
+  const aprClick2 = aprBtn2.listeners.click?.[0];
+  assert.ok(aprClick2 !== undefined);
+  await aprClick2({ preventDefault: () => {} });
+
+  assert.match(aprMsg.textContent, /Approval approved/u, aprMsg.textContent);
+  assert.equal(deps.store.getApproval("apr_1")?.status, "approved");
+  assert.equal(deps.store.getApproval("apr_1")?.resolvedBy, `passkey:${enrolledCredId}`);
+  assert.equal(deps.store.getPasskeyCredential(enrolledCredId)?.signCount, 1);
 });

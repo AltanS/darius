@@ -41,6 +41,14 @@ export interface ShellFinderPayload {
   readonly all: readonly FinderPayloadEntry[];
 }
 
+export interface ShellPasskeyConfig {
+  readonly requirePasskeyForApprove: boolean;
+  readonly rpId: string;
+  readonly bootstrapConfigured: boolean;
+  readonly canStepUp: boolean;
+  readonly credentialIds: readonly string[];
+}
+
 export interface ShellRenderOptions {
   readonly title: string;
   readonly activeSection: ActiveNavSection;
@@ -49,6 +57,7 @@ export interface ShellRenderOptions {
   readonly workspaces: readonly WorkspaceRecord[];
   readonly snapshot: DashboardSnapshot;
   readonly finder: ShellFinderPayload;
+  readonly passkeyConfig?: ShellPasskeyConfig;
   readonly theme?: UiTheme;
   readonly density?: UiDensity;
   readonly mainHtml: string;
@@ -191,6 +200,10 @@ export function renderShell(opts: ShellRenderOptions): string {
     .join("");
 
   const finderJson = safeJsonScript(JSON.stringify(opts.finder));
+  const passkeyConfigJson =
+    opts.passkeyConfig === undefined
+      ? ""
+      : `\n<script type="application/json" id="passkey-config">${safeJsonScript(JSON.stringify(opts.passkeyConfig))}</script>`;
 
   return `<!doctype html>
 <html lang="en" data-theme="${theme}" data-density="${density}">
@@ -273,7 +286,7 @@ export function renderShell(opts: ShellRenderOptions): string {
     <span>${escapeHtml(opts.finder.scopeLabel)}</span>
   </div>
 </dialog>
-<script type="application/json" id="finder-data">${finderJson}</script>
+<script type="application/json" id="finder-data">${finderJson}</script>${passkeyConfigJson}
 </body>
 </html>`;
 }

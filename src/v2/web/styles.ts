@@ -1151,6 +1151,15 @@ input:focus, select:focus, textarea:focus {
 .status-msg:empty { display: none; }
 .status-msg.ok { color: var(--color-ok); }
 .status-msg.err { color: var(--color-bad); }
+.pk-notice {
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--color-wait) 12%, var(--color-surface));
+  border: 1px solid var(--color-wait);
+  font-size: 13px;
+  color: var(--color-parchment);
+}
+.pk-notice strong { color: var(--color-gold-hi); }
 
 /* Milestone Finder native <dialog> */
 dialog.finder-dlg {
