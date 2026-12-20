@@ -17,10 +17,12 @@
  * never a link that points anywhere else.
  */
 
-import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, unlinkSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-import { findMarker, MARKER_FILE } from "./marker.ts";
+import { linkedDir } from "./links.ts";
+import { findMarker, MARKER_FILE, readMarker, type Marker } from "./marker.ts";
 import { findTrackerDir, projectDir } from "./paths.ts";
 import { sandboxWarning } from "./sandbox.ts";
 import { treeDir } from "./tree.ts";
@@ -47,13 +49,31 @@ export function storeTreeOf(project: string): string {
   return treeDir({ root: projectDir(project) });
 }
 
-/**
- * The tracker tree for `cwd`. The nearest marker decides store mode; else
- * the nearest `.tracker/` folder is git mode. Reads only. A marker that does
- * not parse throws, as `findMarker` does.
- */
-export function resolveTrackerRoot(cwd: string): TrackerWhere {
-  const marker = findMarker(cwd);
+/** `DARIUS_PROJECT` when set and non-empty, else undefined. */
+function envProject(): string | undefined {
+  const value = process.env.DARIUS_PROJECT;
+  return value === undefined || value === "" ? undefined : value;
+}
+
+/** Reads the nearest marker from `cwd`, ignoring parse errors when an explicit project override will look elsewhere. */
+function findMarkerSafe(cwd: string): Marker | null {
+  try {
+    return findMarker(cwd);
+  } catch {
+    return null;
+  }
+}
+
+/** Reads the marker in `dir` itself, returning null on parse errors for diagnostic hints. */
+function readMarkerSafe(dir: string): Marker | null {
+  try {
+    return readMarker(dir);
+  } catch {
+    return null;
+  }
+}
+
+function resolveFromMarker(cwd: string, marker: Marker | null): TrackerWhere {
   if (marker !== null && marker.kinds.includes("milestone")) {
     return { mode: "store", trackerRoot: storeTreeOf(marker.project), checkout: marker.dir, project: marker.project };
   }
@@ -61,6 +81,59 @@ export function resolveTrackerRoot(cwd: string): TrackerWhere {
   const folder = findTrackerDir(cwd);
   if (folder === null) return { mode: "none", trackerRoot: null, checkout: null, project };
   return { mode: "git", trackerRoot: folder, checkout: dirname(folder), project };
+}
+
+function resolveForSelectedProject(cwd: string, selected: string): TrackerWhere {
+  const local = findMarkerSafe(cwd);
+  if (local !== null && local.project === selected) {
+    return resolveFromMarker(cwd, local);
+  }
+  const linked = linkedDir(selected);
+  if (linked === undefined || !existsSync(linked)) {
+    return { mode: "none", trackerRoot: null, checkout: null, project: selected };
+  }
+  const marker = readMarker(linked);
+  if (marker !== null && marker.project !== selected) {
+    throw new Error(`${marker.file} names project "${marker.project}", but links.toml maps "${selected}" to ${linked}`);
+  }
+  if (marker !== null && marker.kinds.includes("milestone")) {
+    return { mode: "store", trackerRoot: storeTreeOf(marker.project), checkout: marker.dir, project: marker.project };
+  }
+  const gitFolder = join(linked, TRACKER_FOLDER);
+  if (existsSync(gitFolder)) {
+    return { mode: "git", trackerRoot: gitFolder, checkout: linked, project: marker?.project ?? selected };
+  }
+  return { mode: "none", trackerRoot: null, checkout: null, project: marker?.project ?? selected };
+}
+
+/**
+ * The tracker tree for `cwd`, or for an explicit `--project` override, with
+ * `DARIUS_PROJECT` filling only the `none` case:
+ *
+ *   1. Explicit `--project`: always wins (preserving worktree checkout when
+ *      `cwd` already resolves to that same project).
+ *   2. Current directory (`cwd`): wins whenever it resolves to a tracker tree
+ *      (store or git mode), so ambient `DARIUS_PROJECT` from a ritual run never
+ *      silently redirects commands run inside another repo.
+ *   3. Ambient `DARIUS_PROJECT`: fills when `cwd` has no tracker tree (for
+ *      example, an umbrella root or a sibling repo without `.darius.toml`).
+ *
+ * Pass `project: null` to ignore `DARIUS_PROJECT` and inspect `cwd` only.
+ */
+export function resolveTrackerRoot(cwd: string, project?: string | null): TrackerWhere {
+  if (project === null) {
+    return resolveFromMarker(cwd, findMarker(cwd));
+  }
+  if (project !== undefined && project !== "") {
+    return resolveForSelectedProject(cwd, project);
+  }
+  const local = resolveFromMarker(cwd, findMarker(cwd));
+  if (local.mode !== "none") return local;
+  const ambient = envProject();
+  if (ambient !== undefined) {
+    return resolveForSelectedProject(cwd, ambient);
+  }
+  return local;
 }
 
 /**
@@ -119,9 +192,9 @@ export function treeLinkState(checkout: string, tree: string): TreeLinkState {
  * print on stderr, or null when nothing was removed (no store mode, no link,
  * a real folder, a foreign link, or an error: migration never stops a verb).
  */
-export function removeOwnTreeLink(cwd: string): string | null {
+export function removeOwnTreeLink(cwd: string, project?: string | null): string | null {
   try {
-    const where = resolveTrackerRoot(cwd);
+    const where = resolveTrackerRoot(cwd, project);
     if (where.mode !== "store") return null;
     const state = treeLinkState(where.checkout, where.trackerRoot);
     if (state.kind !== "own-link") return null;
@@ -252,7 +325,7 @@ export function resolveTreeArg(input: string, cwd: string, where: TrackerWhere =
  * tree it names the directory that has none.
  */
 export function missingTreePathMessage(input: string, kind: string, cwd: string, where: TrackerWhere = resolveTrackerRoot(cwd)): string {
-  if (where.mode === "none") return `${kind} not found: ${input.trim()} (${noTreeReason(cwd)})`;
+  if (where.mode === "none") return `${kind} not found: ${input.trim()} (${noTreeReason(cwd, where.project ?? undefined)})`;
   const rel = treeRelative(input, where) ?? input.trim();
   const same = bareSpecMatches(where.trackerRoot, rel);
   if (same.length > 1) {
@@ -263,16 +336,20 @@ export function missingTreePathMessage(input: string, kind: string, cwd: string,
 
 /** The most direct child folders `noTreeReason` names. */
 const UMBRELLA_MAX = 5;
+/** How many parent levels `projectsNearby` walks when looking for an enclosing umbrella workspace. */
+const UMBRELLA_UP_MAX = 10;
 
 /**
- * The direct child folders of `cwd` that hold a `.darius.toml`, sorted, at
+ * The direct child folders of `dir` that hold a `.darius.toml`, sorted, at
  * most `UMBRELLA_MAX` (0.138.0). Dot folders and `node_modules` are skipped.
- * An agent started in an umbrella folder above the repos finds its way down.
+ * When `excludeChildContaining` is set, the child directory holding that path
+ * is omitted so an umbrella scan never lists the branch `cwd` is already in.
  */
-function projectsBelow(cwd: string): string[] {
+function projectsBelow(dir: string, excludeChildContaining?: string): string[] {
+  const root = resolve(dir);
   let names: string[];
   try {
-    names = readdirSync(resolve(cwd)).toSorted();
+    names = readdirSync(root).toSorted();
   } catch {
     return [];
   }
@@ -280,7 +357,9 @@ function projectsBelow(cwd: string): string[] {
   for (const name of names) {
     if (found.length === UMBRELLA_MAX) break;
     if (name.startsWith(".") || name === "node_modules") continue;
-    if (holdsMarker(join(resolve(cwd), name))) found.push(name);
+    const child = join(root, name);
+    if (excludeChildContaining !== undefined && inside(child, excludeChildContaining) !== null) continue;
+    if (holdsMarker(child)) found.push(name);
   }
   return found;
 }
@@ -299,28 +378,96 @@ function holdsMarker(dir: string): boolean {
   }
 }
 
-/** `a darius project is below: acme-web/ (cd acme-web); ` for the folders `cwd` holds, or an empty text. */
-function belowHint(cwd: string): string {
-  const below = projectsBelow(cwd);
-  if (below.length === 0) return "";
-  const list = below.map((name) => `${name}/ (cd ${name})`).join(", ");
-  return `${below.length === 1 ? "a darius project is" : "darius projects are"} below: ${list}; or `;
+/** True when `dir` holds a `.git` folder or gitdir pointer file (an umbrella or monorepo root). */
+function holdsGit(dir: string): boolean {
+  try {
+    return lstatSync(join(dir, ".git"), { throwIfNoEntry: false }) !== undefined;
+  } catch {
+    return false;
+  }
 }
 
 /**
- * Why `cwd` has no tracker, in one sentence with the fix (0.101.0). The case
- * of an agent that runs from a directory outside the project: no marker
- * above it, or a marker of a project whose tracker lives elsewhere. When a
- * direct child folder holds a `.darius.toml`, the sentence names it (0.138.0).
+ * Relative paths (with `/` separators) to sibling darius projects inside an
+ * enclosing umbrella workspace when `cwd` itself has no direct marker children.
+ *
+ * Anchors strictly on an enclosing `.darius.toml` or `.git` directory below
+ * `$HOME` (compared after resolving symlinks), so unrelated repos sitting next
+ * to each other in `~/projects` or `/tmp` are never listed.
  */
-export function noTreeReason(cwd: string): string {
-  let marker: ReturnType<typeof findMarker> = null;
-  try {
-    marker = findMarker(cwd);
-  } catch {
-    // A marker that does not parse is reported by the verbs that need it.
+function projectsNearby(cwd: string, marker: Marker | null): string[] {
+  const resolvedCwd = resolve(cwd);
+  const toRelative = (umbrellaDir: string, names: readonly string[]): string[] =>
+    names.map((name) => relative(resolvedCwd, join(umbrellaDir, name)).split(sep).join("/"));
+
+  if (marker !== null && resolve(marker.dir) !== resolvedCwd) {
+    const siblings = projectsBelow(marker.dir, resolvedCwd);
+    if (siblings.length > 0) return toRelative(marker.dir, siblings);
   }
-  const hint = belowHint(cwd);
+
+  const homeReal = realOrResolved(homedir());
+  let dir = dirname(resolvedCwd);
+  for (let depth = 0; depth < UMBRELLA_UP_MAX; depth += 1) {
+    if (realOrResolved(dir) === homeReal) break;
+    if (holdsGit(dir) || holdsMarker(dir)) {
+      const siblings = projectsBelow(dir, resolvedCwd);
+      if (siblings.length > 0) return toRelative(dir, siblings);
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return [];
+}
+
+/** Hint for child projects under an external linked checkout that itself has no tracker. */
+function externalChildrenHint(linkedDirPath: string): string {
+  const below = projectsBelow(linkedDirPath);
+  if (below.length === 0) return "";
+  const entries = below.map((name) => {
+    const childDir = join(linkedDirPath, name);
+    const childProject = readMarkerSafe(childDir)?.project;
+    return childProject === undefined ? `${name}/` : `${name}/ (--project ${childProject})`;
+  });
+  return `${below.length === 1 ? "a darius project is" : "darius projects are"} below ${linkedDirPath}: ${entries.join(", ")}; or `;
+}
+
+/** `a darius project is below: acme-web/ (cd acme-web); ` or a nearby sibling hint inside an umbrella workspace, else empty text. */
+function belowHint(cwd: string, marker: Marker | null): string {
+  const below = projectsBelow(cwd);
+  if (below.length > 0) {
+    const list = below.map((name) => `${name}/ (cd ${name})`).join(", ");
+    return `${below.length === 1 ? "a darius project is" : "darius projects are"} below: ${list}; or `;
+  }
+  const nearby = projectsNearby(cwd, marker);
+  if (nearby.length === 0) return "";
+  const list = nearby.map((path) => `${path}/ (cd ${path})`).join(", ");
+  return `${nearby.length === 1 ? "a darius project is" : "darius projects are"} nearby: ${list}; or `;
+}
+
+/**
+ * Why `cwd` (or an explicit `project` override) has no tracker, in one sentence
+ * with the fix (0.101.0). When a direct child folder or an umbrella sibling
+ * holds a `.darius.toml`, the sentence names it (0.138.0).
+ */
+export function noTreeReason(cwd: string, project?: string | null): string {
+  const selected = project === null ? undefined : project !== undefined && project !== "" ? project : envProject();
+  if (selected !== undefined) {
+    const local = findMarkerSafe(cwd);
+    if (local === null || local.project !== selected) {
+      const linked = linkedDir(selected);
+      if (linked === undefined) {
+        return `project '${selected}' is not linked on this host; cd into its checkout and run: darius link`;
+      }
+      if (!existsSync(linked)) {
+        return `linked checkout ${linked} for project '${selected}' does not exist; cd into its checkout and run: darius link`;
+      }
+      const hint = externalChildrenHint(linked);
+      return `${linked} is the darius project ${selected} but has no tracker: no .tracker/ folder and "milestone" is not in kinds; ${hint}cd into the repo that holds the tracker (a clone below this directory?), then run: darius root`;
+    }
+  }
+  const marker = findMarkerSafe(cwd);
+  const hint = belowHint(cwd, marker);
   if (marker === null) {
     return `${resolve(cwd)} has no .darius.toml and no .tracker/ above it, so this is not a darius project; ${hint}cd into the repo that holds the tracker, then run: darius root`;
   }
@@ -368,15 +515,16 @@ export function nestedLegacyFix(folder: string): string {
  *   nested      a legacy `.tracker/` below the marker's dir that the marker's
  *               project does not own (0.105.0), with the fix
  */
-export function doctorNotes(cwd: string): string[] {
+export function doctorNotes(cwd: string, project?: string | null): string[] {
   // Per host, not per tree (0.114.0): a run without the mask can read darius secret files.
   const sandbox = sandboxWarning();
   const notes: string[] = sandbox === undefined ? [] : [sandbox];
   let where: TrackerWhere;
   let marker: ReturnType<typeof findMarker>;
   try {
-    where = resolveTrackerRoot(cwd);
-    marker = findMarker(cwd);
+    where = resolveTrackerRoot(cwd, project);
+    const localCheckout = where.checkout !== null && inside(where.checkout, resolve(cwd)) !== null;
+    marker = where.checkout === null || localCheckout ? findMarker(cwd) : readMarker(where.checkout);
   } catch {
     return notes;
   }
@@ -404,7 +552,7 @@ export function doctorNotes(cwd: string): string[] {
  */
 export function trackerDirOfCheckout(checkout: string): string {
   try {
-    const where = resolveTrackerRoot(checkout);
+    const where = resolveTrackerRoot(checkout, null);
     if (where.mode === "store" && resolve(where.checkout) === resolve(checkout)) return where.trackerRoot;
   } catch {
     // Fall through to the folder.

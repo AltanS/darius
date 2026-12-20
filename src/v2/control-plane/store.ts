@@ -377,6 +377,7 @@ export type ApprovalUpdatePatch = Partial<
 >;
 
 export interface ControlPlaneStore {
+  createWorkspace(ws: WorkspaceRecord): WorkspaceRecord | null;
   upsertWorkspace(ws: WorkspaceRecord): WorkspaceRecord;
   getWorkspace(idOrSlug: string): WorkspaceRecord | null;
   listWorkspaces(): readonly WorkspaceRecord[];
@@ -510,6 +511,16 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
   private readonly passkeyCredentials = new Map<string, PasskeyCredentialRecord>();
   private msgSeq = 0;
   private eventSeq = 0;
+
+  createWorkspace(ws: WorkspaceRecord): WorkspaceRecord | null {
+    if (this.workspaces.has(ws.id)) return null;
+    const normSlug = ws.slug.toLowerCase();
+    for (const existing of this.workspaces.values()) {
+      if (existing.slug.toLowerCase() === normSlug) return null;
+    }
+    this.workspaces.set(ws.id, ws);
+    return ws;
+  }
 
   upsertWorkspace(ws: WorkspaceRecord): WorkspaceRecord {
     this.workspaces.set(ws.id, ws);

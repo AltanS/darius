@@ -2,6 +2,21 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.174.0] - 2026-12-20
+
+Umbrella workspace discovery, `--project` / `DARIUS_PROJECT` support across tracker verbs, one-way `darius v2 push-tracker`, passkey-gated create-only `POST /v2/workspaces` with Lut Gholein `/v2/ui` Adopt/Create UI, and Control Plane security hardening.
+
+### Added
+
+- **Umbrella sibling discovery in `noTreeReason()` (`src/core/tracker-root.ts`).** When `cwd` has no tracker and no direct child folders with `.darius.toml`, walks up to an enclosing umbrella anchor (`.darius.toml` or `.git` below resolved `$HOME`) and lists sibling projects as `nearby: ../app/ (cd ../app)` without producing false hints for unrelated repos in `~/projects`. When `--project` targets an umbrella checkout without milestones, hints name `--project <child>`.
+- **`--project` and `DARIUS_PROJECT` on legacy and native tracker verbs (`src/core/tracker-root.ts`, `src/cli.ts`, `src/cli/root.ts`, `src/cli/spec.ts`, `src/core/spec-check.ts`, `src/cli/tree.ts`, `src/cli/milestone.ts`, `src/cli/work.ts`).** Tracker verbs (`list`, `next`, `status`, `show`, `add`, `mark`, `verify`, `verify-item`, `worklog`, `claim`, `release`, `root`, `spec check`, `tree`, `milestone archive`, `work plan|verify|commit-check`) now follow strict precedence: explicit `--project` wins (preserving worktrees when `cwd` already matches the project), `cwd` wins whenever it resolves to a tracker tree, and ambient `DARIUS_PROJECT` fills the `none` case. `work verify --touched` refuses files outside the targeted checkout, and `work commit-check` reports the judged `checkout`.
+- **One-way v1-to-v2 tracker push CLI (`src/cli/v2.ts`, `src/v2/tracker/push-to-remote.ts`, `src/cli/commands.ts`, `src/harness/gate-words.ts`, `skills/v2.md`, `docs/v2/cutover.md`, `docs/v2/bay-deploy.md`).** Added `darius v2 push-tracker [--project <name> | --all-projects] [--as <slug>] [--url <url>] [--dry-run] [--json]` supporting both store-mode and legacy git-mode `.tracker/` repos directly. Validates local parity before network calls, looks up existing workspaces via workspace-scoped `GET /v2/workspaces/:ws` (preserving workspace settings), verifies full milestone slug-set parity (`missingRemoteSlugs` / `extraRemoteSlugs`), scopes stored console tokens strictly to the stored console origin, enforces `https://` on non-loopback hosts, refuses unattended runs, and exits `3` with a direct `/v2/ui?adopt=<slug>` link when passkey step-up is required to create a new workspace.
+- **Passkey-gated create-only workspace registration and Lut Gholein `/v2/ui` Adopt/Create UI (`src/v2/contracts/api.ts`, `src/v2/control-plane/store.ts`, `src/v2/control-plane/pg-store.ts`, `src/v2/control-plane/http.ts`, `src/v2/web/views.ts`, `src/v2/web/client.ts`, `src/v2/web/styles.ts`).** Added `GET /v2/workspaces/:ws` and rewired `POST /v2/workspaces` to `requirePreStepUpAuth` + `requireHumanApproval` (`policy.write`, `resource: "workspace"`, `action: "create"`, no Bearer bypass when `REQUIRE_PASSKEY_APPROVE=1`), strictly create-only (`409` on duplicate via insert-only `createWorkspace`), rejecting client-supplied `id`, `ws_`-prefixed or malformed slugs, bad isolation values, and negative spend caps, while recording a `trusted` `operator.ruling` audit event. Added collapsible **Adopt discovered repos** (with worker attribution and live filter), a **Create workspace** form, GET-only `?adopt=<slug>` deep-link pre-fill, and passkey readiness banners to `/v2/ui`.
+
+### Fixed
+
+- **Cross-workspace tracker import isolation, NUL-byte SQL guard, body size cap, and worker repo sanitization (`src/v2/control-plane/http.ts`, `src/v2/control-plane/db.ts`, `src/v2/contracts/worker-ws.ts`).** Verified in `POST /v2/workspaces/:ws/tracker/import` that all `milestoneId`, `specId`, `threadId`, and entity IDs belong strictly to the target workspace (`403`, `cross_workspace_id`). Rejected U+0000 NUL bytes in `sqlLiteral()` and raw/JSON-escaped HTTP inputs (`400`, `invalid_nul_byte`). Added a 25 MiB HTTP body cap (`413`, `payload_too_large`). Sanitized and capped `worker.hello` repo lists (max 200, no slashes, `..`, or control chars).
+
 ## [0.173.3] - 2026-12-17
 
 Terminal UX: stop Bun from coloring `started run` notices red and stream live elapsed progress and masked run activity in interactive terminals during manual runs.

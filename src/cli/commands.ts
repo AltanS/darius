@@ -50,6 +50,7 @@ import { treeCommand } from "./tree.ts";
 import { tuiCommand } from "./tui.ts";
 import { unlinkCommand } from "./unlink.ts";
 import { updateCommand } from "./update.ts";
+import { v2Command } from "./v2.ts";
 import { vigilCommand } from "./vigil.ts";
 import { watchCommand } from "./watch.ts";
 import { workCommand } from "./work.ts";
@@ -93,6 +94,7 @@ const COMMANDS: readonly Command[] = [
   treeCommand,
   tuiCommand,
   updateCommand,
+  v2Command,
   vigilCommand,
   watchCommand,
   workCommand,

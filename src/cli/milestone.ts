@@ -41,10 +41,9 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { checklistItems, closeWorklogThreadDone, openWorklogThreads, rebuildTrackerIndex, worklogFiles, type LegacyThread } from "../core/legacy-entry.ts";
-import { findMarker } from "../core/marker.ts";
 import type { Project } from "../core/store.ts";
 import { filesUnder, removeTreeFolder } from "../core/tree-history.ts";
-import { resolveTrackerRoot } from "../core/tracker-root.ts";
+import { noTreeReason, resolveTrackerRoot } from "../core/tracker-root.ts";
 import { ensureTreeDir, syncTree, treeDir } from "../core/tree.ts";
 import { errorMessage } from "../runtime.ts";
 import { UsageError, type Command, type ParsedArgs } from "./registry.ts";
@@ -65,11 +64,16 @@ interface Where {
   project?: Project;
 }
 
+function projectFlagValue(args: ParsedArgs): string | undefined {
+  const value = args.flags.project;
+  return value === undefined || value === false || value === true || value === "" ? undefined : value;
+}
+
 /** The tracker root this verb acts on, and its mode. */
-function where(cwd: string, dryRun: boolean): Where {
-  const marker = findMarker(cwd);
-  if (marker !== null && marker.kinds.includes("milestone")) {
-    const tree = storeTree(cwd);
+function where(cwd: string, dryRun: boolean, project?: string): Where {
+  const found = resolveTrackerRoot(cwd, project);
+  if (found.mode === "store") {
+    const tree = storeTree(cwd, project);
     if ("error" in tree) throw new Error(tree.error);
     if (!dryRun) {
       // Like a tracker verb: the tree dir, then this host's edits and the other hosts' changes.
@@ -78,10 +82,10 @@ function where(cwd: string, dryRun: boolean): Where {
     }
     return { mode: "store", root: treeDir(tree.project), project: tree.project };
   }
-  const found = resolveTrackerRoot(cwd);
-  if (found.mode !== "git") throw new Error("no .tracker/ here or above. Run darius init in the repo root to create one.");
-  const root = found.trackerRoot;
-  return { mode: "git", root };
+  if (found.mode === "git") return { mode: "git", root: found.trackerRoot };
+  const selected = project ?? (process.env.DARIUS_PROJECT || undefined);
+  if (selected !== undefined) throw new Error(noTreeReason(cwd, selected));
+  throw new Error("no .tracker/ here or above. Run darius init in the repo root to create one.");
 }
 
 /** The active milestone folder for `arg`: the folder name, its slug without `M<n>-`, or `M<n>`. */
@@ -245,7 +249,7 @@ async function runArchive(args: ParsedArgs): Promise<number> {
   const dryRun = args.flags["dry-run"] === true;
   const keep = args.flags.keep === true;
   const incomplete = incompleteReason(args);
-  const place = where(process.cwd(), dryRun);
+  const place = where(process.cwd(), dryRun, projectFlagValue(args));
   const folder = resolveFolder(place.root, arg);
   const threads = await threadCheck(place.root, folder);
   const open = await openItems(place.root, folder);

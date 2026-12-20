@@ -24,8 +24,15 @@ This checklist covers migrating an existing v0/v1 setup to the v2 Control Plane 
 1. Provision PostgreSQL 17 with nightly backups (`[needs.postgres]` in `bay.toml`).
 2. Apply numbered SQL migrations from `sql/v2/` (`001_initial.sql`, `002_store_persistence_columns.sql`, `003_model_routing.sql`) using `bun src/v2/migrate.ts` (configured as the Bay `release` hook).
 3. Migrate each workspace's tracker tree losslessly:
-   - Local store migration: run `importTrackerTree` and `verifyTrackerMigrationParity` in `src/v2/tracker/migrate-from-tree.ts` and confirm zero mismatches across active milestones, archived milestones, specs, checks, and worklog threads.
-   - Remote Control Plane push: run `pushTrackerTreeToControlPlane` (`src/v2/tracker/push-to-remote.ts`), which creates the workspace (`POST /v2/workspaces`), verifies local parity, uploads atomically (`POST /v2/workspaces/:ws/tracker/import`), and checks remote milestone totals (`GET /v2/workspaces/:ws/milestones`).
+   - CLI push (works directly for both v1 store-mode checkouts and legacy git-mode `.tracker/` repos, without running `darius onboard` or `darius migrate` first):
+     ```bash
+     darius v2 push-tracker --dry-run
+     darius v2 push-tracker --project <slug>
+     darius v2 push-tracker --all-projects
+     ```
+     Pass `--as <valid-slug>` when the repo has no `.darius.toml` or its v1 project name does not match the v2 slug rule. When `REQUIRE_PASSKEY_APPROVE=1` is enabled and the workspace does not exist on the Control Plane yet, the CLI exits `3` with a direct `/v2/ui?adopt=<slug>` link; click **Adopt with Passkey** in Lut Gholein `/v2/ui` (or enroll your first passkey under `/v2/ui/settings/models#passkeys`), then re-run `darius v2 push-tracker --project <slug>`. During coexistence, v1 stays the writer for a migrated workspace until cutover: re-pushing overwrites v2 rows for matching slugs with local v1 state and verifies full milestone slug-set parity.
+   - Programmatic push: `pushTrackerTreeToControlPlane` (`src/v2/tracker/push-to-remote.ts`) validates local parity before network calls, looks up `GET /v2/workspaces/:ws` (preserving existing workspace settings), uploads atomically (`POST /v2/workspaces/:ws/tracker/import`), and checks milestone slug-set parity (`GET /v2/workspaces/:ws/milestones`).
+   - Local store check: `importTrackerTree` and `verifyTrackerMigrationParity` in `src/v2/tracker/migrate-from-tree.ts` verify zero mismatches across active milestones, archived milestones, specs, checks, and worklog threads.
 4. Export a markdown backup snapshot (`exportTrackerSnapshotMarkdown`) before switching active writers.
 
 ## 3. Control Plane, Model Routing, and Worker Rollout

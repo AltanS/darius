@@ -226,9 +226,9 @@ export function parseReviewGate(configText: string | null): ReviewGateSetting {
  * is inside it. Else the `.tracker` segment of its path, else the nearest
  * `.tracker` above it.
  */
-export function trackerRootOf(specPath: string, cwd: string): string | null {
+export function trackerRootOf(specPath: string, cwd: string, project?: string): string | null {
   const absolute = resolve(cwd, specPath);
-  const store = storeTreeFor(absolute, cwd);
+  const store = storeTreeFor(absolute, cwd, project);
   if (store !== null) return store;
   const parts = absolute.split(sep);
   const at = parts.lastIndexOf(".tracker");
@@ -236,13 +236,13 @@ export function trackerRootOf(specPath: string, cwd: string): string | null {
   return findTrackerAbove(dirname(absolute)) ?? findTrackerAbove(cwd);
 }
 
-/** The store tree that holds `absolute`: the engine's (`DARIUS_TRACKER_ROOT`), else the one of the marker at `cwd`. */
-function storeTreeFor(absolute: string, cwd: string): string | null {
+/** The store tree that holds `absolute`: the engine's (`DARIUS_TRACKER_ROOT`), else the one of the marker at `cwd` (or `project`). */
+function storeTreeFor(absolute: string, cwd: string, project?: string): string | null {
   const candidates: string[] = [];
   const handed = process.env[TRACKER_ROOT_ENV];
   if (handed !== undefined && handed !== "") candidates.push(resolve(handed));
   try {
-    const where = resolveTrackerRoot(cwd);
+    const where = resolveTrackerRoot(cwd, project);
     if (where.mode === "store") candidates.push(where.trackerRoot);
   } catch {
     // A marker that does not parse: no store tree.
@@ -660,11 +660,12 @@ export function checkSpecText(text: string, specPath: string, trackerRoot: strin
 }
 
 /** Reads and checks a spec file. Throws a UsageError (exit 2) when the file does not exist. */
-export async function checkSpecFile(specPath: string, cwd: string): Promise<{ result: SpecCheckResult; warning?: string }> {
+export async function checkSpecFile(specPath: string, cwd: string, project?: string): Promise<{ result: SpecCheckResult; warning?: string }> {
+  const where = resolveTrackerRoot(cwd, project);
   // Store mode takes `M1-x/01-y.md`, `.tracker/M1-x/01-y.md` and a store path (0.78.0).
-  const absolute = resolveTreeArg(specPath, cwd);
+  const absolute = resolveTreeArg(specPath, cwd, where);
   if (!existsSync(absolute)) throw new UsageError(`spec check: no spec at ${specPath}`);
-  const trackerRoot = trackerRootOf(absolute, cwd);
+  const trackerRoot = trackerRootOf(absolute, cwd, project);
   const configPath = trackerRoot === null ? null : join(trackerRoot, "config.yml");
   const configText = configPath !== null && existsSync(configPath) ? readFileSync(configPath, "utf8") : null;
   const { gate, warning } = parseReviewGate(configText);

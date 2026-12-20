@@ -901,6 +901,22 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
     };
   }
 
+  createWorkspace(ws: WorkspaceRecord): WorkspaceRecord | null {
+    if (this.cache.getWorkspace(ws.id) !== null) return null;
+    const normSlug = ws.slug.toLowerCase();
+    for (const existing of this.cache.listWorkspaces()) {
+      if (existing.slug.toLowerCase() === normSlug) return null;
+    }
+    this.driver.exec(`
+      INSERT INTO workspaces (id, slug, display_name, default_isolation, icon_kind, icon_value, daily_spend_cap, created_at, updated_at)
+      VALUES (${sqlLiteral(ws.id)}, ${sqlLiteral(ws.slug)}, ${sqlLiteral(ws.displayName)}, ${sqlLiteral(ws.defaultIsolation)},
+              ${sqlLiteral(ws.iconKind)}, ${sqlLiteral(ws.iconValue)}, ${sqlLiteral(ws.dailySpendCap)},
+              ${sqlLiteral(ws.createdAt)}::TIMESTAMPTZ, now())
+      ON CONFLICT DO NOTHING;
+    `);
+    return this.cache.createWorkspace(ws);
+  }
+
   upsertWorkspace(ws: WorkspaceRecord): WorkspaceRecord {
     this.driver.exec(`
       INSERT INTO workspaces (id, slug, display_name, default_isolation, icon_kind, icon_value, daily_spend_cap, created_at, updated_at)

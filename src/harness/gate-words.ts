@@ -6,9 +6,9 @@
  *   names a darius command plainly   in a command whose program is darius (the name, a path that ends in
  *                                    `/darius`, or after bun, node, tsx or deno a `cli.ts` that resolves, against the
  *                                    call's cwd, to darius's own entry or another darius checkout's), the command
- *                                    word (the first positional of the CLI's own parser) is a literal `[a-z-]` word
- *                                    that darius knows; the verb of `run`, `ritual`, `collie`, `watch`, `login` and
- *                                    `key` is a literal word too. A `$`, a backtick or a `{` there, an unknown word,
+ *                                    word (the first positional of the CLI's own parser) is a literal `[a-z0-9-]` word
+ *                                    that darius knows; the verb of `run`, `ritual`, `collie`, `watch`, `login`,
+ *                                    `key` and `v2` is a literal word too. A `$`, a backtick or a `{` there, an unknown word,
  *                                    words the parser refuses, and a darius with no command that `xargs` feeds are
  *                                    a deny. `darius --version`, `-v`, `--help`, `-h` and `--skill` pass, and words
  *                                    the parser refuses pass unless the shell builds one of them
@@ -74,15 +74,16 @@ export const DARIUS_COMMANDS: ReadonlySet<string> = new Set([
   "tui",
   "unlink",
   "update",
+  "v2",
   "vigil",
   "watch",
   "work",
 ]);
 
 /** The commands whose verb (the second positional) must be a literal word as well. */
-const VERB_COMMANDS: ReadonlySet<string> = new Set(["run", "ritual", "collie", "watch", "login", "key"]);
+const VERB_COMMANDS: ReadonlySet<string> = new Set(["run", "ritual", "collie", "watch", "login", "key", "v2"]);
 /** A literal command or verb word. */
-const PLAIN_WORD = /^[a-z][a-z-]*$/u;
+const PLAIN_WORD = /^[a-z][a-z0-9-]*$/u;
 
 /** One word of a command: its text with the quotes removed, and whether the shell builds any of it. */
 interface Word {
@@ -328,7 +329,7 @@ function plainCommandProblem(words: readonly Word[], program: Program, context: 
 
 /** The person-only word pairs of the gate's rules, read after a program word the shell builds. */
 const PERSON_PAIR =
-  /(?:^|\s)(?:run\s+(?:answer|resume|ack|ack-earlier|now|start|follow-up)|ritual\s+unblock|collie\s+(?:on|off|unset|cards)|watch\s+(?:set|unset)|login\s+(?:set|unset)|key\s+\S+|candle\s+(?:light|answer|accept|blow-out|relight)|email\s+(?:set|test))(?=\s|$)/u;
+  /(?:^|\s)(?:run\s+(?:answer|resume|ack|ack-earlier|now|start|follow-up)|ritual\s+unblock|collie\s+(?:on|off|unset|cards)|watch\s+(?:set|unset)|login\s+(?:set|unset)|key\s+\S+|candle\s+(?:light|answer|accept|blow-out|relight)|email\s+(?:set|test)|v2\s+push-tracker)(?=\s|$)/u;
 
 /** True when the command's program word is built by the shell and its words name a person's verb pair. */
 function hidesPersonVerb(words: readonly Word[], program: Program): boolean {

@@ -26,8 +26,13 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 
-import { resolveTrackerRoot, TRACKER_FOLDER } from "../core/tracker-root.ts";
+import { noTreeReason, resolveTrackerRoot, TRACKER_FOLDER } from "../core/tracker-root.ts";
 import type { Command, ParsedArgs } from "./registry.ts";
+
+function projectFlagValue(args: ParsedArgs): string | undefined {
+  const value = args.flags.project;
+  return value === undefined || value === false || value === true || value === "" ? undefined : value;
+}
 
 interface RootReport {
   mode: "store" | "git" | "none";
@@ -40,9 +45,9 @@ function isSymlink(path: string): boolean {
   return lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true;
 }
 
-/** The report for `cwd`. Reads only. */
-export function rootReport(cwd: string): RootReport {
-  const where = resolveTrackerRoot(cwd);
+/** The report for `cwd` (or `project`). Reads only. */
+export function rootReport(cwd: string, project?: string): RootReport {
+  const where = resolveTrackerRoot(cwd, project);
   if (where.mode === "store") {
     return { mode: "store", trackerRoot: where.trackerRoot, project: where.project, linked: isSymlink(join(where.checkout, TRACKER_FOLDER)) };
   }
@@ -55,13 +60,14 @@ async function run(args: ParsedArgs): Promise<number> {
     console.error("darius: root takes no argument");
     return 2;
   }
-  const report = rootReport(process.cwd());
+  const project = projectFlagValue(args);
+  const report = rootReport(process.cwd(), project);
   if (args.json) {
     console.log(JSON.stringify(report));
     return 0;
   }
   if (report.trackerRoot === null) {
-    console.error("darius: no .tracker/ directory found");
+    console.error(project === undefined ? "darius: no .tracker/ directory found" : `darius: ${noTreeReason(process.cwd(), project)}`);
     return 1;
   }
   console.log(report.trackerRoot);

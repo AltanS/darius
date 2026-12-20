@@ -61,6 +61,11 @@ darius console status
 
 Then open interactive `darius console`, run `/auth` to store provider keys in the Control Plane vault and choose live models, and inspect `/workers` or `/model`.
 
+CLI environment variables for one-way tracker pushes (`darius v2 push-tracker`):
+
+- `DARIUS_V2_URL`: optional override for the remote Control Plane origin (otherwise reads `v2-console.json` when in remote mode; non-loopback hosts must use `https://`).
+- `DARIUS_V2_TOKEN`: optional Bearer token for `darius v2 push-tracker` (the stored console token in `v2-secrets.json` is only sent to the stored console origin, never to an unrelated `--url` or `DARIUS_V2_URL`).
+
 ## 6. Manifest validation
 
 Before deploying, validate your manifest with Bay:

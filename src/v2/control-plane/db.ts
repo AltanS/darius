@@ -112,6 +112,9 @@ export function sqlLiteral(param: SqlParam): string {
   if (param === null) return "NULL";
   if (isBoolean(param)) return param ? "TRUE" : "FALSE";
   if (isFiniteNumber(param)) return String(param);
+  if (param.includes("\0")) {
+    throw new Error("SQL string parameter must not contain NUL byte (U+0000)");
+  }
   return `'${param.replaceAll("'", "''")}'`;
 }
 

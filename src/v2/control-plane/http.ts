@@ -12,11 +12,12 @@ import {
   canAuthorizeOperation,
   parseCandleActionJson,
   type ApiOperation,
+  workspaceSlugProblem,
   type DashboardCandleSummary,
   type DashboardDjinnSummary,
   type DashboardSnapshot,
 } from "../contracts/api.ts";
-import type { CandleSeverity, TrustLabel } from "../contracts/events.ts";
+import type { CandleSeverity, IsolationDriver, TrustLabel } from "../contracts/events.ts";
 import {
   isBoolean,
   isFiniteNumber,
@@ -217,9 +218,38 @@ function getStoreConsumedApprovals(store: ControlPlaneStore): Set<string> {
   return existing;
 }
 
-function jsonError(status: number, error: string): HttpResponseOutput {
-  return { status, body: { ok: false, error } };
+function jsonError(status: number, error: string, code?: string): HttpResponseOutput {
+  return {
+    status,
+    body: code === undefined ? { ok: false, error } : { ok: false, code, error },
+  };
 }
+
+function hasJsonNulByte(value: JsonValue): boolean {
+  if (isString(value)) return value.includes("\0");
+  if (Array.isArray(value)) return value.some(hasJsonNulByte);
+  if (isJsonRecord(value)) {
+    for (const [key, entry] of Object.entries(value)) {
+      if (key.includes("\0") || hasJsonNulByte(entry)) return true;
+    }
+  }
+  return false;
+}
+
+function serializeWorkspace(ws: WorkspaceRecord): JsonRecord {
+  return {
+    id: ws.id,
+    slug: ws.slug,
+    displayName: ws.displayName,
+    defaultIsolation: ws.defaultIsolation,
+    iconKind: ws.iconKind,
+    iconValue: ws.iconValue,
+    dailySpendCap: ws.dailySpendCap,
+    createdAt: ws.createdAt,
+  };
+}
+
+const MAX_HTTP_BODY_BYTES = 25 * 1024 * 1024;
 
 const UI_CSP_HEADER =
   "default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -681,7 +711,7 @@ function requireHumanApproval(input: RequireHumanApprovalInput): HumanApprovalRe
   if (assertion === null || challengeB64Url === null) {
     return {
       ok: false,
-      response: jsonError(403, "passkey step-up requires passkeyAssertion and challengeB64Url"),
+      response: jsonError(403, "passkey step-up requires passkeyAssertion and challengeB64Url", "passkey_required"),
     };
   }
 
@@ -1773,6 +1803,15 @@ export async function handleControlPlaneRequest(
   req: HttpRequestInput,
   deps: ControlPlaneDeps,
 ): Promise<HttpResponseOutput> {
+  if (req.path.includes("\0") || req.body.includes("\0")) {
+    return jsonError(400, "request must not contain NUL bytes", "invalid_nul_byte");
+  }
+  if (req.body.trim().length > 0) {
+    const bodyCheck = parseJsonRecord(req.body);
+    if (bodyCheck.ok && hasJsonNulByte(bodyCheck.value)) {
+      return jsonError(400, "request JSON must not contain NUL bytes", "invalid_nul_byte");
+    }
+  }
   const path = req.path.split("?")[0] ?? req.path;
 
   if (req.method === "GET" && path === "/healthcheck") {
@@ -2690,63 +2729,156 @@ export async function handleControlPlaneRequest(
     if (req.method === "GET") {
       const denied = requireAuth(principal, "fleet.read", null);
       if (denied !== null) return denied;
-      const workspaces = deps.store.listWorkspaces().map((ws) => ({
-        id: ws.id,
-        slug: ws.slug,
-        displayName: ws.displayName,
-        defaultIsolation: ws.defaultIsolation,
-        iconKind: ws.iconKind,
-        iconValue: ws.iconValue,
-        dailySpendCap: ws.dailySpendCap,
-        createdAt: ws.createdAt,
-      }));
+      const workspaces = deps.store.listWorkspaces().map(serializeWorkspace);
       return { status: 200, body: { ok: true, workspaces } };
     }
     if (req.method === "POST") {
-      const denied = requireAuth(principal, "policy.write", null);
-      if (denied !== null) return denied;
+      const preDenied = requirePreStepUpAuth(principal, "policy.write", null, deps);
+      if (preDenied !== null) return preDenied;
       const parsed = parseJsonRecord(req.body);
       if (!parsed.ok) return jsonError(400, parsed.error);
       const rec = parsed.value;
+      if (rec.id !== undefined) {
+        return jsonError(400, "client-supplied workspace id is not permitted", "client_id_forbidden");
+      }
       if (!isNonEmptyString(rec.slug) || !isNonEmptyString(rec.displayName)) {
         return jsonError(400, "slug and displayName are required");
       }
-      const existing = deps.store.getWorkspace(rec.slug);
-      const isolation = rec.defaultIsolation === "microvm" ? "microvm" : "container";
+      const slug = rec.slug.trim();
+      const displayName = rec.displayName.trim();
+      const slugError = workspaceSlugProblem(slug);
+      if (slugError !== null) return jsonError(400, slugError, "invalid_slug");
+      if (displayName.length > 120) {
+        return jsonError(400, "displayName must be at most 120 characters");
+      }
+      if (
+        rec.defaultIsolation !== undefined &&
+        rec.defaultIsolation !== null &&
+        rec.defaultIsolation !== "container" &&
+        rec.defaultIsolation !== "microvm"
+      ) {
+        return jsonError(400, "defaultIsolation must be 'container' or 'microvm'");
+      }
+      const isolation: IsolationDriver = rec.defaultIsolation === "microvm" ? "microvm" : "container";
+      if (
+        rec.iconKind !== undefined &&
+        rec.iconKind !== null &&
+        rec.iconKind !== "emoji" &&
+        rec.iconKind !== "icon" &&
+        rec.iconKind !== "image"
+      ) {
+        return jsonError(400, "iconKind must be 'emoji', 'icon', 'image', or null");
+      }
       const iconKind =
         rec.iconKind === "emoji" || rec.iconKind === "icon" || rec.iconKind === "image"
           ? rec.iconKind
           : null;
-      const iconValue = isNonEmptyString(rec.iconValue) ? rec.iconValue : null;
+      if (rec.iconValue !== undefined && rec.iconValue !== null && !isString(rec.iconValue)) {
+        return jsonError(400, "iconValue must be a string or null");
+      }
+      const iconValue = isNonEmptyString(rec.iconValue) ? rec.iconValue.trim() : null;
+      if (iconKind === null && iconValue !== null) {
+        return jsonError(400, "iconValue requires iconKind");
+      }
+      if (
+        rec.dailySpendCap !== undefined &&
+        rec.dailySpendCap !== null &&
+        (!isFiniteNumber(rec.dailySpendCap) || rec.dailySpendCap < 0)
+      ) {
+        return jsonError(400, "dailySpendCap must be a non-negative number or null");
+      }
       const dailySpendCap = isFiniteNumber(rec.dailySpendCap) ? rec.dailySpendCap : null;
+
+      const duplicate = deps.store
+        .listWorkspaces()
+        .some((w) => w.slug.toLowerCase() === slug.toLowerCase() || w.id === `ws_${slug}`);
+      if (duplicate) {
+        return jsonError(409, `workspace already exists: ${slug}`, "workspace_exists");
+      }
+
+      const approval = requireHumanApproval({
+        principal,
+        reqBodyRec: rec,
+        operation: "policy.write",
+        workspaceId: null,
+        bindingFields: {
+          operation: "policy.write",
+          resource: "workspace",
+          action: "create",
+          workspaceId: null,
+          slug,
+          displayName,
+          defaultIsolation: isolation,
+          iconKind,
+          iconValue,
+          dailySpendCap,
+        },
+        deps,
+        req,
+      });
+      if (!approval.ok) return approval.response;
+
       const ws: WorkspaceRecord = {
-        id: existing?.id ?? (isNonEmptyString(rec.id) ? rec.id : `ws_${rec.slug}`),
-        slug: rec.slug,
-        displayName: rec.displayName,
+        id: `ws_${slug}`,
+        slug,
+        displayName,
         defaultIsolation: isolation,
         iconKind,
         iconValue,
         dailySpendCap,
-        createdAt: existing?.createdAt ?? new Date().toISOString(),
+        createdAt: new Date().toISOString(),
       };
-      const saved = deps.store.upsertWorkspace(ws);
+      const saved = deps.store.createWorkspace(ws);
+      if (saved === null) {
+        return jsonError(409, `workspace already exists: ${slug}`, "workspace_exists");
+      }
+      deps.store.appendEvent({
+        workspaceId: saved.id,
+        djinnId: null,
+        runId: null,
+        kind: "operator.ruling",
+        zone: "trusted",
+        trustLabel: "trusted",
+        isHumanOperator: true,
+        sourceEventIds: [],
+        payload: {
+          action: "workspace.created",
+          slug: saved.slug,
+          displayName: saved.displayName,
+          defaultIsolation: saved.defaultIsolation,
+          dailySpendCap: saved.dailySpendCap,
+          actorId: approval.principal.actorId,
+        },
+        createdAt: saved.createdAt,
+      });
       return {
-        status: existing === null ? 201 : 200,
+        status: 201,
         body: {
           ok: true,
-          workspace: {
-            id: saved.id,
-            slug: saved.slug,
-            displayName: saved.displayName,
-            defaultIsolation: saved.defaultIsolation,
-            iconKind: saved.iconKind,
-            iconValue: saved.iconValue,
-            dailySpendCap: saved.dailySpendCap,
-            createdAt: saved.createdAt,
-          },
+          workspace: serializeWorkspace(saved),
         },
       };
     }
+  }
+
+  // GET /v2/workspaces/:ws (workspace-scoped existence and metadata lookup)
+  const singleWsMatch = /^\/v2\/workspaces\/([^/]+)$/u.exec(path);
+  if (req.method === "GET" && singleWsMatch !== null) {
+    const wsParam = decodeURIComponent(singleWsMatch[1] ?? "");
+    const existing = deps.store.getWorkspace(wsParam);
+    const wsId = existing?.id ?? resolveWorkspaceId(deps.store, wsParam);
+    const denied = requireAuth(principal, "tracker.read", wsId);
+    if (denied !== null) return denied;
+    if (existing === null) {
+      return jsonError(404, `workspace not found: ${wsParam}`, "workspace_not_found");
+    }
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        workspace: serializeWorkspace(existing),
+      },
+    };
   }
 
   // POST /v2/approvals/:id/resolve (human-only approval decision)
@@ -2870,6 +3002,8 @@ export async function handleControlPlaneRequest(
       const activeDjinns = snapshot.djinns.filter((d) => (d.workspaceId === ws.id || d.workspaceId === ws.slug) && d.status !== "idle").length;
       return { workspace: ws, totalMilestones: msList.length, openMilestones, litCandles, activeDjinns };
     });
+    const rawAdopt = getQueryParam(req.path, "adopt").trim();
+    const adoptSlug = rawAdopt.length > 0 && workspaceSlugProblem(rawAdopt) === null ? rawAdopt : undefined;
     const html = renderFleetDashboardHtml({
       ...uiPrefs,
       snapshot,
@@ -2882,6 +3016,7 @@ export async function handleControlPlaneRequest(
       workspaceStats,
       finder: buildFleetFinderPayload(workspaces, allMilestones),
       passkeyState: buildPasskeyUiState(req, principal, deps),
+      adoptSlug,
     });
     return htmlResponse(html);
   }
@@ -3434,6 +3569,91 @@ export async function handleControlPlaneRequest(
       }
     }
 
+    // Cross-workspace ownership guard: ensure every submitted row and parent reference
+    // belongs strictly to `wsId` and cannot overwrite records belonging to another workspace.
+    const allMilestones = deps.store.listMilestones();
+    const ownedMilestoneIds = new Set<string>();
+    const foreignMilestoneIds = new Set<string>();
+    for (const existingMs of allMilestones) {
+      if (existingMs.workspaceId === wsId) ownedMilestoneIds.add(existingMs.id);
+      else foreignMilestoneIds.add(existingMs.id);
+    }
+    for (const ms of milestones) {
+      if (foreignMilestoneIds.has(ms.id)) {
+        return jsonError(403, `milestone id '${ms.id}' belongs to another workspace`, "cross_workspace_id");
+      }
+      ownedMilestoneIds.add(ms.id);
+    }
+
+    const ownedSpecIds = new Set<string>();
+    const foreignSpecIds = new Set<string>();
+    for (const existingMs of allMilestones) {
+      const targetSet = existingMs.workspaceId === wsId ? ownedSpecIds : foreignSpecIds;
+      for (const existingSp of deps.store.listSpecs(existingMs.id)) {
+        targetSet.add(existingSp.id);
+      }
+    }
+    for (const sp of specs) {
+      if (!ownedMilestoneIds.has(sp.milestoneId)) {
+        return jsonError(403, `spec '${sp.id}' references milestone '${sp.milestoneId}' outside workspace`, "cross_workspace_id");
+      }
+      if (foreignSpecIds.has(sp.id)) {
+        return jsonError(403, `spec id '${sp.id}' belongs to another workspace`, "cross_workspace_id");
+      }
+      ownedSpecIds.add(sp.id);
+    }
+
+    const foreignCheckIds = new Set<string>();
+    for (const foreignSpecId of foreignSpecIds) {
+      for (const existingChk of deps.store.listSpecChecks(foreignSpecId)) {
+        foreignCheckIds.add(existingChk.id);
+      }
+    }
+    for (const chk of specChecks) {
+      if (!ownedSpecIds.has(chk.specId)) {
+        return jsonError(403, `specCheck '${chk.id}' references spec '${chk.specId}' outside workspace`, "cross_workspace_id");
+      }
+      if (foreignCheckIds.has(chk.id)) {
+        return jsonError(403, `specCheck id '${chk.id}' belongs to another workspace`, "cross_workspace_id");
+      }
+    }
+
+    const ownedThreadIds = new Set<string>();
+    const foreignThreadIds = new Set<string>();
+    for (const wsRecord of deps.store.listWorkspaces()) {
+      const targetSet = wsRecord.id === wsId ? ownedThreadIds : foreignThreadIds;
+      for (const existingTh of deps.store.listWorklogThreads(wsRecord.id)) {
+        targetSet.add(existingTh.id);
+      }
+    }
+    for (const th of worklogThreads) {
+      if (foreignThreadIds.has(th.id)) {
+        return jsonError(403, `worklogThread id '${th.id}' belongs to another workspace`, "cross_workspace_id");
+      }
+      if (th.milestoneId !== null && !ownedMilestoneIds.has(th.milestoneId)) {
+        return jsonError(403, `worklogThread '${th.id}' references milestone '${th.milestoneId}' outside workspace`, "cross_workspace_id");
+      }
+      if (th.specId !== null && !ownedSpecIds.has(th.specId)) {
+        return jsonError(403, `worklogThread '${th.id}' references spec '${th.specId}' outside workspace`, "cross_workspace_id");
+      }
+      ownedThreadIds.add(th.id);
+    }
+
+    const foreignEntryIds = new Set<string>();
+    for (const foreignThreadId of foreignThreadIds) {
+      for (const existingEn of deps.store.listWorklogEntries(foreignThreadId)) {
+        foreignEntryIds.add(existingEn.id);
+      }
+    }
+    for (const en of worklogEntries) {
+      if (!ownedThreadIds.has(en.threadId)) {
+        return jsonError(403, `worklogEntry '${en.id}' references thread '${en.threadId}' outside workspace`, "cross_workspace_id");
+      }
+      if (foreignEntryIds.has(en.id)) {
+        return jsonError(403, `worklogEntry id '${en.id}' belongs to another workspace`, "cross_workspace_id");
+      }
+    }
+
     const imported = deps.store.importTrackerBatch({
       milestones,
       specs,
@@ -3650,8 +3870,30 @@ export function createControlPlaneNodeHandler(
     }
 
     const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    let totalBytes = 0;
+    let bodyTooLarge = false;
+    req.on("data", (chunk: Buffer) => {
+      if (bodyTooLarge) return;
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_HTTP_BODY_BYTES) {
+        bodyTooLarge = true;
+        chunks.length = 0;
+        res
+          .writeHead(413, { "content-type": "application/json" })
+          .end(
+            JSON.stringify({
+              ok: false,
+              code: "payload_too_large",
+              error: `request body exceeds ${String(MAX_HTTP_BODY_BYTES)} byte limit`,
+            }),
+          );
+        req.resume();
+        return;
+      }
+      chunks.push(chunk);
+    });
     req.on("end", () => {
+      if (bodyTooLarge) return;
       const body = Buffer.concat(chunks).toString("utf8");
       void (async () => {
         const out = await handleControlPlaneRequest(

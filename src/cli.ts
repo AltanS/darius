@@ -15,6 +15,7 @@
  */
 
 import { existsSync } from "node:fs";
+import { isAbsolute, relative, resolve } from "node:path";
 
 import { isBooleanFlag, parseArgs, readStdin } from "./cli/args.ts";
 import { registerCommands } from "./cli/commands.ts";
@@ -195,9 +196,14 @@ async function dispatch(argv: string[]): Promise<number> {
     }
   }
   if (name === "doctor" && projectScoped) return runDoctorForProject(argv);
+  const legacyProject = projectScoped ? projectFlag(argv.slice(1)) : undefined;
+  if (route === "legacy" && projectScoped && legacyProject === undefined) {
+    console.error(`darius ${name}: --project needs a project name`);
+    return 2;
+  }
   // `root` and `help` read only (`root` reports `linked`), so they never migrate.
-  if (route !== "unknown" && name !== "root" && name !== "help") migrateTreeLink();
-  if (route === "legacy") return runLegacyVerb(argv, owned);
+  if (route !== "unknown" && name !== "root" && name !== "help") migrateTreeLink(legacyProject);
+  if (route === "legacy") return runLegacyVerb(projectScoped ? stripProjectFlag(argv) : argv, owned, legacyProject);
   if (route === "unknown" || command === undefined) {
     console.error(unknownCommandMessage(name));
     return 2;
@@ -234,7 +240,7 @@ async function dispatch(argv: string[]): Promise<number> {
   }
   // A native verb may call into the vendored engine (the index, worklogs):
   // it gets the same store tree a legacy verb gets.
-  applyEngineEnv(storeWhere(process.cwd()));
+  applyEngineEnv(storeWhere(process.cwd(), named));
 
   try {
     return await command.run(args);
@@ -278,8 +284,8 @@ async function runBoxed(argv: string[]): Promise<number> {
  * into the store. The next verb removes it (only a link into this project's
  * own store tree) and says so in one stderr line, never on stdout.
  */
-function migrateTreeLink(): void {
-  const notice = removeOwnTreeLink(process.cwd());
+function migrateTreeLink(project?: string): void {
+  const notice = removeOwnTreeLink(process.cwd(), project);
   if (notice !== null) console.error(notice);
 }
 
@@ -300,19 +306,36 @@ type TreeRoute =
   | { mode: "refuse"; message: string }
   | { mode: "tree"; project: Project; checkout: string; where: TrackerWhere };
 
+function isInsideDir(root: string, candidate: string): boolean {
+  const rel = relative(resolve(root), resolve(candidate));
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+function selectedEnvProject(): string | undefined {
+  const value = process.env.DARIUS_PROJECT;
+  return value === undefined || value === "" ? undefined : value;
+}
+
 /**
- * The tracker tree a legacy verb acts on. The marker found from the cwd
- * decides (src/core/tracker-root.ts). With `milestone` in its kinds the tree
- * is in the store, and the engine gets it through `DARIUS_TRACKER_ROOT`; the
- * checkout has no `.tracker` path. A broken marker stops every verb that may
- * write, so nothing writes a `.tracker/` the store may own.
+ * The tracker tree a legacy verb acts on. An explicit `--project` or
+ * `DARIUS_PROJECT` resolves through `links.toml` (unless `cwd` is already
+ * inside a checkout or worktree of that project); otherwise the marker found
+ * from `cwd` decides (src/core/tracker-root.ts). With `milestone` in its kinds
+ * the tree is in the store, and the engine gets it through `DARIUS_TRACKER_ROOT`;
+ * the checkout has no `.tracker` path. A broken marker stops every verb that
+ * may write, so nothing writes a `.tracker/` the store may own.
  */
-function treeRoute(verb: string, owned: OwnedKinds, cwd: string): TreeRoute {
+function treeRoute(verb: string, owned: OwnedKinds, cwd: string, project?: string): TreeRoute {
   const plain = TREE_PLAIN_VERBS.has(verb);
   if (!owned.ok) return plain ? { mode: "plain", where: null } : { mode: "refuse", message: owned.error };
+  const selected = project ?? selectedEnvProject();
   try {
-    const where = resolveTrackerRoot(cwd);
-    if (where.mode !== "store") return { mode: "plain", where: null };
+    const where = resolveTrackerRoot(cwd, project);
+    if (where.mode === "none") {
+      if (selected !== undefined && !plain) return { mode: "refuse", message: noTreeReason(cwd, selected) };
+      return { mode: "plain", where: null };
+    }
+    if (where.mode === "git") return { mode: "plain", where };
     if (TREE_HOOKS.has(verb)) {
       // A hook is fast and fails open: no sync, no store writes, only the tree's path.
       return { mode: "plain", where };
@@ -326,10 +349,10 @@ function treeRoute(verb: string, owned: OwnedKinds, cwd: string): TreeRoute {
 
 function noop(): void {}
 
-/** The store-mode tree for `cwd`, or null (git mode, none, or a marker that does not parse). */
-function storeWhere(cwd: string): TrackerWhere | null {
+/** The store-mode tree for `cwd` (or `project`), or null (git mode, none, or a marker that does not parse). */
+function storeWhere(cwd: string, project?: string): TrackerWhere | null {
   try {
-    const where = resolveTrackerRoot(cwd);
+    const where = resolveTrackerRoot(cwd, project);
     return where.mode === "store" ? where : null;
   } catch {
     return null;
@@ -637,8 +660,9 @@ function warnOutdatedSkillsOnStatus(argv: readonly string[], code: number): void
   }
 }
 
-async function runLegacyVerb(argv: string[], owned: OwnedKinds): Promise<number> {
-  const route = treeRoute(argv[0] ?? "", owned, process.cwd());
+async function runLegacyVerb(argv: string[], owned: OwnedKinds, project?: string): Promise<number> {
+  const selected = project ?? selectedEnvProject();
+  const route = treeRoute(argv[0] ?? "", owned, process.cwd(), project);
   if (route.mode === "refuse") {
     console.error(`darius: ${route.message}`);
     return 1;
@@ -674,20 +698,38 @@ async function runLegacyVerb(argv: string[], owned: OwnedKinds): Promise<number>
     finish = afterDoctor;
   }
   if (json) hold = holdStdout(finish);
-  const storeTree = route.where !== null;
+  const storeTree = route.where?.mode === "store";
+  const priorCwd = process.cwd();
+  const verb = argv[0] ?? "";
+  const shouldChdir =
+    selected !== undefined &&
+    !TREE_HOOKS.has(verb) &&
+    route.where !== null &&
+    route.where.mode !== "none" &&
+    !isInsideDir(route.where.checkout, priorCwd);
   process.once("exit", (code) => {
     finish();
     warnOutdatedSkillsOnStatus(argv, code);
     if (code === 1 && !storeTree && argv[0] !== "delegation" && findTrackerDir(process.cwd()) === null) {
-      console.error(`darius: ${noTreeReason(process.cwd())}. To start a tracker in this directory instead: darius init`);
+      console.error(`darius: ${noTreeReason(process.cwd(), project)}. To start a tracker in this directory instead: darius init`);
     }
   });
+  const priorProject = process.env.DARIUS_PROJECT;
+  if (project !== undefined) process.env.DARIUS_PROJECT = project;
+  if (shouldChdir && route.where !== null && route.where.mode !== "none") {
+    process.chdir(route.where.checkout);
+  }
   try {
     return await runLegacy(argv);
   } catch (error) {
     console.error(`darius: ${errorMessage(error)}`);
     return 1;
   } finally {
+    if (shouldChdir) process.chdir(priorCwd);
+    if (project !== undefined) {
+      if (priorProject === undefined) delete process.env.DARIUS_PROJECT;
+      else process.env.DARIUS_PROJECT = priorProject;
+    }
     finish();
   }
 }

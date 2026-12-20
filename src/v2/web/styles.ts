@@ -1502,6 +1502,117 @@ dialog.finder-dlg::backdrop { background: var(--scrim); }
   overflow-y: auto;
 }
 
+/* Workspace adoption & creation inside the Overview Workspaces panel */
+.ws-adopt-section {
+  border-top: 1px solid var(--line-soft);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ws-banner-warn {
+  padding: 8px 10px;
+  border: 1px solid var(--color-gold);
+  background: color-mix(in srgb, var(--color-gold) 10%, transparent);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.adopt-link-card {
+  padding: 10px 12px;
+  border: 1px solid var(--color-gold);
+  background: var(--color-night);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.adopt-link-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.badge-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  margin-right: 6px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  border: 1px solid var(--color-gold);
+  color: var(--color-gold);
+}
+.ws-adopt-fold summary {
+  cursor: pointer;
+  color: var(--color-gold);
+  font-weight: 600;
+  font-size: 13px;
+  list-style: none;
+}
+.ws-adopt-fold summary::-webkit-details-marker { display: none; }
+.ws-adopt-fold summary::after { content: " +"; color: var(--color-muted); }
+.ws-adopt-fold[open] summary::after { content: " -"; }
+.ws-adopt-body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ws-adopt-filter {
+  width: 100%;
+  padding: 6px 8px;
+  background: var(--color-night);
+  border: 1px solid var(--line-soft);
+  color: var(--color-ink);
+  font-size: 13px;
+}
+.ws-adopt-list {
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid var(--line-soft);
+  background: var(--color-night);
+}
+.ws-adopt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.ws-adopt-row:last-child { border-bottom: none; }
+.ws-adopt-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ws-create-form {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ws-create-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+}
+.ws-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ws-field input,
+.ws-field select {
+  padding: 6px 8px;
+  background: var(--color-night);
+  border: 1px solid var(--line-soft);
+  color: var(--color-ink);
+  font-size: 13px;
+}
+.ws-create-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 /* Responsive chrome visibility (placed last to win cascade over base flex/inline-flex rules) */
 @media (min-width: 1024px) {
   .tabbar,

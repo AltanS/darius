@@ -504,6 +504,140 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
     });
   });
 
+  // Workspace Adoption & Creation (with WebAuthn passkey step-up when required)
+  const insecureWsWarn = document.querySelector("[data-ws-insecure-warn]");
+  if (insecureWsWarn && !window.isSecureContext) {
+    insecureWsWarn.hidden = false;
+  }
+
+  const createWorkspaceViaApi = async (fields, msgEl) => {
+    const bindingFields = {
+      operation: "policy.write",
+      resource: "workspace",
+      action: "create",
+      workspaceId: null,
+      slug: fields.slug,
+      displayName: fields.displayName,
+      defaultIsolation: fields.defaultIsolation,
+      iconKind: fields.iconKind,
+      iconValue: fields.iconValue,
+      dailySpendCap: fields.dailySpendCap,
+    };
+    const body = {
+      slug: fields.slug,
+      displayName: fields.displayName,
+      defaultIsolation: fields.defaultIsolation,
+      iconKind: fields.iconKind,
+      iconValue: fields.iconValue,
+      dailySpendCap: fields.dailySpendCap,
+    };
+    const reqBody = await withPasskeyStepUp(bindingFields, body, msgEl);
+    return apiJson("/v2/workspaces", "POST", reqBody);
+  };
+
+  document.querySelectorAll("[data-ws-adopt-filter]").forEach((input) => {
+    input.addEventListener("input", () => {
+      const q = (input.value || "").trim().toLowerCase();
+      const fold = input.closest(".ws-adopt-fold");
+      if (!fold) return;
+      fold.querySelectorAll("[data-ws-adopt-row]").forEach((row) => {
+        const hay = row.getAttribute("data-search") || "";
+        row.hidden = q.length > 0 && !hay.includes(q);
+      });
+    });
+  });
+
+  document.querySelectorAll("[data-ws-adopt-btn]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const slug = (btn.getAttribute("data-slug") || "").trim();
+      const displayName = (btn.getAttribute("data-display-name") || slug).trim();
+      if (!slug) return;
+      const box = btn.closest("[data-ws-adopt-box]");
+      const msg = (box && box.querySelector("[data-msg]")) || document.querySelector("[data-ws-adopt-msg]");
+      btn.disabled = true;
+      try {
+        setMsg(msg, "Creating workspace " + slug + "...", "");
+        const out = await createWorkspaceViaApi(
+          {
+            slug,
+            displayName,
+            defaultIsolation: "container",
+            iconKind: null,
+            iconValue: null,
+            dailySpendCap: null,
+          },
+          msg,
+        );
+        btn.disabled = false;
+        if (!out.ok) {
+          setMsg(msg, out.json.error || ("HTTP " + out.status), "err");
+          return;
+        }
+        setMsg(msg, "Workspace " + slug + " created. Opening...", "ok");
+        setTimeout(() => {
+          window.location.assign("/v2/ui/w/" + encodeURIComponent(slug));
+        }, 350);
+      } catch (err) {
+        btn.disabled = false;
+        setMsg(msg, err instanceof Error ? err.message : String(err), "err");
+      }
+    });
+  });
+
+  const wsCreateForm = document.getElementById("ws-create-form");
+  if (wsCreateForm) {
+    wsCreateForm.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const msg = wsCreateForm.querySelector("[data-msg]");
+      const btn = wsCreateForm.querySelector("button[type=submit]");
+      const slugEl = wsCreateForm.querySelector("input[name=slug]");
+      const nameEl = wsCreateForm.querySelector("input[name=displayName]");
+      const isoEl = wsCreateForm.querySelector("select[name=defaultIsolation]");
+      const iconEl = wsCreateForm.querySelector("input[name=iconValue]");
+      const capEl = wsCreateForm.querySelector("input[name=dailySpendCap]");
+      const slug = slugEl ? slugEl.value.trim() : "";
+      const displayName = nameEl ? nameEl.value.trim() : "";
+      const defaultIsolation = isoEl && isoEl.value === "microvm" ? "microvm" : "container";
+      const rawIcon = iconEl ? iconEl.value.trim() : "";
+      const iconKind = rawIcon.length > 0 ? "emoji" : null;
+      const iconValue = rawIcon.length > 0 ? rawIcon : null;
+      const rawCap = capEl ? capEl.value.trim() : "";
+      let dailySpendCap = null;
+      if (rawCap.length > 0) {
+        const parsedCap = Number(rawCap);
+        if (!Number.isFinite(parsedCap) || parsedCap < 0) {
+          setMsg(msg, "Daily spend cap must be a non-negative number.", "err");
+          return;
+        }
+        dailySpendCap = parsedCap;
+      }
+      if (!slug || !displayName) {
+        setMsg(msg, "Slug and display name are required.", "err");
+        return;
+      }
+      if (btn) btn.disabled = true;
+      try {
+        setMsg(msg, "Creating workspace " + slug + "...", "");
+        const out = await createWorkspaceViaApi(
+          { slug, displayName, defaultIsolation, iconKind, iconValue, dailySpendCap },
+          msg,
+        );
+        if (btn) btn.disabled = false;
+        if (!out.ok) {
+          setMsg(msg, out.json.error || ("HTTP " + out.status), "err");
+          return;
+        }
+        setMsg(msg, "Workspace " + slug + " created. Opening...", "ok");
+        setTimeout(() => {
+          window.location.assign("/v2/ui/w/" + encodeURIComponent(slug));
+        }, 350);
+      } catch (err) {
+        if (btn) btn.disabled = false;
+        setMsg(msg, err instanceof Error ? err.message : String(err), "err");
+      }
+    });
+  }
+
   // Inline Djinn Chat Composer + Safe Markdown Renderer + Live Thread Polling
   function appendFormattedInline(parent, text) {
     const str = String(text || "");

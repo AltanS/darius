@@ -435,6 +435,34 @@ function parseApprovalRequestedFrame(rec: JsonRecord): ParseResult<WorkerToContr
   return ok(out);
 }
 
+const MAX_WORKER_REPOS = 200;
+const MAX_WORKER_REPO_NAME_LEN = 128;
+
+function hasControlChar(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/** Sanitize and bound worker-advertised repo slugs on `worker.hello`. */
+export function sanitizeWorkerRepos(raw: readonly string[]): readonly string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of raw) {
+    if (out.length >= MAX_WORKER_REPOS) break;
+    const trimmed = entry.trim();
+    if (trimmed.length === 0 || trimmed.length > MAX_WORKER_REPO_NAME_LEN) continue;
+    if (trimmed.includes("/") || trimmed.includes("\\") || trimmed.includes("..")) continue;
+    if (hasControlChar(trimmed)) continue;
+    if (seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
 /** Parse and validate a Worker-to-Control-Plane WebSocket frame from JSON text. */
 export function parseWorkerFrameJson(raw: string): ParseResult<WorkerToControlFrame> {
   const parsed = parseJsonRecord(raw);
@@ -452,12 +480,13 @@ export function parseWorkerFrameJson(raw: string): ParseResult<WorkerToControlFr
       if (drivers === null) return err("drivers must be a non-empty list of 'container' or 'microvm'");
       const rawRepos = rec.repos === undefined ? [] : readStringArray(rec.repos);
       if (rawRepos === null) return err("repos must be a string array when provided");
+      const repos = sanitizeWorkerRepos(rawRepos);
       return ok({
         type: "worker.hello",
         protocolVersion: rec.protocolVersion,
         workerId: rec.workerId,
         drivers,
-        repos: rawRepos,
+        repos,
       });
     }
     case "worker.heartbeat": {

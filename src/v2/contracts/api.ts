@@ -7,6 +7,21 @@ import type { CandleSeverity, CandleState, DjinnRole, DjinnStatus, TokenScope } 
 import type { JsonRecord, ParseResult } from "./json.ts";
 import { err, isFiniteNumber, isJsonRecord, isNonEmptyString, isString, ok, parseJsonRecord } from "./json.ts";
 
+/** Canonical workspace slug: lowercase ASCII alphanumerics plus `.`, `_`, `-`, max 64 chars. */
+export const WORKSPACE_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
+
+/** Returns a human-readable validation error when `raw` is not a valid workspace slug, else null. */
+export function workspaceSlugProblem(raw: string): string | null {
+  if (raw.length === 0) return "workspace slug must not be empty";
+  if (raw.length > 64) return "workspace slug must be at most 64 characters";
+  if (raw.includes("..")) return "workspace slug must not contain '..'";
+  if (raw.startsWith("ws_")) return "workspace slug must not start with reserved prefix 'ws_'";
+  if (!WORKSPACE_SLUG_RE.test(raw)) {
+    return "workspace slug must use lowercase letters, digits, '.', '_' or '-', starting with a letter or digit";
+  }
+  return null;
+}
+
 export type ApiOperation =
   | "fleet.read"
   | "dashboard.read"

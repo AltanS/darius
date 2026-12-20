@@ -9,7 +9,13 @@
  * - DuckDB Memory Explorer (`/v2/ui/memory`)
  */
 
-import type { DashboardCandleSummary, DashboardDjinnSummary, DashboardSnapshot, MilestoneFinderItem } from "../contracts/api.ts";
+import {
+  workspaceSlugProblem,
+  type DashboardCandleSummary,
+  type DashboardDjinnSummary,
+  type DashboardSnapshot,
+  type MilestoneFinderItem,
+} from "../contracts/api.ts";
 import type {
   ApprovalRecord,
   EncryptedWorkspaceKeyRecord,
@@ -93,6 +99,7 @@ export interface FleetDashboardRenderOptions extends UiPrefs {
   readonly workspaceStats?: readonly WorkspaceStatsRow[];
   readonly finder?: ShellFinderPayload;
   readonly passkeyState?: PasskeyUiState;
+  readonly adoptSlug?: string;
 }
 
 export type WorkspaceTab = "overview" | "milestones" | "djinns" | "candles" | "memory";
@@ -455,6 +462,147 @@ function renderWorkerReposCell(repos: readonly string[] | undefined): string {
   return `<details class="repo-fold"><summary>${String(list.length)} repos</summary><div class="repo-list mono small">${escapeHtml(list.join(", "))}</div></details>`;
 }
 
+interface UnregisteredWorkerRepo {
+  readonly slug: string;
+  readonly workers: readonly string[];
+  readonly slugError: string | null;
+}
+
+function collectUnregisteredWorkerRepos(
+  workers: readonly WorkerRecord[],
+  workspaces: readonly WorkspaceRecord[],
+): readonly UnregisteredWorkerRepo[] {
+  const registered = new Set(workspaces.map((w) => w.slug.toLowerCase()));
+  const byLower = new Map<string, { slug: string; workers: Set<string> }>();
+  for (const worker of workers) {
+    for (const rawRepo of worker.repos ?? []) {
+      const repo = rawRepo.trim();
+      if (repo.length === 0) continue;
+      const lower = repo.toLowerCase();
+      if (registered.has(lower)) continue;
+      let entry = byLower.get(lower);
+      if (entry === undefined) {
+        entry = { slug: repo, workers: new Set<string>() };
+        byLower.set(lower, entry);
+      }
+      entry.workers.add(worker.name);
+    }
+  }
+  return [...byLower.values()]
+    .map((entry) => ({
+      slug: entry.slug,
+      workers: [...entry.workers].toSorted((a, b) => a.localeCompare(b)),
+      slugError: workspaceSlugProblem(entry.slug),
+    }))
+    .toSorted((a, b) => a.slug.localeCompare(b.slug));
+}
+
+function renderWorkspaceAdoptControls(opts: FleetDashboardRenderOptions): string {
+  const requirePasskey = opts.passkeyState?.requirePasskeyForApprove === true;
+  const credCount = opts.passkeyState?.credentials.length ?? 0;
+  const bootstrapConfigured = opts.passkeyState?.bootstrapConfigured === true;
+  const canStepUp = opts.passkeyState?.canStepUp !== false;
+  const blockedNoPasskey = requirePasskey && credCount === 0;
+  const blockedNotApprover = requirePasskey && !canStepUp;
+  const actionDisabled = blockedNoPasskey || blockedNotApprover ? " disabled" : "";
+  const passkeySuffix = requirePasskey ? " with Passkey" : "";
+
+  const registeredLower = new Set(opts.workspaces.map((w) => w.slug.toLowerCase()));
+  const unregistered = collectUnregisteredWorkerRepos(opts.workers, opts.workspaces);
+
+  let statusBanner = "";
+  if (blockedNoPasskey && !bootstrapConfigured) {
+    statusBanner = `<div class="ws-banner-warn">Passkey step-up is enabled with 0 enrolled passkeys, and <code>PASSKEY_BOOTSTRAP_SECRET</code> is not configured on the server. Set it before enrolling your first passkey.</div>`;
+  } else if (blockedNoPasskey) {
+    statusBanner = `<div class="ws-banner-warn">Passkey step-up is enabled with 0 enrolled passkeys. <a href="/v2/ui/settings/models#passkeys">Enroll your first passkey</a> before adopting or creating workspaces.</div>`;
+  } else if (blockedNotApprover) {
+    statusBanner = `<div class="ws-banner-warn">This device is not permitted to step up with a passkey (not in <code>APPROVER_DEVICES</code>).</div>`;
+  }
+  const insecureBanner = requirePasskey
+    ? `<div class="ws-banner-warn" data-ws-insecure-warn hidden>WebAuthn passkeys require HTTPS (or localhost). Open this page over HTTPS to create workspaces.</div>`
+    : "";
+
+  let adoptLinkHtml = "";
+  if (opts.adoptSlug !== undefined) {
+    const slug = opts.adoptSlug;
+    if (registeredLower.has(slug.toLowerCase())) {
+      adoptLinkHtml = `<div class="adopt-link-card">
+        <div><span class="badge-tag">From link</span> Workspace <code class="mono">${escapeHtml(slug)}</code> is already registered. <a href="/v2/ui/w/${encodeURIComponent(slug)}">Open workspace</a></div>
+      </div>`;
+    } else {
+      const matched = unregistered.find((u) => u.slug.toLowerCase() === slug.toLowerCase());
+      const workerNote =
+        matched !== undefined
+          ? `Discovered on ${escapeHtml(matched.workers.join(", "))}`
+          : "Not advertised by an online worker yet (manual adoption)";
+      adoptLinkHtml = `<div class="adopt-link-card" data-ws-adopt-box>
+        <div class="adopt-link-head">
+          <div><span class="badge-tag">From link</span> <strong class="mono">${escapeHtml(slug)}</strong> <span class="muted small">${workerNote}</span></div>
+          <button type="button" class="act-btn" data-ws-adopt-btn data-slug="${escapeHtml(slug)}" data-display-name="${escapeHtml(slug)}"${actionDisabled}>Adopt${passkeySuffix}</button>
+        </div>
+        <div class="msg" data-msg></div>
+      </div>`;
+    }
+  }
+
+  const adoptFoldOpen = opts.adoptSlug !== undefined || (unregistered.length > 0 && unregistered.length <= 5) ? " open" : "";
+  const filterHtml =
+    unregistered.length > 5
+      ? `<input type="text" class="ws-adopt-filter" placeholder="Filter ${String(unregistered.length)} discovered repos..." data-ws-adopt-filter />`
+      : "";
+  const repoRowsHtml = unregistered
+    .map((item) => {
+      const workerText = item.workers.join(", ");
+      const actionHtml =
+        item.slugError === null
+          ? `<button type="button" class="act-btn-quiet" data-ws-adopt-btn data-slug="${escapeHtml(item.slug)}" data-display-name="${escapeHtml(item.slug)}"${actionDisabled}>Adopt${passkeySuffix}</button>`
+          : `<span class="muted small" title="${escapeHtml(item.slugError)}">Invalid slug; rename in Create form</span>`;
+      return `<div class="ws-adopt-row" data-ws-adopt-row data-search="${escapeHtml(`${item.slug} ${workerText}`.toLowerCase())}">
+        <div class="ws-adopt-meta"><span class="mono">${escapeHtml(item.slug)}</span> <span class="muted small">on ${escapeHtml(workerText)}</span></div>
+        <div>${actionHtml}</div>
+      </div>`;
+    })
+    .join("");
+  const discoveredFoldHtml =
+    unregistered.length === 0
+      ? ""
+      : `<details class="ws-adopt-fold"${adoptFoldOpen}>
+          <summary>Adopt discovered repos (${String(unregistered.length)})</summary>
+          <div class="ws-adopt-body">
+            ${filterHtml}
+            <div class="ws-adopt-list">${repoRowsHtml}</div>
+            <div class="msg" data-ws-adopt-msg></div>
+          </div>
+        </details>`;
+
+  const prefillSlug = opts.adoptSlug !== undefined && !registeredLower.has(opts.adoptSlug.toLowerCase()) ? opts.adoptSlug : "";
+  const createOpen = prefillSlug.length > 0 ? " open" : "";
+  const createFoldHtml = `<details class="ws-adopt-fold"${createOpen}>
+    <summary>Create workspace</summary>
+    <form id="ws-create-form" class="ws-create-form" data-ws-create-form>
+      <div class="ws-create-grid">
+        <label class="ws-field"><span class="muted small">Slug</span><input type="text" name="slug" required maxlength="64" pattern="[a-z0-9][a-z0-9._-]*" placeholder="my-project" value="${escapeHtml(prefillSlug)}" /></label>
+        <label class="ws-field"><span class="muted small">Display name</span><input type="text" name="displayName" required maxlength="120" placeholder="My Project" value="${escapeHtml(prefillSlug)}" /></label>
+        <label class="ws-field"><span class="muted small">Isolation</span><select name="defaultIsolation"><option value="container" selected>container</option><option value="microvm">microvm</option></select></label>
+        <label class="ws-field"><span class="muted small">Emoji icon (optional)</span><input type="text" name="iconValue" maxlength="16" placeholder="Optional emoji" /></label>
+        <label class="ws-field"><span class="muted small">Daily spend cap USD (optional)</span><input type="number" name="dailySpendCap" min="0" step="0.5" placeholder="No cap" /></label>
+      </div>
+      <div class="ws-create-actions">
+        <button type="submit" class="act-btn"${actionDisabled}>Create workspace${passkeySuffix}</button>
+        <span class="msg" data-msg></span>
+      </div>
+    </form>
+  </details>`;
+
+  return `<div class="ws-adopt-section">
+    ${statusBanner}
+    ${insecureBanner}
+    ${adoptLinkHtml}
+    ${discoveredFoldHtml}
+    ${createFoldHtml}
+  </div>`;
+}
+
 function buildFleetHeadline(opts: {
   readonly litCandles: number;
   readonly pendingApprovals: number;
@@ -547,6 +695,7 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
         ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Workspace</th><th>Health</th><th class="nowrap">Open</th><th class="col-hide-sm">Isolation</th></tr></thead><tbody>${wsTableRows}</tbody></table></div>`
         : renderEmptyState("workspace", "No workspaces synced to the Control Plane yet.")
     }
+    ${renderWorkspaceAdoptControls(opts)}
   </section>`;
 
   const djinnsPanel = `<section class="panel">

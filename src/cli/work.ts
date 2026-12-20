@@ -29,7 +29,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { checkSpecFile, loadSpecGrammar, type LegacyFrontmatter, type RiskReason } from "../core/spec-check.ts";
-import { resolveTrackerRoot, resolveTreeArg, specKey, type TrackerWhere } from "../core/tracker-root.ts";
+import { noTreeReason, resolveTrackerRoot, resolveTreeArg, specKey, type TrackerWhere } from "../core/tracker-root.ts";
 import {
   clip,
   firstLine,
@@ -634,9 +634,27 @@ interface VerifyAnswer {
 }
 
 /** A touched path as the worklog records it: relative to the checkout, `/` separators. */
-function repoRelative(path: string, checkout: string): string {
-  const absolute = isAbsolute(path) ? path : resolve(process.cwd(), path);
-  return relative(checkout, absolute).split("\\").join("/");
+function repoRelative(path: string, checkout: string, baseCwd: string = process.cwd()): string {
+  const fromBase = isAbsolute(path) ? path : resolve(baseCwd, path);
+  const relFromBase = relative(checkout, fromBase);
+  if (!relFromBase.startsWith("..") && !isAbsolute(relFromBase)) {
+    return relFromBase.split("\\").join("/");
+  }
+  if (!isAbsolute(path) && !isInsideCheckout(checkout, baseCwd)) {
+    const fromCheckout = resolve(checkout, path);
+    const relFromCheckout = relative(checkout, fromCheckout);
+    const insideCheckout = !relFromCheckout.startsWith("..") && !isAbsolute(relFromCheckout);
+    // Only interpret a bare relative path against `checkout` when it names an existing file
+    // inside `checkout` and does NOT also match a distinct existing file under the caller's cwd.
+    if (insideCheckout && existsSync(fromCheckout) && !existsSync(fromBase)) {
+      return relFromCheckout.split("\\").join("/");
+    }
+    throw new RefusalError(
+      `touched path '${path}' is outside checkout ${checkout}`,
+      `pass paths inside ${checkout} (or cd ${checkout})`,
+    );
+  }
+  return relFromBase.split("\\").join("/");
 }
 
 function scanHits(legacy: WorkLegacy, files: readonly string[], checkout: string, scan: "artifacts" | "stubs"): LegacyScanMatch[] {
@@ -746,7 +764,7 @@ function stampVerified(run: VerifyRun): { stamp: string } | { refusal: string } 
   return { stamp: stage.stdout.trim().replace(/^darius worklog /u, "") };
 }
 
-async function runVerify(args: ParsedArgs): Promise<number> {
+async function runVerify(args: ParsedArgs, callerCwd: string): Promise<number> {
   const spec = args.positional[1];
   const thread = stringFlag(args, "thread");
   const touchedFlag = args.flags.touched;
@@ -759,7 +777,7 @@ async function runVerify(args: ParsedArgs): Promise<number> {
     return 1;
   }
   const raw = touchedFlag === true ? "" : touchedFlag;
-  const touched = [...new Set(raw.split(/[,\n]/u).map((part) => part.trim()).filter((part) => part !== "").map((part) => repoRelative(part, where.checkout)))];
+  const touched = [...new Set(raw.split(/[,\n]/u).map((part) => part.trim()).filter((part) => part !== "").map((part) => repoRelative(part, where.checkout, callerCwd)))];
   const timeout = stringFlag(args, "timeout");
   if (timeout !== undefined) positiveInt(timeout, "timeout", 60);
   const run: VerifyRun = { spec, thread, timeout, touched, json: args.json };
@@ -848,8 +866,12 @@ function pendingSync(trackerRoot: string): string[] {
     .filter((line) => line !== "");
 }
 
-function commitText(status: string, payload: { threads: CheckedThread[]; add: string[]; problems: string[]; warnings: string[]; trailer: string }): string[] {
+function commitText(
+  status: string,
+  payload: { threads: CheckedThread[]; add: string[]; problems: string[]; warnings: string[]; trailer: string; checkout?: string },
+): string[] {
   const lines = [`STATUS: ${status}`];
+  if (payload.checkout !== undefined) lines.push(`CHECKOUT: ${payload.checkout}`);
   for (const thread of payload.threads) lines.push(`THREAD: ${thread.threadId ?? "(none)"} ${thread.spec} stage=${thread.stage ?? "none"} dirty=${thread.dirty.join(",")}`);
   if (payload.add.length > 0) lines.push(`ADD: ${payload.add.join(" ")}`);
   for (const problem of payload.problems) lines.push(`PROBLEM: ${problem}`);
@@ -875,7 +897,7 @@ function gitModeTrackerFiles(legacy: WorkLegacy, where: Extract<TrackerWhere, { 
   return legacy.dirtyArtifacts(where.checkout, [...files]) ?? [];
 }
 
-async function runCommitCheck(args: ParsedArgs): Promise<number> {
+async function runCommitCheck(args: ParsedArgs, showCheckout: boolean): Promise<number> {
   const specs = args.positional.slice(1);
   if (specs.length === 0) throw new UsageError(USAGE);
   const where = treeHere("commit-check");
@@ -921,8 +943,8 @@ async function runCommitCheck(args: ParsedArgs): Promise<number> {
   if (drift.length > 0) warnings.push(`.pending-sync lists ${String(drift.length)} file(s) changed outside the loop: ${clip(drift.join(", "), NOTE_MAX)}`);
   const add = [...new Set([...checked.flatMap((thread) => thread.dirty), ...gitModeTrackerFiles(legacy, where, checked, threads)])];
   const status = problems.length === 0 ? "ready" : "refused";
-  const payload = { threads: checked, add, problems, warnings, trailer: trailer.join("\n"), indexRebuilt: index.code === 0, mode: where.mode };
-  emit(args.json, problems.length === 0 ? payload : { ...payload, next: nextLines }, commitText(status, payload));
+  const payload = { threads: checked, add, problems, warnings, trailer: trailer.join("\n"), indexRebuilt: index.code === 0, mode: where.mode, checkout: where.checkout };
+  emit(args.json, problems.length === 0 ? payload : { ...payload, next: nextLines }, commitText(status, showCheckout ? payload : { ...payload, checkout: undefined }));
   if (problems.length === 0) return 0;
   for (const line of nextLines) console.error(`  next: ${line}`);
   return 1;
@@ -932,26 +954,55 @@ async function runCommitCheck(args: ParsedArgs): Promise<number> {
 // The command
 // ---------------------------------------------------------------------------
 
+function isInsideCheckout(checkout: string, candidate: string): boolean {
+  const rel = relative(resolve(checkout), resolve(candidate));
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
 async function runWork(args: ParsedArgs): Promise<number> {
   const verb = args.positional[0];
+  if (verb !== "plan" && verb !== "verify" && verb !== "commit-check") {
+    if (verb === undefined) throw new UsageError(USAGE);
+    throw new UsageError(`work: unknown verb "${verb}". Valid: plan, verify, commit-check\n${USAGE}`);
+  }
+  const project = stringFlag(args, "project");
+  const priorCwd = process.cwd();
+  let changedDir = false;
+  if (project !== undefined || (process.env.DARIUS_PROJECT ?? "") !== "") {
+    const resolved = resolveTrackerRoot(priorCwd, project);
+    if (resolved.mode === "none") {
+      console.error(`darius work ${verb}: ${noTreeReason(priorCwd, project)}`);
+      return 3;
+    }
+    if (!isInsideCheckout(resolved.checkout, priorCwd)) {
+      process.chdir(resolved.checkout);
+      changedDir = true;
+    }
+  }
+  const priorProject = process.env.DARIUS_PROJECT;
+  if (project !== undefined) process.env.DARIUS_PROJECT = project;
   try {
     if (verb === "plan") return await runPlan(args);
-    if (verb === "verify") return await runVerify(args);
-    if (verb === "commit-check") return await runCommitCheck(args);
+    if (verb === "verify") return await runVerify(args, priorCwd);
+    return await runCommitCheck(args, changedDir);
   } catch (error) {
     if (error instanceof StepError) {
-      console.error(`darius work ${verb ?? ""}: ${error.message}`);
+      console.error(`darius work ${verb}: ${error.message}`);
       return 3;
     }
     if (error instanceof RefusalError) {
-      console.error(`darius work ${verb ?? ""}: ${error.message}`);
+      console.error(`darius work ${verb}: ${error.message}`);
       console.error(`  next: ${error.next}`);
       return 1;
     }
     throw error;
+  } finally {
+    if (changedDir) process.chdir(priorCwd);
+    if (project !== undefined) {
+      if (priorProject === undefined) delete process.env.DARIUS_PROJECT;
+      else process.env.DARIUS_PROJECT = priorProject;
+    }
   }
-  if (verb === undefined) throw new UsageError(USAGE);
-  throw new UsageError(`work: unknown verb "${verb}". Valid: plan, verify, commit-check\n${USAGE}`);
 }
 
 export const workCommand: Command = {

@@ -14,8 +14,13 @@
 import { existsSync } from "node:fs";
 
 import { checkSpecFile, type SpecCheckResult } from "../core/spec-check.ts";
-import { missingTreePathMessage, resolveTreeArg } from "../core/tracker-root.ts";
+import { missingTreePathMessage, resolveTrackerRoot, resolveTreeArg } from "../core/tracker-root.ts";
 import { NotFoundError, UsageError, type Command, type ParsedArgs } from "./registry.ts";
+
+function projectFlagValue(args: ParsedArgs): string | undefined {
+  const value = args.flags.project;
+  return value === undefined || value === false || value === true || value === "" ? undefined : value;
+}
 
 const USAGE = "usage: darius spec check <spec-path> [--json]";
 
@@ -37,10 +42,14 @@ function formatText(path: string, result: SpecCheckResult): string {
 async function runCheck(args: ParsedArgs): Promise<number> {
   const path = args.positional[1];
   if (path === undefined || args.positional.length > 2) throw new UsageError(USAGE);
+  const project = projectFlagValue(args);
+  const where = resolveTrackerRoot(process.cwd(), project);
   // A missing file is "not found" (exit 1), not a usage error: the command line was well formed.
   // Store mode takes tracker-relative, `.tracker/...` and store paths (0.78.0).
-  if (!existsSync(resolveTreeArg(path, process.cwd()))) throw new NotFoundError(`spec check: ${missingTreePathMessage(path, "spec", process.cwd())}`);
-  const checked = await checkSpecFile(path, process.cwd());
+  if (!existsSync(resolveTreeArg(path, process.cwd(), where))) {
+    throw new NotFoundError(`spec check: ${missingTreePathMessage(path, "spec", process.cwd(), where)}`);
+  }
+  const checked = await checkSpecFile(path, process.cwd(), project);
   if (checked.warning !== undefined) console.error(`darius: ${checked.warning}`);
   const { result } = checked;
   console.log(args.json ? JSON.stringify(result, null, 2) : formatText(path, result));

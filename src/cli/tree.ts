@@ -27,6 +27,7 @@ import { join } from "node:path";
 import { worklogFiles } from "../core/legacy-entry.ts";
 import { findMarker } from "../core/marker.ts";
 import { openProject, type Project } from "../core/store.ts";
+import { noTreeReason, resolveTrackerRoot } from "../core/tracker-root.ts";
 import { planRestore, restoreRefusal, restoreTree, treeLog, treeTarget, type RestorePlan, type TreeTarget } from "../core/tree-history.ts";
 import { appendLines, defaultWho, readLedger } from "../core/ledger.ts";
 import { readTreeConflicts, TREE_RESOLVED } from "../core/tree-conflicts.ts";
@@ -37,14 +38,27 @@ import { NotFoundError, UsageError, type Command, type ParsedArgs } from "./regi
 const USAGE =
   "usage: darius tree log <path> [--json] | darius tree restore <path> [--at <sha|ledger-id>] [--dry-run] [--force] [--json] | darius tree resolve <path> [--json]";
 
-/** The store project whose tree this checkout links, or the refusal. */
-export function storeTree(cwd: string): { project: Project; checkout: string } | { error: string } {
+function projectFlagValue(args: ParsedArgs): string | undefined {
+  const value = args.flags.project;
+  return value === undefined || value === false || value === true || value === "" ? undefined : value;
+}
+
+/** The store project whose tree this checkout (or `--project` / `DARIUS_PROJECT` fallback) links, or the refusal. */
+export function storeTree(cwd: string, project?: string): { project: Project; checkout: string } | { error: string } {
+  const where = resolveTrackerRoot(cwd, project);
+  if (where.mode === "store") {
+    return { project: openProject(where.project, { create: true }), checkout: where.checkout };
+  }
+  if (where.mode === "git") {
+    const name = where.project ?? project ?? "this repo";
+    return { error: `the tracker tree of ${name} is in git (kinds does not list milestone); use git log and git restore on .tracker/` };
+  }
+  if (project !== undefined || (process.env.DARIUS_PROJECT ?? "") !== "") {
+    return { error: noTreeReason(cwd, project) };
+  }
   const marker = findMarker(cwd);
   if (marker === null) return { error: "no .darius.toml here or above; the tracker tree of this repo is in git, so use git log and git restore" };
-  if (!marker.kinds.includes("milestone")) {
-    return { error: `the tracker tree of ${marker.project} is in git (kinds does not list milestone); use git log and git restore on .tracker/` };
-  }
-  return { project: openProject(marker.project, { create: true }), checkout: marker.dir };
+  return { error: `the tracker tree of ${marker.project} is in git (kinds does not list milestone); use git log and git restore on .tracker/` };
 }
 
 function shortSha(sha: string | null): string {
@@ -64,7 +78,7 @@ function pathArg(args: ParsedArgs): string {
 }
 
 function runLog(args: ParsedArgs): number {
-  const tree = storeTree(process.cwd());
+  const tree = storeTree(process.cwd(), projectFlagValue(args));
   if ("error" in tree) {
     console.error(`darius: ${tree.error}`);
     return 1;
@@ -146,7 +160,7 @@ async function restoreFollowUps(project: Project, target: TreeTarget, history: R
 }
 
 async function runRestore(args: ParsedArgs): Promise<number> {
-  const tree = storeTree(process.cwd());
+  const tree = storeTree(process.cwd(), projectFlagValue(args));
   if ("error" in tree) {
     console.error(`darius: ${tree.error}`);
     return 1;
@@ -183,7 +197,7 @@ async function runRestore(args: ParsedArgs): Promise<number> {
 }
 
 function runResolve(args: ParsedArgs): number {
-  const tree = storeTree(process.cwd());
+  const tree = storeTree(process.cwd(), projectFlagValue(args));
   if ("error" in tree) {
     console.error(`darius: ${tree.error}`);
     return 1;
