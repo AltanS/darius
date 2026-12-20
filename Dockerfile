@@ -12,6 +12,7 @@ COPY package.json ./
 COPY src ./src
 COPY sql ./sql
 COPY bin ./bin
+COPY skills ./skills
 
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0

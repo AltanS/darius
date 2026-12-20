@@ -911,6 +911,15 @@ export function callsOrder(command: string): boolean {
   return allReadings(command).some((plain) => changesDefault(plain, ORDER_WORD, NO_ORDER_READ));
 }
 
+/** The word `mcp` as a darius command; only `--help`/`-h` passes. */
+const MCP_WORD = /\bmcp(?=[ ;&|()`<>]|$)/gu;
+const MCP_HELP_ONLY = /^(?:--help|-h)(?: |$)/u;
+
+/** True when the line starts the local stdio MCP server (`darius mcp`), which is refused inside unattended runs. */
+export function callsMcp(command: string): boolean {
+  return allReadings(command).some((plain) => changesDefault(plain, MCP_WORD, MCP_HELP_ONLY));
+}
+
 /**
  * True when one command of the line forces a reconcile (`darius ritual
  * reconcile --force`, 0.129.0), under any prefix, as startsFollowUp reads a
@@ -1535,6 +1544,7 @@ function decideShell(command: string, policy: RunPolicy, scope: GateScope, call:
   if (changesRitualBlock(command)) return deny(`a run never lifts the block on a ritual; a person does, outside the run: ${clip(command)}`);
   if (changesCollie(command)) return deny(`a run never changes the Collie agent's switch; a person does, outside the run: ${clip(command)}`);
   if (callsOrder(command)) return deny(`a run never adds, continues, closes or works an order; orders are for a person, outside the run: ${clip(command)}`);
+  if (callsMcp(command)) return deny(`a run never starts darius mcp; the MCP server is for interactive sessions outside unattended runs: ${clip(command)}`);
   if (readsKeyVariable(command)) return deny(`a run does not read its API key from the environment; the harness uses it, and the run needs nothing more: ${clip(command)}`);
   if (namesSecretPath(command, secrets)) return deny(`a run does not read secret paths; use a darius verb, or report what is missing in the result block: ${clip(command)}`);
   if (callsWebWrite(command)) return deny(`a run never writes through the web API; report it in the result block: ${clip(command)}`);

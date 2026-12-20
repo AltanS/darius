@@ -28,6 +28,7 @@ import { keyCommand } from "./key.ts";
 import { linkCommand } from "./link.ts";
 import { loginCommand } from "./login.ts";
 import { markerCommand } from "./marker.ts";
+import { mcpCommand } from "./mcp.ts";
 import { milestoneCommand } from "./milestone.ts";
 import { orderCommand } from "./order.ts";
 import { onboardCommand } from "./onboard.ts";
@@ -73,6 +74,7 @@ const COMMANDS: readonly Command[] = [
   linkCommand,
   unlinkCommand,
   markerCommand,
+  mcpCommand,
   milestoneCommand,
   onboardCommand,
   orderCommand,

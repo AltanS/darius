@@ -104,6 +104,9 @@ import {
   type MemoryDataset,
 } from "../memory/duckdb-memory.ts";
 import { buildMilestoneFinder } from "../tracker/finder.ts";
+import { parseJsonValue } from "../mcp/protocol.ts";
+import { createRemoteMcpAdapter } from "../mcp/remote-adapter.ts";
+import { dispatchMcpJsonRpcText } from "../mcp/server.ts";
 import {
   buildFleetFinderPayload,
   parseUiPrefsFromCookie,
@@ -223,17 +226,6 @@ function jsonError(status: number, error: string, code?: string): HttpResponseOu
     status,
     body: code === undefined ? { ok: false, error } : { ok: false, code, error },
   };
-}
-
-function hasJsonNulByte(value: JsonValue): boolean {
-  if (isString(value)) return value.includes("\0");
-  if (Array.isArray(value)) return value.some(hasJsonNulByte);
-  if (isJsonRecord(value)) {
-    for (const [key, entry] of Object.entries(value)) {
-      if (key.includes("\0") || hasJsonNulByte(entry)) return true;
-    }
-  }
-  return false;
 }
 
 function serializeWorkspace(ws: WorkspaceRecord): JsonRecord {
@@ -1803,12 +1795,15 @@ export async function handleControlPlaneRequest(
   req: HttpRequestInput,
   deps: ControlPlaneDeps,
 ): Promise<HttpResponseOutput> {
+  if (Buffer.byteLength(req.body, "utf8") > MAX_HTTP_BODY_BYTES) {
+    return jsonError(413, `request body exceeds ${String(MAX_HTTP_BODY_BYTES)} byte limit`, "payload_too_large");
+  }
   if (req.path.includes("\0") || req.body.includes("\0")) {
     return jsonError(400, "request must not contain NUL bytes", "invalid_nul_byte");
   }
   if (req.body.trim().length > 0) {
-    const bodyCheck = parseJsonRecord(req.body);
-    if (bodyCheck.ok && hasJsonNulByte(bodyCheck.value)) {
+    const bodyCheck = parseJsonValue(req.body);
+    if (!bodyCheck.ok && bodyCheck.error.includes("NUL")) {
       return jsonError(400, "request JSON must not contain NUL bytes", "invalid_nul_byte");
     }
   }
@@ -2599,6 +2594,41 @@ export async function handleControlPlaneRequest(
     } catch (cause) {
       return jsonError(400, cause instanceof Error ? cause.message : String(cause));
     }
+  }
+
+  // Streamable HTTP MCP JSON-RPC 2.0 endpoint (`POST /v2/mcp`)
+  if (path === "/v2/mcp") {
+    if (req.method === "POST") {
+      const media = isNonEmptyString(req.contentType)
+        ? (req.contentType.split(";")[0] ?? "").trim().toLowerCase()
+        : "";
+      if (media !== "application/json") {
+        return jsonError(415, "POST /v2/mcp requires Content-Type: application/json", "unsupported_media_type");
+      }
+      const adapter = createRemoteMcpAdapter({ principal, deps, req });
+      const outcome = await dispatchMcpJsonRpcText(req.body, adapter);
+      if (outcome.response === null) {
+        return {
+          status: 202,
+          body: { ok: true },
+          rawBody: "",
+          contentType: "application/json",
+        };
+      }
+      return {
+        status: outcome.httpStatus,
+        body: outcome.response,
+        contentType: "application/json",
+      };
+    }
+    return {
+      status: 405,
+      body: {
+        ok: false,
+        error: "method not allowed on /v2/mcp: use POST for JSON-RPC 2.0 requests (or GET /v2/mcp/events/stream for SEP-3415 SSE)",
+      },
+      headers: [{ name: "allow", value: "POST" }],
+    };
   }
 
   // SEP-3415 MCP Events: list, poll, subscribe, route

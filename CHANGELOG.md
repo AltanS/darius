@@ -2,6 +2,16 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.175.0] - 2026-12-20
+
+Zero-dependency Darius MCP server over Streamable HTTP (`POST /v2/mcp`) and local stdio (`darius mcp`), exposing common CLI and v2 Control Plane actions as tools plus canonical Darius skills (including `migrate-v2`) via MCP tools, resources, and prompts.
+
+### Added
+
+- **Shared JSON-RPC 2.0 MCP server core (`src/v2/mcp/protocol.ts`, `server.ts`, `catalog.ts`, `skills.ts`, `origin.ts`).** Implements MCP `2025-03-26` / `2024-11-05` negotiation (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`, `resources/list`, `resources/read`, `resources/templates/list`, batch requests), pre-dispatch JSON Schema argument validation, iterative stack-based NUL-byte rejection, and 40 unified tools (23 `read`, 17 `order`, zero human-only `approve` tools).
+- **Remote Streamable HTTP (`POST /v2/mcp`) and local stdio (`darius mcp`) transports (`src/v2/mcp/remote-adapter.ts`, `local-adapter.ts`, `src/cli/mcp.ts`, `src/v2/control-plane/http.ts`, `src/v2/server.ts`, `Dockerfile`).** Remote HTTP enforces `Content-Type: application/json` (`415`), `ALLOWED_HOSTS`, `PROXY_IPS` / `X-Tailnet-Device`, scoped Bearer tokens, CSRF/Origin checks, the 25 MiB body cap, central catalog scope checks, untrusted provenance notices (`senderKind`, `trustLabel`, `quoteNotice`), and explicit `human_approval_required` / `passkey_required` `/v2/ui` guidance. Local stdio combines local tracker/work-loop CLI operations (with umbrella discovery via `discoverUmbrellaHints` and flag-injection guards), startup-origin-bound `darius_v2_push_tracker`, and remote Control Plane proxying (`redirect: "error"`, 30s timeout). Both transports refuse unattended runs (`DARIUS_RUN`, `DARIUS_RUN_POLICY`, sandbox mask, and `callsMcp` in `src/harness/gate.ts`).
+- **Canonical skills over MCP and `migrate-v2` procedure (`skills/migrate-v2.md`, `src/cli/skill.ts`, `skills/v2.md`, `docs/v2/architecture.md`, `docs/v2/bay-deploy.md`, `AGENTS.md`).** Added `migrate-v2` to `PROCEDURE_SKILLS` (16 managed skills total) and copied `skills/` into the production Docker image (`Dockerfile`) with command registration on Control Plane startup (`src/v2/server.ts`). Every canonical skill is exposed with zero duplication via read-only tools (`darius_skills_list`, `darius_skill_get`), MCP Resources (`darius://skills/<slug>`), and MCP Prompts (`migrate-v1-to-v2`, `work-loop`, `triage-candles`, `umbrella-discovery`, `crystal-compile`, and `darius-<slug>`).
+
 ## [0.174.0] - 2026-12-20
 
 Umbrella workspace discovery, `--project` / `DARIUS_PROJECT` support across tracker verbs, one-way `darius v2 push-tracker`, passkey-gated create-only `POST /v2/workspaces` with Lut Gholein `/v2/ui` Adopt/Create UI, and Control Plane security hardening.

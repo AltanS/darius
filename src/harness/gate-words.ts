@@ -52,6 +52,7 @@ export const DARIUS_COMMANDS: ReadonlySet<string> = new Set([
   "link",
   "login",
   "marker",
+  "mcp",
   "milestone",
   "onboard",
   "order",
@@ -329,7 +330,7 @@ function plainCommandProblem(words: readonly Word[], program: Program, context: 
 
 /** The person-only word pairs of the gate's rules, read after a program word the shell builds. */
 const PERSON_PAIR =
-  /(?:^|\s)(?:run\s+(?:answer|resume|ack|ack-earlier|now|start|follow-up)|ritual\s+unblock|collie\s+(?:on|off|unset|cards)|watch\s+(?:set|unset)|login\s+(?:set|unset)|key\s+\S+|candle\s+(?:light|answer|accept|blow-out|relight)|email\s+(?:set|test)|v2\s+push-tracker)(?=\s|$)/u;
+  /(?:^|\s)(?:run\s+(?:answer|resume|ack|ack-earlier|now|start|follow-up)|ritual\s+unblock|collie\s+(?:on|off|unset|cards)|watch\s+(?:set|unset)|login\s+(?:set|unset)|key\s+\S+|candle\s+(?:light|answer|accept|blow-out|relight)|email\s+(?:set|test)|v2\s+push-tracker|mcp)(?=\s|$)/u;
 
 /** True when the command's program word is built by the shell and its words name a person's verb pair. */
 function hidesPersonVerb(words: readonly Word[], program: Program): boolean {

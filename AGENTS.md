@@ -69,9 +69,8 @@ The repo currently contains two coexisting layers:
   (`event-sink.ts`) and read-only workspace-scoped SQL (`POST /v2/memory/query`, Pi `query_memory`
   tool) over `v_workspace_events`, `v_trusted_rulings`, `v_lit_candles`, `v_recent_findings`, and
   `v_vigil_latest`, enforcing two-zone (`trusted` vs `untrusted`) provenance.
-- **SEP-3415 MCP Events (`src/v2/control-plane/mcp-events-hub.ts`, `src/v2/contracts/mcp-events.ts`):**
-  `/v2/mcp/events/list`, `/poll`, `/subscribe`, `/stream` (SSE), and human-approved cross-workspace
-  `/route` edges (`mcp_event_edges`).
+- **MCP Server and SEP-3415 MCP Events (`src/v2/mcp/`, `src/cli/mcp.ts`, `src/v2/control-plane/mcp-events-hub.ts`, `src/v2/contracts/mcp-events.ts`):**
+  zero-dependency JSON-RPC 2.0 MCP server shared across remote Streamable HTTP (`POST /v2/mcp`) and local stdio (`darius mcp [--project <name>] [--url <url>] [--cwd <dir>]`), exposing 40 read/order tools (including `darius_skills_list` / `darius_skill_get` and `darius_v2_push_tracker`), MCP Resources (`darius://skills/<slug>`), and MCP Prompts (`migrate-v1-to-v2`, `work-loop`, `triage-candles`, `umbrella-discovery`, `crystal-compile`, `darius-<slug>`), strictly capped at `order` scope with human-only `approve` refusals. Outbound SEP-3415 event routes live at `/v2/mcp/events/list`, `/poll`, `/subscribe`, `/stream` (SSE), and human-approved cross-workspace `/route` edges (`mcp_event_edges`).
 - **Collie Wire v2 bridge (`src/v2/collie/`):** binary-framed Wire v2 client syncing Djinns,
   workspace avatars, Hill Candle/approval cards with first-answer-wins parity, and live steering.
 - **Lut Gholein Automation Dashboard (`/v2/ui`, `src/v2/web/`):** self-hosted Lut Gholein web UI

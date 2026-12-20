@@ -61,10 +61,14 @@ darius console status
 
 Then open interactive `darius console`, run `/auth` to store provider keys in the Control Plane vault and choose live models, and inspect `/workers` or `/model`.
 
-CLI environment variables for one-way tracker pushes (`darius v2 push-tracker`):
+CLI environment variables for `darius mcp` and one-way tracker pushes (`darius v2 push-tracker`):
 
 - `DARIUS_V2_URL`: optional override for the remote Control Plane origin (otherwise reads `v2-console.json` when in remote mode; non-loopback hosts must use `https://`).
-- `DARIUS_V2_TOKEN`: optional Bearer token for `darius v2 push-tracker` (the stored console token in `v2-secrets.json` is only sent to the stored console origin, never to an unrelated `--url` or `DARIUS_V2_URL`).
+- `DARIUS_V2_TOKEN`: optional Bearer token for `darius v2 push-tracker` and `darius mcp` (sent only to the startup-configured Control Plane origin; the stored console token in `v2-secrets.json` is sent only when the target matches the stored console origin).
+
+Remote Streamable HTTP MCP endpoint:
+
+- `POST /v2/mcp` requires `Content-Type: application/json`, runs behind `ALLOWED_HOSTS`, `PROXY_IPS` / `X-Tailnet-Device`, scoped Bearer tokens, CSRF/Origin checks, iterative NUL-byte rejection, and the 25 MiB body cap, and serves all 40 read/order tools plus canonical skills (`Dockerfile` copies `skills/` into the production image).
 
 ## 6. Manifest validation
 

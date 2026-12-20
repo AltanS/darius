@@ -1,13 +1,13 @@
 /**
  * `darius skill [install|uninstall|status|hook]`: teach a Claude Code session
- * darius with one generated skill file and 14 static procedure skills
+ * darius with one generated skill file and 15 static procedure skills
  * (docs/concept.md, "Claude Code sessions and skills").
  *
  *   darius skill              print the generated SKILL.md text (also `darius --skill`)
- *   darius skill install      write 15 stamped files under <claude>, which is
+ *   darius skill install      write 16 stamped files under <claude>, which is
  *                             $CLAUDE_CONFIG_DIR, else ~/.claude:
  *                               skills/darius/SKILL.md          generated
- *                               skills/darius-<name>/SKILL.md   14 procedure skills
+ *                               skills/darius-<name>/SKILL.md   15 procedure skills
  *                             The static text lives in `skills/` of this repo
  *                             (see skills/README.md). No write when a file is
  *                             the same. A file there without a darius stamp is
@@ -127,7 +127,7 @@ Wrong host: \`run now|resume|follow-up\` refuse with \`ssh <host> darius ...\`; 
 
 - \`darius console [status | --exec "<cmd>"]\` connects to the v2 Control Plane (\`/status\`, \`/auth\`, \`/model\`, \`/ws\`, \`/djinn\`, \`/candles\`, \`/workers\`, \`/memory\`, \`/db\`, \`/backup\`).
 - Task Djinns run zero-secret sandboxed branches (\`darius/...\`) with encrypted Run Journal replay (\`resume\`/\`fork\`/\`thaw\`), \`exit 75\` pinned fast paths, 3-level causal taint (\`$h:...\` handles, \`darius/tainted/...\` branches), Bay single-use approvals, and passkeys.
-- Procedures: \`/darius-v2\` (console, replay, taint, approvals) and \`/darius-crystal-compiler\` (compile & verify fast paths).
+- Procedures: \`/darius-v2\` (console, MCP, replay, taint, approvals), \`/darius-migrate-v2\` (v1-to-v2 push), \`/darius-crystal-compiler\` (fast paths).
 
 ## Backups
 
@@ -187,7 +187,7 @@ export function skillPath(dir: string = claudeDir()): string {
   return join(dir, "skills", "darius", "SKILL.md");
 }
 
-/** The 14 procedure skills: 11 tracker, candle (0.113.0), v2 and crystal-compiler (0.173.1). Each is `skills/<name>.md` in this repo. */
+/** The 15 procedure skills: 11 tracker, candle (0.113.0), v2 and crystal-compiler (0.173.1), and migrate-v2. Each is `skills/<name>.md` in this repo. */
 export const PROCEDURE_SKILLS: readonly string[] = [
   "work",
   "work-plan",
@@ -202,6 +202,7 @@ export const PROCEDURE_SKILLS: readonly string[] = [
   "structural-review",
   "candle",
   "v2",
+  "migrate-v2",
   "crystal-compiler",
 ];
 
@@ -219,7 +220,7 @@ export interface ManagedFile {
 }
 
 /**
- * The 15 files of the set, in order: the generated skill, then the 14
+ * The 16 files of the set, in order: the generated skill, then the 15
  * procedure skills. Throws when a static source file is missing.
  */
 export function managedFiles(
@@ -703,7 +704,7 @@ export const skillCommand: Command = {
   name: "skill",
   flags: [],
   summary:
-    "print the Claude Code skill for darius; install | uninstall the skill and 14 procedure skills; status lists them and checks the hooks; hook prints the SessionStart, Stop and PostToolUse hooks",
+    "print the Claude Code skill for darius; install | uninstall the skill and 15 procedure skills; status lists them and checks the hooks; hook prints the SessionStart, Stop and PostToolUse hooks",
   async run(args: ParsedArgs): Promise<number> {
     const verb = args.positional[0];
     switch (verb) {

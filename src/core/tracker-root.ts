@@ -420,6 +420,20 @@ function projectsNearby(cwd: string, marker: Marker | null): string[] {
   return [];
 }
 
+/** Relative child and sibling project hints for umbrella workspaces around `cwd`. */
+export interface UmbrellaHints {
+  readonly below: readonly string[];
+  readonly nearby: readonly string[];
+}
+
+/** Discover child and sibling Darius projects around `cwd` using the same rules as `noTreeReason`. */
+export function discoverUmbrellaHints(cwd: string): UmbrellaHints {
+  const marker = findMarkerSafe(cwd);
+  const below = projectsBelow(cwd);
+  const nearby = below.length > 0 ? [] : projectsNearby(cwd, marker);
+  return { below, nearby };
+}
+
 /** Hint for child projects under an external linked checkout that itself has no tracker. */
 function externalChildrenHint(linkedDirPath: string): string {
   const below = projectsBelow(linkedDirPath);

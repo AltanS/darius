@@ -32,9 +32,9 @@ import { isInsideMask } from "../core/sandbox.ts";
 import { listProjects } from "../core/store.ts";
 import { noTreeReason, resolveTrackerRoot, storeTreeOf } from "../core/tracker-root.ts";
 import { errorMessage } from "../runtime.ts";
-import { loadConsoleConfig, readConsoleSecret } from "../v2/console/config-store.ts";
 import { workspaceSlugProblem } from "../v2/contracts/api.ts";
 import type { TrackerBatchResult } from "../v2/control-plane/store.ts";
+import { resolveControlPlaneConnection } from "../v2/mcp/origin.ts";
 import {
   collectTrackerTreePayload,
   PasskeyRequiredError,
@@ -63,7 +63,7 @@ interface PushTarget {
   readonly iconValue: string | null;
 }
 
-interface PushItemResult {
+export interface PushItemResult {
   readonly slug: string;
   readonly workspaceId: string | null;
   readonly treeDir: string;
@@ -75,7 +75,7 @@ interface PushItemResult {
   readonly parityOk: boolean;
 }
 
-interface PushItemError {
+export interface PushItemError {
   readonly slug: string;
   readonly code?: "passkey_required" | "network_unreachable";
   readonly error: string;
@@ -86,7 +86,7 @@ interface PushItemError {
   readonly bootstrapConfigured?: boolean;
 }
 
-interface PushTrackerJsonOutput {
+export interface PushTrackerJsonOutput {
   ok: boolean;
   code?: "passkey_required";
   adoptUrl?: string;
@@ -95,6 +95,22 @@ interface PushTrackerJsonOutput {
   controlPlaneUrl: string | null;
   results: readonly PushItemResult[];
   errors: readonly PushItemError[];
+}
+
+export interface ExecuteV2PushTrackerOptions {
+  readonly cwd: string;
+  readonly project?: string;
+  readonly asSlug?: string;
+  readonly allProjects?: boolean;
+  readonly dryRun?: boolean;
+  readonly url?: string;
+  readonly fetchFn?: typeof fetch;
+}
+
+export interface ExecuteV2PushTrackerOutcome {
+  readonly exitCode: number;
+  readonly output: PushTrackerJsonOutput;
+  readonly passkeyNotes: readonly PasskeyRequiredDetails[];
 }
 
 function stringFlag(args: ParsedArgs, name: string): string | undefined {
@@ -118,37 +134,6 @@ function iconFromCheckout(checkout: string | null): CheckoutIcon {
     return { iconKind: "image", iconValue: icon.path };
   } catch {
     return { iconKind: null, iconValue: null };
-  }
-}
-
-function isLoopbackHost(hostname: string): boolean {
-  const lower = hostname.toLowerCase();
-  return lower === "127.0.0.1" || lower === "localhost" || lower === "::1" || lower === "[::1]";
-}
-
-/** Validate Control Plane URL, block credentials and non-loopback HTTP, and normalize to origin only. */
-function normalizeControlPlaneOrigin(raw: string): string {
-  let parsed: URL;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    throw new UsageError(`invalid Control Plane URL: ${raw}`);
-  }
-  if (parsed.username !== "" || parsed.password !== "") {
-    throw new UsageError("Control Plane URL must not include embedded credentials");
-  }
-  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopbackHost(parsed.hostname))) {
-    throw new UsageError("Control Plane URL must use https:// (http:// is allowed only for localhost / 127.0.0.1)");
-  }
-  return parsed.origin;
-}
-
-function tryNormalizeOrigin(raw: string | null): string | null {
-  if (raw === null || raw.trim().length === 0) return null;
-  try {
-    return new URL(raw.trim()).origin;
-  } catch {
-    return null;
   }
 }
 
@@ -304,15 +289,17 @@ function formatPasskeyGuidance(details: PasskeyRequiredDetails): string[] {
   return lines;
 }
 
-async function runPushTracker(args: ParsedArgs): Promise<number> {
-  if (args.positional.length > 1) throw new UsageError(USAGE);
-  if (envText("DARIUS_RUN") !== undefined || isInsideMask()) {
+/** Execute local v1-to-v2 tracker push programmatically (shared by CLI and MCP stdio). */
+export async function executeV2PushTracker(
+  opts: ExecuteV2PushTrackerOptions,
+): Promise<ExecuteV2PushTrackerOutcome> {
+  if (envText("DARIUS_RUN") !== undefined || envText("DARIUS_RUN_POLICY") !== undefined || isInsideMask()) {
     throw new Error("v2 push-tracker cannot run inside an unattended ritual or sandboxed run");
   }
 
-  const project = stringFlag(args, "project");
-  const asSlug = stringFlag(args, "as");
-  const allProjects = args.flags["all-projects"] === true;
+  const project = opts.project;
+  const asSlug = opts.asSlug;
+  const allProjects = opts.allProjects === true;
   if (allProjects && project !== undefined) {
     throw new UsageError("use --project or --all-projects, not both");
   }
@@ -322,29 +309,17 @@ async function runPushTracker(args: ParsedArgs): Promise<number> {
   if (asSlug !== undefined) {
     assertValidTargetSlug(asSlug, false);
   }
-  const dryRun = args.flags["dry-run"] === true;
-  const urlFlag = stringFlag(args, "url");
-
-  const consoleCfg = loadConsoleConfig();
-  const consoleRemoteUrl = consoleCfg.mode === "remote" ? consoleCfg.db.remoteUrl : null;
-  const rawUrl = urlFlag?.trim() || envText("DARIUS_V2_URL") || consoleRemoteUrl;
-  if (!dryRun && rawUrl === null) {
+  const dryRun = opts.dryRun === true;
+  const conn = resolveControlPlaneConnection({ urlOverride: opts.url ?? null });
+  if (!dryRun && conn.controlPlaneUrl === null) {
     throw new Error(
       'no v2 Control Plane URL configured: pass --url <https://...>, set DARIUS_V2_URL, or run \'darius console --exec "/db remote <url>"\'',
     );
   }
-  const controlPlaneUrl = rawUrl === null ? null : normalizeControlPlaneOrigin(rawUrl);
+  const controlPlaneUrl = conn.controlPlaneUrl;
+  const bearerToken = conn.bearerToken;
 
-  // Never send the stored console token to an unrelated origin from --url or DARIUS_V2_URL.
-  const consoleOrigin = tryNormalizeOrigin(consoleRemoteUrl);
-  const envToken = envText("DARIUS_V2_TOKEN");
-  const storedToken =
-    consoleCfg.auth.mode === "token" && controlPlaneUrl !== null && consoleOrigin === controlPlaneUrl
-      ? readConsoleSecret("control_plane_token")
-      : null;
-  const bearerToken = envToken ?? storedToken;
-
-  const targets = resolvePushTargets(process.cwd(), { project, allProjects, asSlug });
+  const targets = resolvePushTargets(opts.cwd, { project, allProjects, asSlug });
   const results: PushItemResult[] = [];
   const errors: PushItemError[] = [];
   const passkeyNotes: PasskeyRequiredDetails[] = [];
@@ -382,6 +357,7 @@ async function runPushTracker(args: ParsedArgs): Promise<number> {
         iconKind: target.iconKind,
         iconValue: target.iconValue,
         bearerToken,
+        fetchFn: opts.fetchFn,
       });
       results.push({
         slug: pushed.slug,
@@ -421,37 +397,53 @@ async function runPushTracker(args: ParsedArgs): Promise<number> {
   const ok = errors.length === 0 && allParityOk;
   const hasHardError =
     !allParityOk || errors.some((e) => e.code !== "passkey_required" && e.code !== "network_unreachable");
-  const code = ok ? EXIT_OK : hasHardError ? EXIT_FAILED : EXIT_INCONCLUSIVE;
+  const exitCode = ok ? EXIT_OK : hasHardError ? EXIT_FAILED : EXIT_INCONCLUSIVE;
 
-  if (args.json) {
-    const firstPasskey = errors.find((e) => e.code === "passkey_required");
-    const payload: PushTrackerJsonOutput = { ok, dryRun, controlPlaneUrl, results, errors };
-    if (firstPasskey !== undefined) {
-      payload.code = "passkey_required";
-      payload.adoptUrl = firstPasskey.adoptUrl;
-      payload.passkeysUrl = firstPasskey.passkeysUrl;
-    }
-    console.log(JSON.stringify(payload));
-    return code;
+  const firstPasskey = errors.find((e) => e.code === "passkey_required");
+  const output: PushTrackerJsonOutput = { ok, dryRun, controlPlaneUrl, results, errors };
+  if (firstPasskey !== undefined) {
+    output.code = "passkey_required";
+    output.adoptUrl = firstPasskey.adoptUrl;
+    output.passkeysUrl = firstPasskey.passkeysUrl;
   }
 
-  if (results.length === 0 && errors.length === 0) {
+  return { exitCode, output, passkeyNotes };
+}
+
+async function runPushTracker(args: ParsedArgs): Promise<number> {
+  if (args.positional.length > 1) throw new UsageError(USAGE);
+
+  const outcome = await executeV2PushTracker({
+    cwd: process.cwd(),
+    project: stringFlag(args, "project"),
+    asSlug: stringFlag(args, "as"),
+    allProjects: args.flags["all-projects"] === true,
+    dryRun: args.flags["dry-run"] === true,
+    url: stringFlag(args, "url"),
+  });
+
+  if (args.json) {
+    console.log(JSON.stringify(outcome.output));
+    return outcome.exitCode;
+  }
+
+  if (outcome.output.results.length === 0 && outcome.output.errors.length === 0) {
     console.log("· no local tracker trees found");
     return EXIT_OK;
   }
-  for (const item of results) {
+  for (const item of outcome.output.results) {
     console.log(formatResultLine(item));
   }
-  for (const details of passkeyNotes) {
+  for (const details of outcome.passkeyNotes) {
     for (const line of formatPasskeyGuidance(details)) {
       console.error(line);
     }
   }
-  for (const failure of errors) {
+  for (const failure of outcome.output.errors) {
     if (failure.code === "passkey_required") continue;
     console.error(`! ${failure.slug}: ${failure.error}`);
   }
-  return code;
+  return outcome.exitCode;
 }
 
 export const v2Command: Command = {

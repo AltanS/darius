@@ -45,13 +45,47 @@ Djinns and operators query workspace history via `POST /v2/memory/query` and the
 
 ### 5. MCP Server and MCP Events (SEP-3415)
 
-darius v2 exposes scoped HTTP and MCP endpoints with three token scopes (`src/v2/contracts/api.ts`):
+darius v2 ships a zero-dependency JSON-RPC 2.0 MCP server (`src/v2/mcp/`) across two transports sharing one tool, prompt, and resource catalog:
 
-- `read`: fleet status, workers, models, dashboard, tracker reads, and read-only DuckDB memory queries.
-- `order`: Djinn steering, branch handoffs, tracker writes, lighting Candles, and worker WebSocket sessions.
-- `approve`: verified human operator only (answering, accepting, or extinguishing Candles, resolving approvals, writing workspaces, vaulted keys, model overrides, and cross-workspace edges).
+- **Remote Control Plane Streamable HTTP (`POST /v2/mcp`):** runs alongside SEP-3415 event routes behind `ALLOWED_HOSTS`, `PROXY_IPS` / `X-Tailnet-Device`, scoped Bearer tokens, CSRF/Origin checks, NUL-byte rejection, and the 25 MiB body cap.
+- **Local stdio CLI (`darius mcp [--project <name>] [--url <url>] [--cwd <dir>]`):** serves local tracker tools (honoring `--project`, `cwd`, and umbrella discovery) and proxies v2 Control Plane tools to `POST <origin>/v2/mcp`. The Control Plane origin is fixed at startup (`--url`, `DARIUS_V2_URL`, or `v2-console.json`) and cannot be redirected by model tool calls; stored console tokens are sent only to the exact stored console origin, and `DARIUS_V2_TOKEN` binds only to that startup origin. `darius mcp` refuses unattended ritual runs (`DARIUS_RUN`, `DARIUS_RUN_POLICY`, sandbox mask, and harness gate).
+
+darius enforces its three-scope model strictly (`src/v2/contracts/api.ts`):
+
+- `read`: fleet status, workspaces (including unregistered worker-discovered repos), workers, tracker reads, Milestone Finder, Djinn threads, read-only DuckDB memory queries (`trusted_only` vs `all_untrusted`), and SEP-3415 MCP event discovery/polling.
+- `order`: tracker writes, claims, worklogs, local verification and work-loop verbs, lighting Candles, untrusted-zone MCP Djinn messages, Task Djinn branch handoffs, and lossless `darius_v2_push_tracker` pushes.
+- `approve`: verified human operator only. MCP agents never hold `approve` scope and can never answer, accept, or extinguish Candles, resolve capability approvals, create workspaces under `REQUIRE_PASSKEY_APPROVE=1`, write vaulted keys, set model overrides, pin fast paths, or revoke passkeys. Calling a human-only action or missing passkey-protected workspace returns structured `human_approval_required` or `passkey_required` guidance with the exact `/v2/ui` link.
+
+Canonical Darius skills (`skills/*.md` plus the generated `darius` skill) are exposed with zero duplication as read-only MCP tools (`darius_skills_list` and `darius_skill_get`), MCP Resources (`darius://skills/<slug>`), and MCP Prompts (`darius-<slug>` plus parameterized workflows `migrate-v1-to-v2`, `work-loop`, `triage-candles`, `umbrella-discovery`, and `crystal-compile`). This allows Claude Code, `agy`, Codex, and other MCP hosts to read Darius procedures on demand without installing global static skill files.
 
 Outbound SEP-3415 MCP Events (`candle.lit`, `candle.updated`, `vigil.flagged`, `djinn.completed`, `approval.requested`, `workspace.contract_event`) support discovery (`GET /v2/mcp/events/list`), cursor polling (`POST /v2/mcp/events/poll`), subscriptions (`POST /v2/mcp/events/subscribe`), and SSE streaming (`GET /v2/mcp/events/stream`). Cross-workspace event routing (`POST /v2/mcp/events/route`) requires an enabled, human-approved row in `mcp_event_edges`.
+
+#### MCP Client Setup
+
+Connect local agent sessions over stdio so they can use both local tracker commands and the configured v2 Control Plane:
+
+```bash
+# Claude Code (local stdio server)
+claude mcp add darius -- darius mcp
+
+# Claude Code (explicit Control Plane URL and default project)
+claude mcp add darius -- darius mcp --project acme-web --url https://darius.example.internal
+```
+
+JSON client configuration (`.mcp.json`, `agy`, or any stdio MCP host):
+
+```json
+{
+  "mcpServers": {
+    "darius": {
+      "command": "darius",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Remote Streamable HTTP MCP clients can also connect directly to `https://darius.example.internal/v2/mcp` using a scoped `read` or `order` Bearer token in the `Authorization` header (never embed tokens in URLs or committed files).
 
 ### 6. Automation Dashboard, Collie v2, and `darius console`
 

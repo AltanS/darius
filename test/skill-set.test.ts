@@ -1,5 +1,5 @@
 /**
- * The skill set: the generated skill and 14 static procedure skills. The
+ * The skill set: the generated skill and 15 static procedure skills. The
  * darius agent was retired in 0.71.0: install and setup remove a stamped
  * agents/darius.md and leave any other. Install, uninstall, status and the
  * setup refresh, each in a throwaway CLAUDE_CONFIG_DIR.
@@ -71,7 +71,7 @@ interface Entry {
   version: string | null;
 }
 
-test("the repo holds the static text: 14 skills and no agent, with no em dash and no plugin name left", () => {
+test("the repo holds the static text: 15 skills and no agent, with no em dash and no plugin name left", () => {
   const dir = skillSourceDir();
   for (const name of PROCEDURE_SKILLS) {
     const text = readFileSync(join(dir, `${name}.md`), "utf8");
@@ -123,15 +123,20 @@ test("the v2 and crystal-compiler skills document console, replay, fast paths, t
   for (const part of ["splitTrainAndHeldOut", "evaluateCandidateFastPath", "buildPromotionCandleProposal", "Exit `75`"]) {
     assert.ok(cc.includes(part), `crystal-compiler.md missing: ${part}`);
   }
+  const mig = readFileSync(join(skillSourceDir(), "migrate-v2.md"), "utf8");
+  assert.match(mig, /^---\nname: darius-migrate-v2\n/u);
+  for (const part of ["darius_root", "darius_v2_push_tracker", "REQUIRE_PASSKEY_APPROVE=1", "/v2/ui?adopt=", "parityOk: true", "docs/v2/cutover.md"]) {
+    assert.ok(mig.includes(part), `migrate-v2.md missing: ${part}`);
+  }
 });
 
-test("install writes 15 stamped files and no agent; a second install writes none", () => {
+test("install writes 16 stamped files and no agent; a second install writes none", () => {
   const { claude, env } = sandbox();
   const first = darius(env, ["skill", "install", "--json"]);
   assert.equal(first.code, 0, first.stderr);
   const files = JSON.parse(first.stdout).files;
   assert.equal(files.length, SKILL_NAMES.length);
-  assert.equal(files.length, 15);
+  assert.equal(files.length, 16);
   assert.ok(files.every((entry: { result: string }) => entry.result === "written"));
   for (const path of allPaths(claude)) {
     assert.ok(existsSync(path), path);
@@ -178,7 +183,7 @@ test("install leaves an agents/darius.md that is not darius-owned alone, exit 0"
   assert.equal(readFileSync(agent, "utf8"), "my own agent\n");
 });
 
-test("uninstall removes the 15 files and their dirs, also an old stamped agent, keeps agents/, and leaves an unstamped file", () => {
+test("uninstall removes the 16 files and their dirs, also an old stamped agent, keeps agents/, and leaves an unstamped file", () => {
   const { claude, env } = sandbox();
   darius(env, ["skill", "install"]);
   const oldAgent = writeOldAgent(claude);
@@ -200,7 +205,7 @@ test("uninstall removes the 15 files and their dirs, also an old stamped agent, 
   assert.deepEqual(readdirSync(join(clean.claude, "skills")), []);
 });
 
-test("status lists 15 files, one line each, all ok after install; --json is an array", () => {
+test("status lists 16 files, one line each, all ok after install; --json is an array", () => {
   const { env } = sandbox();
   darius(env, ["skill", "install"]);
   const count = SKILL_NAMES.length;

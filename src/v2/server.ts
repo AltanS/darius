@@ -12,6 +12,8 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 
+import { registerCommands } from "../cli/commands.ts";
+import { listCommands } from "../cli/registry.ts";
 import { isString } from "./contracts/json.ts";
 import { authenticateRequest, type AuthConfig } from "./control-plane/auth.ts";
 import { MasterDjinnRunner, type DjinnProviderFactoryInput } from "./control-plane/djinn-runner.ts";
@@ -145,6 +147,7 @@ function isAddressInfo(addr: string | AddressInfo | null): addr is AddressInfo {
 
 /** Start the darius v2 Control Plane HTTP + Worker WebSocket server. */
 export async function startControlPlaneServer(opts: StartControlPlaneOptions): Promise<RunningControlPlane> {
+  if (listCommands().length === 0) registerCommands();
   const store = opts.store ?? new MemoryControlPlaneStore();
   const eventsHub = new McpEventsHub();
   const workerHub = new WorkerHub(store, eventsHub);
