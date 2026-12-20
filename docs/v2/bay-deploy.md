@@ -7,7 +7,7 @@ This guide describes the generic deployment contract for running the darius v2 C
 - Declare `[needs.postgres]` in `bay.toml` to provision an isolated PostgreSQL 17 database and user with nightly backups. Bay injects `DATABASE_URL` into the container.
 - For point-in-time recovery on a dedicated database, Bay also supports `[services.postgres.backup] pitr = "7d"`.
 - Declare `release = "bun src/v2/migrate.ts"` in `bay.toml`. Bay runs the release command once in a one-shot container of the new image before swapping traffic. A non-zero exit keeps the previous container serving.
-- All schema migrations live under `sql/v2/` (`001_initial.sql`, `002_store_persistence_columns.sql`, `003_model_routing.sql`). `applyMigrations` tracks SHA-256 digests in `schema_migrations` and refuses altered historical migrations. `src/v2/main.ts` also applies pending migrations idempotently on boot when `DATABASE_URL` is set.
+- All schema migrations live under `sql/v2/` (`001_initial.sql` through `005_m4_membrane.sql`). `applyMigrations` tracks SHA-256 digests in `schema_migrations` and refuses altered historical migrations. `src/v2/main.ts` also applies pending migrations idempotently on boot when `DATABASE_URL` is set.
 
 ## 2. Environment variables and secrets
 
@@ -19,7 +19,8 @@ This guide describes the generic deployment contract for running the darius v2 C
 - `PROXY_IPS`: comma-separated IP addresses of the tailnet identity proxy allowed to inject `X-Tailnet-Device`. IPv4-mapped IPv6 addresses (`::ffff:...`) normalize automatically.
 - `ALLOWED_HOSTS`: comma-separated Host header allowlist (for example `darius.example.internal`). Requests with any other Host fail closed with HTTP 403.
 - `ALLOWED_DEVICES`: comma-separated tailnet device names allowed human `approve` access (for example `workstation-1,laptop-1,phone-1`).
-- `VAULT_MASTER_KEY_HEX`: 64 hex characters (32 bytes) used for AES-256-GCM encryption of vaulted provider API keys (`workspace_keys`). Set this via Bay secrets, never in `bay.toml`. It is required for `POST /v2/keys` and live `GET /v2/models` provider discovery.
+- `VAULT_MASTER_KEY_HEX`: 64 hex characters (32 bytes) used for AES-256-GCM encryption of vaulted provider API keys (`workspace_keys`) and AAD-bound Run Journal blobs. Set this via Bay secrets, never in `bay.toml`. It is required for `POST /v2/keys` and live `GET /v2/models` provider discovery.
+- `REQUIRE_PASSKEY_APPROVE` (`1` to enforce), `WEBAUTHN_RP_ID`, `APPROVER_DEVICES`, and `PASSKEY_BOOTSTRAP_SECRET` (vaulted secret): enforce FIDO2/WebAuthn passkey step-up (`ES256`/`EdDSA`) on all human `approve` actions and workspace creation (`POST /v2/workspaces`), with browser enrollment and revocation at `/v2/ui/settings/models#passkeys`.
 
 ## 3. Tailnet identity gate (`X-Tailnet-Device`)
 
@@ -47,7 +48,7 @@ Worker environment variables (`src/v2/worker/main.ts`):
 - `DARIUS_WORKER_REPO_PATH`: fallback local git repository path (defaults to current working directory).
 - `DARIUS_WORKER_EXIT_AFTER_WELCOME`: set to `1` for one-shot connectivity smoke tests.
 
-Note: as of `v0.168.0`, `src/v2/worker/main.ts` connects, probes sandbox drivers, and exchanges heartbeats using a deterministic-only noop provider. Wiring live vaulted Pi provider credentials and per-worker repo-affinity routing are next before full v1 cutover.
+Machine Workers execute Task Djinn turns through the Control Plane LLM proxy (`POST /v2/worker/llm-step`, zero raw provider keys on workers) and advertise discovered local repositories for per-worker repo-affinity routing (`004_worker_repos.sql`).
 
 ## 5. Connecting `darius console`
 

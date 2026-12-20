@@ -14,30 +14,42 @@ A workflow scheduler, speakable durable Djinn platform, and project tracker for 
 It tracks milestones, specs, recurring rituals, one-shot vigils, and keyed Candles, and keeps a
 human operator in control of decisions and spend.
 
-## Two coexisting generations (v0.168.0)
+## Two coexisting generations (v0.175.0)
 
-**darius v2 (Control Plane, Djinns, and `darius console`)** is the central PostgreSQL 17 platform
-under `src/v2/` and `sql/v2/`:
+**darius v2 (Control Plane, Djinns, MCP Server, and `darius console`)** is the central PostgreSQL 17
+platform under `src/v2/` and `sql/v2/`:
 
-- **Control Plane and central scheduler:** one PostgreSQL 17 database owns shared workspaces,
-  vaulted provider keys, trusted model overrides, Djinns, runs, Candles, and tracker tables. One
-  central single-dispatch scheduler queues idempotent runs (`job:<id>:<nextDueAt>`), preventing
-  double-runs across connected Machine Workers (`GET /v2/workers`).
+- **Control Plane and central scheduler:** one PostgreSQL 17 database (`001` through `005`
+  migrations) owns shared workspaces, vaulted provider keys, trusted model overrides, Djinns, runs,
+  encrypted Run Journals, WebAuthn passkeys, Candles, and tracker tables. One central
+  single-dispatch scheduler queues idempotent runs (`job:<id>:<nextDueAt>`), preventing double-runs
+  across connected Machine Workers (`GET /v2/workers`).
 - **Fail-closed model routing and live discovery:** neutral tiers (`fast`, `balanced`, `deep`,
   `default`) auto-route across configured keys, while concrete pins fail closed and light a
   `missing-key:<provider>` Candle until you add a key or approve a trusted override. `GET /v2/models`
   discovers live chat models directly from Anthropic, Gemini, OpenAI, and OpenRouter using vaulted
   keys inside the Control Plane.
-- **Interactive `darius console`:** run `darius console` for a terminal UI with slash commands
-  (`/`, `/status`, `/auth`, `/model`, `/ws`, `/candles`, `/workers`, `/memory`, `/djinn`), masked
-  key paste, live model pickers, and plain-text Master Djinn chat, or use `darius console --exec`
-  for ANSI-free scripting. Each machine stores only a small local pointer (`v2-console.json`).
-- **Memory, events, and surfaces:** read-only workspace-scoped DuckDB memory (`POST /v2/memory/query`),
-  SEP-3415 MCP Events, Collie Wire v2 bridge, and the zero-CDN Automation Dashboard (`/v2/ui`).
-- **Current worker status:** standalone Machine Workers (`bun src/v2/worker/main.ts`) connect over
-  `/v2/ws/worker` with 25-second heartbeats and sandbox driver probing (`podman`, `/dev/kvm`).
-  Wiring live vaulted Pi provider credentials and per-worker repo-affinity routing are next before
-  retiring legacy v1 scheduled timers.
+- **Zero-dependency MCP server (`POST /v2/mcp` and `darius mcp`):** shares one JSON-RPC 2.0 catalog
+  across remote Streamable HTTP and local stdio (`darius mcp [--project <name>] [--url <url>]`).
+  Exposes 40 `read` and `order` tools (local and remote tracker operations, umbrella discovery,
+  Work Loop verbs, Djinns, read-only DuckDB memory, SEP-3415 MCP events, and one-way lossless
+  `darius_v2_push_tracker`), plus all 16 canonical Darius skills (including `migrate-v2`) via
+  `darius_skills_list` / `darius_skill_get`, MCP Resources (`darius://skills/<slug>`), and MCP
+  Prompts (`migrate-v1-to-v2`, `work-loop`, `triage-candles`, `umbrella-discovery`,
+  `crystal-compile`, and `darius-<slug>`). Human-only `approve` actions are never exposed over MCP.
+- **Interactive `darius console` and `/v2/ui`:** run `darius console` for a terminal UI with slash
+  commands (`/`, `/status`, `/auth`, `/model`, `/ws`, `/candles`, `/workers`, `/memory`, `/djinn`),
+  masked key paste, live model pickers, and plain-text Master Djinn chat, or use `darius console
+  --exec` for ANSI-free scripting. The zero-CDN Lut Gholein Automation Dashboard (`/v2/ui`) serves
+  fleet status, Djinns, WebAuthn passkey enrollment and approval step-up
+  (`/v2/ui/settings/models#passkeys`), Adopt/Create workspace registration (`?adopt=<slug>`),
+  and Milestone Finder.
+- **Zero-secret Machine Workers and World Continuum:** Machine Workers (`bun src/v2/worker/main.ts`)
+  connect over `/v2/ws/worker` with 25-second heartbeats, repo-affinity routing, fail-closed
+  rootless OCI (`container`) or `microvm` sandboxes, Control Plane LLM proxy turns
+  (`/v2/worker/llm-step`, zero raw keys on workers), AAD-encrypted Run Journals (`resume`/`fork`/
+  `thaw`), `exit 75` pinned fast paths, 3-level causal taint (`$h:...` handles, `darius/tainted/...`
+  branches), and single-use human-approved write execution.
 - **v2 guides:** [v2 Architecture](docs/v2/architecture.md),
   [Bay Deployment](docs/v2/bay-deploy.md), [Cutover Checklist](docs/v2/cutover.md), and
   [Bay Manifest Example](deploy/bay.toml.example).

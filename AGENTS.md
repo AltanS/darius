@@ -42,9 +42,9 @@ The repo currently contains two coexisting layers:
   lighting `job-blocked:<slug>`), and worker WebSocket hub (`/v2/ws/worker`, `GET /v2/workers`,
   25-second heartbeats).
 - **SQL migrations (`sql/v2/`):** `001_initial.sql`, `002_store_persistence_columns.sql`,
-  `003_model_routing.sql`, plus `duckdb_views.sql`. Never edit an already-applied numbered
-  migration file: `applyMigrations` records and verifies SHA-256 digests in `schema_migrations`.
-  Add a new numbered migration instead.
+  `003_model_routing.sql`, `004_worker_repos.sql`, and `005_m4_membrane.sql`, plus
+  `duckdb_views.sql`. Never edit an already-applied numbered migration file: `applyMigrations`
+  records and verifies SHA-256 digests in `schema_migrations`. Add a new numbered migration instead.
 - **Fail-closed model routing and live discovery (`src/v2/control-plane/model-routing.ts`,
   `model-catalog.ts`):** neutral tiers (`fast`, `balanced`, `deep`, `default`), strict concrete
   vendor pins with optional OpenRouter proxy, `missing-key:<provider>` Candles on missing keys,
@@ -55,10 +55,10 @@ The repo currently contains two coexisting layers:
 - **Machine Workers and Pi runtime (`src/v2/worker/`):** `main.ts`, `daemon.ts`, `oci-driver.ts`
   (rootless `podman`), `microvm-driver.ts` (opt-in NixOS `microvm.nix`), `capability-proxy.ts`,
   `worktree.ts`, `ws-client.ts`, `pi-runtime.ts`, and `providers.ts` (`anthropic`, `gemini`,
-  `openai`, `openrouter`). Workers never self-schedule. Note current status: standalone
-  `src/v2/worker/main.ts` connects over `/v2/ws/worker` with heartbeats and sandbox probing; wiring
-  live vaulted Pi provider credentials and per-worker repo-affinity routing are next before full v1
-  cutover.
+  `openai`, `openrouter`). Workers never self-schedule, never hold raw LLM provider keys (model
+  turns proxy through `POST /v2/worker/llm-step` with attempt fencing), enforce fail-closed driver
+  matching and symlink-safe file tools, and advertise discovered local repos for repo-affinity
+  routing.
 - **Interactive `darius console` (`src/cli/console.ts`, `src/v2/console/`):** slash commands (`/`,
   `/status`, `/auth`, `/model`, `/db`, `/backup`, `/djinn`, `/candles`, `/memory`, `/workspaces` or
   `/ws`, `/workers`, `/help`, `/quit`), masked TTY secret paste, live model pickers, plain-text

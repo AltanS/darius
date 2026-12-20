@@ -22,8 +22,9 @@ This checklist covers migrating an existing v0/v1 setup to the v2 Control Plane 
 ## 2. Database and Tracker Migration
 
 1. Provision PostgreSQL 17 with nightly backups (`[needs.postgres]` in `bay.toml`).
-2. Apply numbered SQL migrations from `sql/v2/` (`001_initial.sql`, `002_store_persistence_columns.sql`, `003_model_routing.sql`) using `bun src/v2/migrate.ts` (configured as the Bay `release` hook).
+2. Apply numbered SQL migrations from `sql/v2/` (`001_initial.sql` through `005_m4_membrane.sql`) using `bun src/v2/migrate.ts` (configured as the Bay `release` hook).
 3. Migrate each workspace's tracker tree losslessly:
+   - MCP guided workflow: call `darius_skill_get` with `skill: "migrate-v2"` (or MCP prompt `migrate-v1-to-v2` / resource `darius://skills/migrate-v2`), then inspect with `darius_root` and push with `darius_v2_push_tracker` (`dryRun: true` first, then live push).
    - CLI push (works directly for both v1 store-mode checkouts and legacy git-mode `.tracker/` repos, without running `darius onboard` or `darius migrate` first):
      ```bash
      darius v2 push-tracker --dry-run
@@ -44,20 +45,16 @@ This checklist covers migrating an existing v0/v1 setup to the v2 Control Plane 
 5. Start Machine Workers (`bun src/v2/worker/main.ts`), confirm they appear online with expected drivers in `GET /v2/workers` and `/workers`, and verify one idle worker WebSocket stays connected past 10 minutes through the tailnet ingress with 25-second heartbeats.
 6. Connect the Collie v2 bridge (`src/v2/collie/`) and confirm first-answer-wins parity between `/v2/ui` and Collie Hill.
 
-## 4. Pre-Cutover Worker Readiness Note
+## 4. Pre-Cutover Readiness Note
 
-As of `v0.168.0`, the standalone worker daemon (`src/v2/worker/main.ts`) connects over `/v2/ws/worker`, probes sandbox drivers (`podman`, `/dev/kvm`), and exchanges 25-second heartbeats, while executing runs with a deterministic-only noop provider and a single `DARIUS_WORKER_REPO_PATH` fallback.
+Machine Workers (`src/v2/worker/main.ts`) execute Task Djinn runs through the Control Plane LLM proxy (`POST /v2/worker/llm-step`, zero raw keys on workers), advertise discovered local repositories for per-worker repo-affinity routing (`004_worker_repos.sql`), enforce fail-closed `container`/`microvm` sandboxes, and record AAD-encrypted Run Journals (`005_m4_membrane.sql`).
 
-Complete these two worker items before retiring legacy v1 `run-due` timers:
-
-- Wire decrypted vaulted Pi provider credentials (`src/v2/worker/providers.ts`) into dispatched worker runs outside the sandbox.
-- Add per-worker repository affinity routing so the central scheduler dispatches each workspace job to a worker that holds its repository.
+Keep v2 scheduled jobs at `0` for active v1 rituals during coexistence until you begin the 48-hour shadow soak.
 
 ## 5. Operator Approval Gate
 
 Before deleting any v0/v1 code or retiring legacy cron units, confirm:
 
-- Live Pi provider credential wiring and per-worker repo-affinity routing are shipped and verified.
 - All scheduled rituals and vigils run on v2 workers for at least 48 hours without unexpected Candles or double-runs.
 - DuckDB Parquet event flushes land cleanly in object storage and `POST /v2/memory/query` returns expected rows across `v_workspace_events`, `v_trusted_rulings`, `v_lit_candles`, `v_recent_findings`, and `v_vigil_latest`.
 - Operator explicitly approves legacy removal.
