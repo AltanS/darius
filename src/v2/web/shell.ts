@@ -115,7 +115,8 @@ export function renderShell(opts: ShellRenderOptions): string {
   const theme = opts.theme ?? "dark";
   const density = opts.density ?? "normal";
   const waitingDjinns = opts.snapshot.djinns.filter((d) => d.status === "waiting_human" || d.status === "blocked").length;
-  const urgentCount = opts.snapshot.litCandles.length + opts.snapshot.pendingApprovals + waitingDjinns;
+  const approvalsPendingCount = opts.snapshot.pendingApprovals + opts.snapshot.litCandles.length;
+  const urgentCount = approvalsPendingCount + waitingDjinns;
   const activeDjinns = opts.snapshot.djinns.filter((d) => d.status === "running" || d.status === "waiting_human").length;
 
   // Count urgent attention items per workspace for flat sidebar badges.
@@ -135,10 +136,12 @@ export function renderShell(opts: ShellRenderOptions): string {
     icon: "overview" | "approval" | "djinn" | "machine" | "model" | "memory",
     label: string,
     badgeHtml = "",
+    extraClass = "",
   ): string => {
     const on = opts.activeSection === section ? " on" : "";
+    const extra = extraClass.length > 0 ? ` ${extraClass}` : "";
     const cur = opts.activeSection === section ? ` aria-current="page"` : "";
-    return `<a class="rail-item${on}" href="${href}"${cur}><span class="rail-item-l">${renderIcon(icon, 16, "rail-ico")}<span class="rail-label">${escapeHtml(label)}</span></span>${badgeHtml}</a>`;
+    return `<a class="rail-item${on}${extra}" href="${href}"${cur}><span class="rail-item-l">${renderIcon(icon, 16, "rail-ico")}<span class="rail-label">${escapeHtml(label)}</span></span>${badgeHtml}</a>`;
   };
 
   const activeWorkspace =
@@ -211,6 +214,31 @@ export function renderShell(opts: ShellRenderOptions): string {
       ? ""
       : `\n<script type="application/json" id="passkey-config">${safeJsonScript(JSON.stringify(opts.passkeyConfig))}</script>`;
 
+  const mbarApproveCls = [
+    "mbar-approve",
+    approvalsPendingCount > 0 ? "has-pending" : "",
+    opts.activeSection === "approve" ? "on" : "",
+  ]
+    .filter((c) => c.length > 0)
+    .join(" ");
+  const mbarApproveHtml = `<a class="${mbarApproveCls}" href="/v2/ui/approve" aria-label="Approvals${approvalsPendingCount > 0 ? ` (${String(approvalsPendingCount)} outstanding)` : ""}">${renderIcon("approval", 15, "ico")}<span class="mbar-approve-label">Approvals</span>${approvalsPendingCount > 0 ? `<span class="mbar-approve-count">${String(approvalsPendingCount)}</span>` : ""}</a>`;
+
+  const approveBarParts: string[] = [];
+  if (opts.snapshot.pendingApprovals > 0) {
+    approveBarParts.push(
+      `${String(opts.snapshot.pendingApprovals)} ${opts.snapshot.pendingApprovals === 1 ? "capability" : "capabilities"}`,
+    );
+  }
+  if (opts.snapshot.litCandles.length > 0) {
+    approveBarParts.push(
+      `${String(opts.snapshot.litCandles.length)} ${opts.snapshot.litCandles.length === 1 ? "lit candle" : "lit candles"}`,
+    );
+  }
+  const approveBarHtml =
+    approvalsPendingCount > 0 && opts.activeSection !== "approve"
+      ? `<div class="approve-bar" role="status"><span class="approve-bar-text">${renderIcon("approval", 16, "ico")}<strong>${String(approvalsPendingCount)} ${approvalsPendingCount === 1 ? "approval" : "approvals"} outstanding</strong><span class="muted small">(${escapeHtml(approveBarParts.join(", "))})</span></span><a class="act-btn-confirm" href="/v2/ui/approve">Review &amp; Confirm</a></div>`
+      : "";
+
   return `<!doctype html>
 <html lang="en" data-theme="${theme}" data-density="${density}">
 <head>
@@ -225,6 +253,7 @@ export function renderShell(opts: ShellRenderOptions): string {
   <header class="mbar">
     ${mbarLeftHtml}
     <div class="mbar-actions">
+      ${mbarApproveHtml}
       <button type="button" class="icon-btn" data-open-finder aria-label="Find milestone">${renderIcon("search", 16, "ico")}</button>
       <button type="button" class="icon-btn mbar-menu-btn" data-toggle-rail aria-label="Open menu">${renderIcon("menu", 16, "ico")}${otherNeeds ? `<i class="mbar-dot" aria-hidden="true"></i>` : ""}</button>
     </div>
@@ -255,7 +284,8 @@ export function renderShell(opts: ShellRenderOptions): string {
         "approve",
         "approval",
         "Approvals",
-        renderStateBadge("pending", opts.snapshot.pendingApprovals + opts.snapshot.litCandles.length),
+        renderStateBadge("pending", approvalsPendingCount),
+        approvalsPendingCount > 0 ? "has-pending" : "",
       )}
       ${navLink("/v2/ui/djinns", "djinns", "djinn", "Djinns", renderStateBadge("running", activeDjinns))}
       ${navLink("/v2/ui/workers", "workers", "machine", "Workers & Jobs", opts.snapshot.onlineWorkers > 0 ? renderStateBadge("online", opts.snapshot.onlineWorkers) : "")}
@@ -279,6 +309,7 @@ export function renderShell(opts: ShellRenderOptions): string {
       <span id="live-bar-text">New Control Plane activity arrived.</span>
       <button type="button" class="act-btn" data-reload-page>Refresh</button>
     </div>
+    ${approveBarHtml}
     ${opts.mainHtml}
   </main>
 

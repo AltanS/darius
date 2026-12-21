@@ -344,6 +344,74 @@ input:focus, select:focus, textarea:focus {
   font-size: 13px;
 }
 .icon-btn:hover { border-color: var(--color-sand-hi); background: var(--color-raised); }
+.mbar-approve {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 10px;
+  background: var(--color-surface);
+  color: var(--color-parchment);
+  border: 1px solid var(--color-sand);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.mbar-approve:hover { border-color: var(--color-sand-hi); background: var(--color-raised); text-decoration: none; }
+.mbar-approve.on {
+  border-color: var(--color-gold);
+  color: var(--color-gold-hi);
+}
+.mbar-approve.has-pending {
+  border-color: var(--color-wait);
+  background: color-mix(in srgb, var(--color-wait) 16%, var(--color-surface));
+  color: var(--color-wait);
+}
+.mbar-approve-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  background: var(--color-wait);
+  color: var(--on-solid);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+@media (max-width: 370px) {
+  .mbar-approve-label { display: none; }
+}
+.rail-item.has-pending {
+  border-left: 2px solid var(--color-wait);
+  background: color-mix(in srgb, var(--color-wait) 8%, transparent);
+}
+.approve-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--color-wait);
+  background: color-mix(in srgb, var(--color-wait) 11%, var(--color-surface));
+  box-shadow: inset 3px 0 0 var(--color-wait);
+}
+.approve-bar-text {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-parchment);
+  font-size: 13px;
+}
+.approve-bar-text .ico { color: var(--color-wait); }
 @media (min-width: 1024px) { .mbar { display: none; } }
 
 /* Mobile bottom footer tab bar (Lut Gholein 5-tab bar, hidden on desktop) */
@@ -801,6 +869,78 @@ input:focus, select:focus, textarea:focus {
   white-space: nowrap;
 }
 .act-btn-quiet:hover { border-color: var(--color-sand-hi); background: var(--color-raised); text-decoration: none; }
+/* Lut Gholein green-ish confirm button + 1-second hold-to-confirm fill bar */
+.act-btn-confirm {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px 14px;
+  background: color-mix(in srgb, var(--color-ok) 18%, var(--color-surface));
+  color: var(--color-parchment);
+  border: 1px solid var(--color-ok);
+  box-shadow: inset 0 1px 0 var(--hi-line-soft);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+}
+.act-btn-confirm:hover {
+  background: color-mix(in srgb, var(--color-ok) 28%, var(--color-surface));
+  text-decoration: none;
+}
+.act-btn-confirm:disabled { opacity: 0.48; cursor: not-allowed; }
+.act-btn-confirm[data-hold-confirm]::before,
+.act-btn-danger[data-hold-confirm]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--color-ok);
+  opacity: 0.46;
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 140ms ease-out;
+  pointer-events: none;
+}
+.act-btn-danger[data-hold-confirm] {
+  position: relative;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+}
+.act-btn-danger[data-hold-confirm]::before {
+  background: var(--color-bad);
+  opacity: 0.34;
+}
+.act-btn-confirm[data-hold-confirm].is-holding::before,
+.act-btn-danger[data-hold-confirm].is-holding::before {
+  transition: transform var(--hold-ms, 1000ms) linear;
+  transform: scaleX(1);
+}
+.act-btn-confirm[data-hold-confirm].is-confirmed::before,
+.act-btn-danger[data-hold-confirm].is-confirmed::before {
+  transition: none;
+  transform: scaleX(1);
+  opacity: 0.65;
+}
+.hold-label {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
 .act-btn-danger {
   display: inline-flex;
   align-items: center;
@@ -1620,6 +1760,15 @@ dialog.finder-dlg::backdrop { background: var(--scrim); }
   background: var(--color-surface);
   margin-bottom: 18px;
 }
+.approve-card-done {
+  border-color: var(--color-ok);
+  background: color-mix(in srgb, var(--color-ok) 10%, var(--color-surface));
+  box-shadow: inset 3px 0 0 var(--color-ok);
+}
+.badge-tag-ok {
+  border-color: var(--color-ok);
+  color: var(--color-ok);
+}
 .approve-card-head {
   display: flex;
   flex-wrap: wrap;
@@ -1628,12 +1777,21 @@ dialog.finder-dlg::backdrop { background: var(--scrim); }
   margin-bottom: 12px;
 }
 .approve-card-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 0 0 10px;
   font-family: var(--font-display);
   font-size: 18px;
   font-weight: 600;
   letter-spacing: 0.04em;
   color: var(--color-parchment);
+}
+.approve-card-done .approve-card-title .ico { color: var(--color-ok); }
+.approve-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--color-muted);
 }
 .approve-actions {
   display: flex;

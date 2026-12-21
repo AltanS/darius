@@ -471,6 +471,128 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
     });
   });
 
+  // 1-second hold-to-confirm guard for Lut Gholein confirm buttons ([data-hold-confirm])
+  const findHoldMsgEl = (btn) => {
+    const scope = btn.closest("form, [data-approval-box], [data-candle-box], .approve-card");
+    return scope ? scope.querySelector("[data-msg]") : null;
+  };
+  document.querySelectorAll("[data-hold-confirm]").forEach((btn) => {
+    const rawMs = Number(btn.getAttribute("data-hold-confirm") || "1000");
+    const holdMs = Number.isFinite(rawMs) && rawMs >= 200 ? rawMs : 1000;
+    btn.style.setProperty("--hold-ms", String(holdMs) + "ms");
+    let holdTimer = null;
+    let holding = false;
+    let justCompletedAt = 0;
+
+    const cancelHold = (showHint) => {
+      if (holdTimer !== null) {
+        clearTimeout(holdTimer);
+        holdTimer = null;
+      }
+      const wasHolding = holding;
+      holding = false;
+      btn.classList.remove("is-holding");
+      if (showHint && wasHolding) {
+        setMsg(findHoldMsgEl(btn), "Hold for 1 second to confirm.", "");
+      }
+    };
+
+    const completeHold = () => {
+      holdTimer = null;
+      holding = false;
+      justCompletedAt = Date.now();
+      btn.classList.remove("is-holding");
+      btn.classList.add("is-confirmed");
+      btn.dataset.holdArmed = "1";
+      try {
+        if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+          navigator.vibrate(25);
+        }
+      } catch {}
+      const form = btn.form || btn.closest("form");
+      if (btn.type === "submit" && form) {
+        if (typeof form.requestSubmit === "function") form.requestSubmit(btn);
+        else btn.click();
+      } else {
+        btn.click();
+      }
+      setTimeout(() => {
+        if (!btn.disabled) btn.classList.remove("is-confirmed");
+      }, 1200);
+    };
+
+    const startHold = () => {
+      if (btn.disabled || holding) return;
+      holding = true;
+      btn.classList.remove("is-confirmed");
+      // Force reflow so rapid retries restart the linear progress bar cleanly.
+      void btn.offsetWidth;
+      btn.classList.add("is-holding");
+      setMsg(findHoldMsgEl(btn), "Keep holding...", "");
+      holdTimer = setTimeout(completeHold, holdMs);
+    };
+
+    btn.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+    });
+    btn.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      startHold();
+    });
+    btn.addEventListener("pointerup", () => cancelHold(true));
+    btn.addEventListener("pointercancel", () => cancelHold(true));
+    btn.addEventListener("pointerleave", () => cancelHold(false));
+    btn.addEventListener("blur", () => cancelHold(false));
+    btn.addEventListener("keydown", (e) => {
+      if ((e.key === "Enter" || e.key === " ") && !e.repeat) {
+        e.preventDefault();
+        startHold();
+      }
+    });
+    btn.addEventListener("keyup", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        cancelHold(true);
+      }
+    });
+    // Capture click so a short tap (or the trailing synthetic click after a completed hold)
+    // cannot fire early or double-submit.
+    btn.addEventListener(
+      "click",
+      (e) => {
+        if (btn.dataset.holdArmed === "1") {
+          btn.dataset.holdArmed = "";
+          return;
+        }
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (Date.now() - justCompletedAt > 800) {
+          setMsg(findHoldMsgEl(btn), "Hold for 1 second to confirm.", "");
+        }
+      },
+      true,
+    );
+
+    const parentForm = btn.form || btn.closest("form");
+    if (btn.type === "submit" && parentForm && !parentForm.dataset.holdGuardBound) {
+      parentForm.dataset.holdGuardBound = "1";
+      parentForm.addEventListener(
+        "submit",
+        (e) => {
+          const submitHoldBtn = parentForm.querySelector("[data-hold-confirm][type=submit]");
+          if (!submitHoldBtn) return;
+          if (submitHoldBtn.dataset.holdArmed === "1") {
+            submitHoldBtn.dataset.holdArmed = "";
+            return;
+          }
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setMsg(findHoldMsgEl(submitHoldBtn), "Hold the button for 1 second to confirm.", "");
+        },
+        true,
+      );
+    }
+  });
+
   // Inline Approval actions
   document.querySelectorAll("[data-approval-decision]").forEach((btn) => {
     btn.addEventListener("click", async () => {

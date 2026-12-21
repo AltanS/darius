@@ -2,6 +2,19 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.176.2] - 2026-12-21
+
+Lut Gholein green 1-second hold-to-confirm buttons, persistent post-confirmation completion cards on `/v2/ui/approve`, and dedicated outstanding Approvals header bar item.
+
+### Added
+
+- **Header bar Approvals indicator (`src/v2/web/shell.ts`, `src/v2/web/styles.ts`).** Added a dedicated `Approvals` button in the mobile sticky header bar (`.mbar-approve`) that highlights with a live count badge whenever capability approvals or lit Candles are outstanding, plus an outstanding-approvals top bar (`.approve-bar`) and highlighted sidebar item on desktop.
+- **Lut Gholein green 1-second hold-to-confirm (`src/v2/web/views.ts`, `src/v2/web/styles.ts`, `src/v2/web/client.ts`).** Styled confirm and approve buttons in Lut Gholein green (`--color-ok`, `.act-btn-confirm`) with a smooth 1-second left-to-right fill progress sweep (`data-hold-confirm="1000"`), pointer/touch/keyboard support, long-press context-menu prevention, haptic vibration tick, and early-release hint so accidental taps cannot confirm.
+
+### Fixed
+
+- **Post-confirm completion state on `/v2/ui/approve` (`src/v2/web/views.ts`).** Reloading or revisiting a pre-filled approval URL (`model-override`, `delete-model-override`, `adopt-workspace`, `candle`, `approval`) once the action is already persisted now renders a Lut Gholein green **Confirmed & Active** / **Resolved** completion card instead of re-presenting the pending Confirm button.
+
 ## [0.176.1] - 2026-12-21
 
 Phone-first Approvals confirmation screen (`/v2/ui/approve`) with URL query-param pre-fill, plus four live-web vigil worker and scheduled-job fixes from canary testing.

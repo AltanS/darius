@@ -1518,10 +1518,32 @@ test("0.176.1: phone-first /v2/ui/approve pre-fill route, /v2/ui/approvals redir
   assert.match(approveOverride.rawBody, /gemini-4-hydrogen/u);
   assert.match(approveOverride.rawBody, /gemini-4-helium/u);
   assert.match(approveOverride.rawBody, /data-approve-override-form/u);
+  assert.match(approveOverride.rawBody, /act-btn-confirm approve-btn-primary" data-hold-confirm="1000"/u);
   assert.match(approveOverride.rawBody, /name="fromModel"[^>]*value="balanced"/u);
   assert.match(approveOverride.rawBody, /name="toModel"[^>]*value="gemini-4-helium"/u);
   // Store stays untouched by GET.
   assert.equal(deps.store.listModelOverrides(null)[0]?.toModel, "gemini-4-hydrogen");
+
+  // 2b. Once already active in the store, reloading the same pre-fill URL shows Confirmed & Active (no re-confirm loop).
+  const activeOverride = await handleControlPlaneRequest(
+    reqFor("phone-1", "GET", "/v2/ui/approve?action=model-override&from=balanced&to=gemini-4-hydrogen&scope=global"),
+    deps,
+  );
+  assert.equal(activeOverride.status, 200);
+  assert.ok(activeOverride.rawBody !== undefined);
+  assert.match(activeOverride.rawBody, /approve-card-done/u);
+  assert.match(activeOverride.rawBody, /Confirmed &amp; Active/u);
+  assert.match(activeOverride.rawBody, /Model Override Active/u);
+  assert.match(activeOverride.rawBody, /data-approve-state="active"/u);
+
+  // 2c. Header bar shows outstanding Approvals link with live badge count when Candles/Approvals exist.
+  const homeWithOutstanding = await handleControlPlaneRequest(reqFor("phone-1", "GET", "/v2/ui"), deps);
+  assert.equal(homeWithOutstanding.status, 200);
+  assert.ok(homeWithOutstanding.rawBody !== undefined);
+  assert.match(homeWithOutstanding.rawBody, /class="mbar-approve has-pending" href="\/v2\/ui\/approve"/u);
+  assert.match(homeWithOutstanding.rawBody, /class="mbar-approve-count">1</u);
+  assert.match(homeWithOutstanding.rawBody, /class="approve-bar"/u);
+  assert.match(homeWithOutstanding.rawBody, /1 approval outstanding/u);
 
   // 3. Non-approver device gets warning banner and disabled Confirm button.
   const nonApprover = await handleControlPlaneRequest(
@@ -1531,7 +1553,7 @@ test("0.176.1: phone-first /v2/ui/approve pre-fill route, /v2/ui/approvals redir
   assert.equal(nonApprover.status, 200);
   assert.ok(nonApprover.rawBody !== undefined);
   assert.match(nonApprover.rawBody, /Read\/order-only device/u);
-  assert.match(nonApprover.rawBody, /class="act-btn approve-btn-primary" disabled/u);
+  assert.match(nonApprover.rawBody, /class="act-btn-confirm approve-btn-primary" data-hold-confirm="1000" disabled/u);
 
   // 4. XSS escaping on query parameters.
   const xssAttempt = await handleControlPlaneRequest(
