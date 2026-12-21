@@ -103,7 +103,9 @@ import {
   type DuckDbSqlBackend,
   type MemoryDataset,
 } from "../memory/duckdb-memory.ts";
+import { isDuckDbCliAvailable, type EventSinkController, type EventSinkStatus } from "../memory/event-sink.ts";
 import { buildMilestoneFinder } from "../tracker/finder.ts";
+import { exportTrackerSnapshotMarkdown } from "../tracker/migrate-from-tree.ts";
 import { parseJsonValue } from "../mcp/protocol.ts";
 import { createRemoteMcpAdapter } from "../mcp/remote-adapter.ts";
 import { dispatchMcpJsonRpcText } from "../mcp/server.ts";
@@ -185,7 +187,21 @@ export interface ControlPlaneDeps {
   readonly passkeyBootstrapSecret?: string | null;
   readonly bayWriteFetchFn?: typeof fetch;
   readonly bayWriteAllowedDomains?: readonly string[];
+  readonly eventSink?: EventSinkController | null;
 }
+
+const DEFAULT_WORKSPACE_DAILY_SPEND_CAP_USD = 10;
+const MAX_JOB_SKILL_PATH_LEN = 256;
+const MAX_JOB_INSTRUCTIONS_LEN = 32_768;
+const MAX_JOB_FIXED_URLS = 64;
+const SAFE_SKILL_PATH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/u;
+const LLM_VAULT_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "gemini", "openai", "openrouter"]);
+const ALLOWED_APPROVAL_CONTENT_TYPES: ReadonlySet<string> = new Set([
+  "application/json",
+  "text/plain",
+  "application/x-www-form-urlencoded",
+  "application/xml",
+]);
 
 const FALLBACK_CATALOGS = new WeakMap<ControlPlaneStore, ProviderModelCatalogCache>();
 const FALLBACK_PASSKEY_VERIFIERS = new WeakMap<ControlPlaneStore, PasskeyVerifier>();
@@ -580,6 +596,52 @@ function serializeJobRecord(job: JobRecord): JsonRecord {
     lastFailureReason: job.lastFailureReason,
     nextDueAt: job.nextDueAt,
     fastPathPin: pin,
+    skillPath: job.skillPath ?? null,
+    instructions: job.instructions ?? null,
+    fixedAllowedUrls: job.fixedAllowedUrls !== undefined ? [...job.fixedAllowedUrls] : [],
+  };
+}
+
+function validateJobSkillPath(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_JOB_SKILL_PATH_LEN) return null;
+  if (trimmed.startsWith("/") || trimmed.includes("\\") || trimmed.includes("\0")) return null;
+  if (!SAFE_SKILL_PATH_RE.test(trimmed)) return null;
+  const segments = trimmed.split("/");
+  if (segments.some((seg) => seg.length === 0 || seg === "." || seg === "..")) return null;
+  return trimmed;
+}
+
+function validateJobFixedAllowedUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 2048) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  if (parsed.username.length > 0 || parsed.password.length > 0) return null;
+  if (parsed.search.length > 0 || parsed.hash.length > 0) return null;
+  if (isPrivateOrMetadataIpOrHost(parsed.hostname)) return null;
+  return trimmed;
+}
+
+function serializeEventSinkStatus(status: EventSinkStatus): JsonRecord {
+  return {
+    configured: status.configured,
+    bucket: status.bucket,
+    region: status.region,
+    endpoint: status.endpoint,
+    prefix: status.prefix,
+    flushIntervalMs: status.flushIntervalMs,
+    duckdbAvailable: status.duckdbAvailable,
+    unflushedCount: status.unflushedCount,
+    lastFlushAt: status.lastFlushAt,
+    lastFlushedCount: status.lastFlushedCount,
+    lastFormat: status.lastFormat,
+    lastError: status.lastError,
   };
 }
 
@@ -661,6 +723,33 @@ type HumanApprovalResult =
   | { readonly ok: true; readonly principal: AuthPrincipal }
   | { readonly ok: false; readonly response: HttpResponseOutput };
 
+function isApproverRestricted(deps: ControlPlaneDeps): boolean {
+  return deps.authConfig.approverDevices !== undefined && deps.authConfig.approverDevices.length > 0;
+}
+
+function requireApproveDeviceOrAuth(
+  principal: AuthPrincipal,
+  operation: ApiOperation,
+  workspaceId: string | null,
+  deps: ControlPlaneDeps,
+): HttpResponseOutput | null {
+  const denied = requireAuth(principal, operation, workspaceId);
+  if (denied === null) return null;
+  if (
+    deps.authConfig.requirePasskeyForApprove !== true &&
+    isApproverRestricted(deps) &&
+    principal.canStepUpWithPasskey === false &&
+    principal.actorId.startsWith("device:")
+  ) {
+    return jsonError(
+      403,
+      "forbidden: this action requires an approver device in APPROVER_DEVICES (open /v2/ui on your approver device)",
+      "approver_device_required",
+    );
+  }
+  return denied;
+}
+
 function requirePreStepUpAuth(
   principal: AuthPrincipal,
   operation: ApiOperation,
@@ -668,13 +757,13 @@ function requirePreStepUpAuth(
   deps: ControlPlaneDeps,
 ): HttpResponseOutput | null {
   if (deps.authConfig.requirePasskeyForApprove !== true) {
-    return requireAuth(principal, operation, workspaceId);
+    return requireApproveDeviceOrAuth(principal, operation, workspaceId, deps);
   }
   if (principal.scope === "read") {
     return jsonError(403, `forbidden: operation '${operation}' not permitted for read scope`);
   }
   if (principal.canStepUpWithPasskey === false) {
-    return jsonError(403, "forbidden: device is not permitted to step up with a passkey");
+    return jsonError(403, "forbidden: device is not permitted to step up with a passkey", "approver_device_required");
   }
   if (
     principal.workspaceId !== null &&
@@ -688,7 +777,7 @@ function requirePreStepUpAuth(
 function requireHumanApproval(input: RequireHumanApprovalInput): HumanApprovalResult {
   const { principal, reqBodyRec, operation, workspaceId, bindingFields, deps, req } = input;
   if (deps.authConfig.requirePasskeyForApprove !== true) {
-    const denied = requireAuth(principal, operation, workspaceId);
+    const denied = requireApproveDeviceOrAuth(principal, operation, workspaceId, deps);
     if (denied !== null) return { ok: false, response: denied };
     return { ok: true, principal };
   }
@@ -787,6 +876,8 @@ function handlePasskeyRoutes(
         ok: true,
         credentials,
         requirePasskeyForApprove: deps.authConfig.requirePasskeyForApprove === true,
+        approverRestricted: isApproverRestricted(deps),
+        isApproverDevice: principal.canStepUpWithPasskey !== false,
         rpId: resolveWebAuthnRpId(deps, req),
         bootstrapConfigured: isNonEmptyString(deps.passkeyBootstrapSecret),
         canStepUp: principal.canStepUpWithPasskey !== false,
@@ -1123,10 +1214,28 @@ function handleJobRoutes(
         nextDueAt = rec.nextDueAt.trim();
       }
 
-      const existing =
-        (isNonEmptyString(rec.id) ? deps.store.getJob(rec.id.trim()) : null) ??
-        deps.store.listJobs(wsId).find((j) => j.slug === slug) ??
-        null;
+      const byId = isNonEmptyString(rec.id) ? deps.store.getJob(rec.id.trim()) : null;
+      if (byId !== null && byId.workspaceId !== wsId) {
+        return jsonError(403, "forbidden: job id belongs to another workspace", "cross_workspace_id");
+      }
+      const existing = byId ?? deps.store.listJobs(wsId).find((j) => j.slug === slug) ?? null;
+
+      let djinnId: string | null = existing?.djinnId ?? null;
+      if (rec.djinnId === null) {
+        djinnId = null;
+      } else if (rec.djinnId !== undefined) {
+        if (!isNonEmptyString(rec.djinnId)) {
+          return jsonError(400, "djinnId must be a non-empty string or null");
+        }
+        const targetDjinn = deps.store.getDjinn(rec.djinnId.trim());
+        if (targetDjinn === null) {
+          return jsonError(404, `djinn not found: ${rec.djinnId.trim()}`);
+        }
+        if (targetDjinn.workspaceId !== wsId) {
+          return jsonError(403, "forbidden: djinn belongs to another workspace", "cross_workspace_id");
+        }
+        djinnId = targetDjinn.id;
+      }
 
       const isolationOverride =
         rec.isolationOverride === "container" || rec.isolationOverride === "microvm"
@@ -1135,25 +1244,79 @@ function handleJobRoutes(
             ? null
             : (existing?.isolationOverride ?? null);
 
+      let skillPath: string | null = existing?.skillPath ?? null;
+      if (rec.skillPath === null) {
+        skillPath = null;
+      } else if (rec.skillPath !== undefined) {
+        if (!isString(rec.skillPath)) {
+          return jsonError(400, "skillPath must be a safe relative path string or null");
+        }
+        const validatedSkill = validateJobSkillPath(rec.skillPath);
+        if (validatedSkill === null) {
+          return jsonError(400, "invalid skillPath: must be a relative repo path without '..' or leading '/'");
+        }
+        skillPath = validatedSkill;
+      }
+
+      let instructions: string | null = existing?.instructions ?? null;
+      if (rec.instructions === null) {
+        instructions = null;
+      } else if (rec.instructions !== undefined) {
+        if (!isString(rec.instructions) || rec.instructions.length > MAX_JOB_INSTRUCTIONS_LEN) {
+          return jsonError(400, `instructions must be a string up to ${String(MAX_JOB_INSTRUCTIONS_LEN)} characters or null`);
+        }
+        const trimmedInstr = rec.instructions.trim();
+        instructions = trimmedInstr.length > 0 ? trimmedInstr : null;
+      }
+
+      let fixedAllowedUrls: readonly string[] | undefined = existing?.fixedAllowedUrls;
+      if (rec.fixedAllowedUrls !== undefined) {
+        const rawFixed = readStringArray(rec.fixedAllowedUrls);
+        if (rawFixed === null || rawFixed.length > MAX_JOB_FIXED_URLS) {
+          return jsonError(400, `fixedAllowedUrls must be an array of up to ${String(MAX_JOB_FIXED_URLS)} HTTPS URLs`);
+        }
+        const validated: string[] = [];
+        for (const item of rawFixed) {
+          const validUrl = validateJobFixedAllowedUrl(item);
+          if (validUrl === null) {
+            return jsonError(
+              400,
+              `invalid fixedAllowedUrls entry '${item}': must be a public https:// URL without credentials, query, or fragment`,
+            );
+          }
+          if (!validated.includes(validUrl)) validated.push(validUrl);
+        }
+        fixedAllowedUrls = validated;
+      }
+
+      const effectiveFixedUrls = fixedAllowedUrls ?? [];
+      const readsUntrustedExt =
+        effectiveFixedUrls.length > 0
+          ? true
+          : isBoolean(rec.readsUntrustedExt)
+            ? rec.readsUntrustedExt
+            : (existing?.readsUntrustedExt ?? false);
+
       const job: JobRecord = {
         id: existing?.id ?? (isNonEmptyString(rec.id) ? rec.id.trim() : `job_${randomUUID().slice(0, 12)}`),
         workspaceId: wsId,
-        djinnId: isNonEmptyString(rec.djinnId) ? rec.djinnId.trim() : (existing?.djinnId ?? null),
+        djinnId,
         slug,
         title,
         triggerKind: triggerRaw,
         scheduleCron,
         checkCommand,
         isolationOverride,
-        readsUntrustedExt: isBoolean(rec.readsUntrustedExt)
-          ? rec.readsUntrustedExt
-          : (existing?.readsUntrustedExt ?? false),
+        readsUntrustedExt,
         paused: isBoolean(rec.paused) ? rec.paused : (existing?.paused ?? false),
         blockedReason: existing?.blockedReason ?? null,
         consecutiveSameFailures: existing?.consecutiveSameFailures ?? 0,
         lastFailureReason: existing?.lastFailureReason ?? null,
         nextDueAt,
         fastPathPin: existing?.fastPathPin ?? null,
+        skillPath,
+        instructions,
+        fixedAllowedUrls: effectiveFixedUrls,
       };
       const saved = deps.store.upsertJob(job);
       return {
@@ -1613,7 +1776,12 @@ async function handleApprovalExecuteRoute(
     : isNonEmptyString(existing.expiresAt)
       ? existing.expiresAt.trim()
       : null;
-  const contentType = isNonEmptyString(rec.contentType) ? rec.contentType.trim() : "application/json";
+  const rawContentType = isNonEmptyString(rec.contentType) ? rec.contentType.trim() : "application/json";
+  const baseMediaType = (rawContentType.split(";")[0] ?? "").trim().toLowerCase();
+  if (!ALLOWED_APPROVAL_CONTENT_TYPES.has(baseMediaType)) {
+    return jsonError(400, `unsupported contentType for approved write: ${rawContentType}`);
+  }
+  const contentType = baseMediaType;
   const attempt = isFiniteNumber(rec.attempt)
     ? Math.floor(rec.attempt)
     : (existing.attempt ?? run.attempt ?? 1);
@@ -1687,6 +1855,13 @@ async function handleApprovalExecuteRoute(
   if (keyRec === undefined) {
     return jsonError(422, `vault credential not found: ${credentialLabel}`);
   }
+  if (LLM_VAULT_PROVIDERS.has(keyRec.provider.toLowerCase())) {
+    return jsonError(
+      403,
+      `LLM provider key '${keyRec.provider}' cannot be exported through approved external writes`,
+      "llm_provider_key_forbidden",
+    );
+  }
 
   let initialUrl: URL;
   try {
@@ -1694,7 +1869,20 @@ async function handleApprovalExecuteRoute(
   } catch {
     return jsonError(400, "invalid target URL");
   }
+  if (initialUrl.protocol !== "https:") {
+    return jsonError(403, `approved write requires https:// target URL, got ${initialUrl.protocol}`);
+  }
+  if (initialUrl.username.length > 0 || initialUrl.password.length > 0) {
+    return jsonError(403, "approved write target URL must not contain embedded credentials");
+  }
   const initialHost = initialUrl.hostname.toLowerCase();
+  if (isPrivateOrMetadataIpOrHost(initialHost)) {
+    return jsonError(403, `approved write target host '${initialHost}' is private or metadata`);
+  }
+  const allowedDomains = deps.bayWriteAllowedDomains ?? [];
+  if (allowedDomains.length === 0 || !allowedDomains.some((d) => hostMatchesAllowedDomain(initialHost, d))) {
+    return jsonError(403, `approved write target host '${initialHost}' is not in BAY_WRITE_ALLOWED_DOMAINS`);
+  }
 
   const nowIso = new Date(nowMs).toISOString();
   const consumed = deps.store.consumeApprovalOnce(approvalId, nowIso);
@@ -1734,11 +1922,14 @@ async function handleApprovalExecuteRoute(
       const plaintextSecret = decryptVaultSecret(
         { ciphertextHex: keyRec.ciphertextHex, nonceHex: keyRec.nonceHex, tagHex: keyRec.tagHex },
         vaultMasterKeyHex,
-      );
-      return [{ name: "authorization", value: `Bearer ${plaintextSecret}` }];
+      ).trim();
+      const authHeaderValue = /^(?:Basic|Bearer)\s+/iu.test(plaintextSecret)
+        ? plaintextSecret
+        : `Bearer ${plaintextSecret}`;
+      return [{ name: "authorization", value: authHeaderValue }];
     },
     fetchFn: deps.bayWriteFetchFn,
-    allowedDomains: deps.bayWriteAllowedDomains ?? [],
+    allowedDomains,
     nowMs,
     consumedApprovals: getStoreConsumedApprovals(deps.store),
   });
@@ -2549,6 +2740,60 @@ export async function handleControlPlaneRequest(
     return { status: 200, body: { ok: true, keys } };
   }
 
+  // GET /v2/memory/sink-status (S3 Parquet/NDJSON event sink status)
+  if (req.method === "GET" && path === "/v2/memory/sink-status") {
+    const denied = requireAuth(principal, "fleet.read", null);
+    if (denied !== null) return denied;
+    const status: EventSinkStatus =
+      deps.eventSink !== undefined && deps.eventSink !== null
+        ? deps.eventSink.status()
+        : {
+            configured: false,
+            bucket: null,
+            region: null,
+            endpoint: null,
+            prefix: "darius/events/",
+            flushIntervalMs: null,
+            duckdbAvailable: isDuckDbCliAvailable(),
+            unflushedCount: deps.store.listUnflushedEvents(1_000).length,
+            lastFlushAt: null,
+            lastFlushedCount: 0,
+            lastFormat: null,
+            lastError: null,
+          };
+    return { status: 200, body: { ok: true, sink: serializeEventSinkStatus(status) } };
+  }
+
+  // POST /v2/memory/flush (flush unflushed immutable events to configured S3 Parquet/NDJSON sink)
+  if (req.method === "POST" && path === "/v2/memory/flush") {
+    const denied = requireAuth(principal, "djinn.order", null);
+    if (denied !== null) return denied;
+    if (deps.eventSink === undefined || deps.eventSink === null) {
+      return jsonError(503, "S3 event sink is not configured on this Control Plane", "event_sink_not_configured");
+    }
+    try {
+      const report = await deps.eventSink.flush();
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          flushedCount: report.flushedCount,
+          partitions: report.partitions.map((p) => ({
+            workspaceId: p.workspaceId,
+            utcDate: p.utcDate,
+            key: p.key,
+            format: p.format,
+            eventCount: p.eventCount,
+            byteLength: p.byteLength,
+          })),
+          sink: serializeEventSinkStatus(deps.eventSink.status()),
+        },
+      };
+    } catch (cause) {
+      return jsonError(502, `event sink flush failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  }
+
   // POST /v2/memory/query (read-only workspace-scoped DuckDB SQL query)
   if (req.method === "POST" && path === "/v2/memory/query") {
     const parsed = parseJsonRecord(req.body);
@@ -2817,7 +3062,12 @@ export async function handleControlPlaneRequest(
       ) {
         return jsonError(400, "dailySpendCap must be a non-negative number or null");
       }
-      const dailySpendCap = isFiniteNumber(rec.dailySpendCap) ? rec.dailySpendCap : null;
+      const dailySpendCap =
+        rec.dailySpendCap === undefined
+          ? DEFAULT_WORKSPACE_DAILY_SPEND_CAP_USD
+          : isFiniteNumber(rec.dailySpendCap)
+            ? rec.dailySpendCap
+            : null;
 
       const duplicate = deps.store
         .listWorkspaces()
@@ -3692,6 +3942,48 @@ export async function handleControlPlaneRequest(
       worklogEntries,
     });
     return { status: 200, body: { ok: true, workspaceId: wsId, imported: { ...imported } } };
+  }
+
+  // Tracker HTTP API: GET /v2/workspaces/:ws/tracker/export (deterministic markdown snapshot)
+  const wsTrackerExportMatch = /^\/v2\/workspaces\/([^/]+)\/tracker\/export$/u.exec(path);
+  if (req.method === "GET" && wsTrackerExportMatch !== null) {
+    const wsParam = decodeURIComponent(wsTrackerExportMatch[1] ?? "");
+    const existing = deps.store.getWorkspace(wsParam);
+    const wsId = existing?.id ?? resolveWorkspaceId(deps.store, wsParam);
+    const denied = requireAuth(principal, "tracker.read", wsId);
+    if (denied !== null) return denied;
+    if (existing === null) return jsonError(404, `workspace not found: ${wsParam}`);
+    const markdown = exportTrackerSnapshotMarkdown(deps.store, wsId);
+    const format = getQueryParam(req.path, "format").toLowerCase();
+    if (format === "md" || format === "markdown") {
+      return {
+        status: 200,
+        body: { ok: true },
+        contentType: "text/markdown; charset=utf-8",
+        rawBody: markdown,
+      };
+    }
+    const milestones = deps.store.listMilestones(wsId);
+    const specs = milestones.flatMap((m) => deps.store.listSpecs(m.id));
+    const specChecks = specs.flatMap((s) => deps.store.listSpecChecks(s.id));
+    const worklogThreads = deps.store.listWorklogThreads(wsId);
+    const worklogEntries = worklogThreads.flatMap((t) => deps.store.listWorklogEntries(t.id));
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        workspaceId: wsId,
+        slug: existing.slug,
+        markdown,
+        counts: {
+          milestones: milestones.length,
+          specs: specs.length,
+          specChecks: specChecks.length,
+          worklogThreads: worklogThreads.length,
+          worklogEntries: worklogEntries.length,
+        },
+      },
+    };
   }
 
   // Tracker HTTP API: GET/POST /v2/workspaces/:ws/milestones

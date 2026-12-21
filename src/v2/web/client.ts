@@ -564,7 +564,7 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
             defaultIsolation: "container",
             iconKind: null,
             iconValue: null,
-            dailySpendCap: null,
+            dailySpendCap: 10,
           },
           msg,
         );
@@ -602,7 +602,7 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
       const iconKind = rawIcon.length > 0 ? "emoji" : null;
       const iconValue = rawIcon.length > 0 ? rawIcon : null;
       const rawCap = capEl ? capEl.value.trim() : "";
-      let dailySpendCap = null;
+      let dailySpendCap = 10;
       if (rawCap.length > 0) {
         const parsedCap = Number(rawCap);
         if (!Number.isFinite(parsedCap) || parsedCap < 0) {

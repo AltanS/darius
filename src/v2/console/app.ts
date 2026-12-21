@@ -413,13 +413,35 @@ async function handleDbCommand(args: readonly string[], ctx: ConsoleSessionConte
 async function handleBackupCommand(args: readonly string[], ctx: ConsoleSessionContext): Promise<readonly string[]> {
   const sub = args[0]?.toLowerCase() ?? "status";
   if (sub === "status") {
-    return [
+    const lines = [
       `bucket:        ${ctx.config.backup.bucket ?? "(unset)"}`,
       `endpoint:      ${ctx.config.backup.endpoint ?? "(default S3)"}`,
       `region:        ${ctx.config.backup.region ?? "auto"}`,
       `backup prefix: ${ctx.config.backup.prefix}`,
       `events prefix: ${ctx.config.backup.parquetPrefix}`,
       `remote_prune:  ${ctx.config.backup.remotePrune ? "on" : "off (no-delete safe)"}`,
+    ];
+    if (ctx.backend.getEventSinkStatus !== undefined) {
+      const sink = await ctx.backend.getEventSinkStatus(ctx.config);
+      if (sink !== null) {
+        lines.push(
+          `control-plane sink: ${sink.configured ? `s3://${sink.bucket ?? ""}/${sink.prefix} (region=${sink.region ?? ""}, duckdb=${sink.duckdbAvailable ? "parquet" : "ndjson"})` : "not configured"}`,
+          `unflushed events:   ${String(sink.unflushedCount)}${sink.lastFlushAt !== null ? ` (last flush: ${sink.lastFlushAt}, ${String(sink.lastFlushedCount)} events)` : ""}`,
+        );
+      }
+    }
+    return lines;
+  }
+  if (sub === "flush") {
+    if (ctx.backend.flushEventSink === undefined) {
+      return ["Event sink flush backend is not attached."];
+    }
+    const res = await ctx.backend.flushEventSink(ctx.config);
+    if (!res.ok) return [`Flush failed: ${res.error ?? "unknown error"}`];
+    if (res.flushedCount === 0) return ["Event sink is up to date (0 unflushed events)."];
+    return [
+      `Flushed ${String(res.flushedCount)} event(s) into ${String(res.partitionCount)} ${res.format ?? "object"} partition(s):`,
+      ...res.keys.map((k) => `  - ${k}`),
     ];
   }
   if (sub === "set") {
@@ -448,7 +470,7 @@ async function handleBackupCommand(args: readonly string[], ctx: ConsoleSessionC
     ctx.config = next;
     return [`Set remote_prune = ${flag}.`];
   }
-  return ["usage: /backup [status | set <bucket> [endpoint] [region] | prune <on|off>]"];
+  return ["usage: /backup [status | flush | set <bucket> [endpoint] [region] | prune <on|off>]"];
 }
 
 interface ParsedAuthKeyArgs {

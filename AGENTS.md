@@ -42,9 +42,10 @@ The repo currently contains two coexisting layers:
   lighting `job-blocked:<slug>`), and worker WebSocket hub (`/v2/ws/worker`, `GET /v2/workers`,
   25-second heartbeats).
 - **SQL migrations (`sql/v2/`):** `001_initial.sql`, `002_store_persistence_columns.sql`,
-  `003_model_routing.sql`, `004_worker_repos.sql`, and `005_m4_membrane.sql`, plus
-  `duckdb_views.sql`. Never edit an already-applied numbered migration file: `applyMigrations`
-  records and verifies SHA-256 digests in `schema_migrations`. Add a new numbered migration instead.
+  `003_model_routing.sql`, `004_worker_repos.sql`, `005_m4_autonomous_membrane.sql`, and
+  `006_job_instructions.sql`, plus `duckdb_views.sql`. Never edit an already-applied numbered
+  migration file: `applyMigrations` records and verifies SHA-256 digests in `schema_migrations`.
+  Add a new numbered migration instead.
 - **Fail-closed model routing and live discovery (`src/v2/control-plane/model-routing.ts`,
   `model-catalog.ts`):** neutral tiers (`fast`, `balanced`, `deep`, `default`), strict concrete
   vendor pins with optional OpenRouter proxy, `missing-key:<provider>` Candles on missing keys,
@@ -66,11 +67,13 @@ The repo currently contains two coexisting layers:
   on the Control Plane; each machine keeps only a local pointer (`v2-console.json`) and separate
   `0o600` local secret storage (`v2-secrets.json`).
 - **DuckDB memory (`src/v2/memory/`):** lossless Hive-partitioned Parquet/NDJSON event sink
-  (`event-sink.ts`) and read-only workspace-scoped SQL (`POST /v2/memory/query`, Pi `query_memory`
-  tool) over `v_workspace_events`, `v_trusted_rulings`, `v_lit_candles`, `v_recent_findings`, and
-  `v_vigil_latest`, enforcing two-zone (`trusted` vs `untrusted`) provenance.
+  (`event-sink.ts`, `GET /v2/memory/sink-status`, `POST /v2/memory/flush`, periodic S3 flush when
+  `DARIUS_S3_*` is set) and read-only workspace-scoped SQL (`POST /v2/memory/query`, Pi
+  `query_memory` tool) over `v_workspace_events`, `v_trusted_rulings`, `v_lit_candles`,
+  `v_recent_findings`, and `v_vigil_latest`, enforcing two-zone (`trusted` vs `untrusted`)
+  provenance.
 - **MCP Server and SEP-3415 MCP Events (`src/v2/mcp/`, `src/cli/mcp.ts`, `src/v2/control-plane/mcp-events-hub.ts`, `src/v2/contracts/mcp-events.ts`):**
-  zero-dependency JSON-RPC 2.0 MCP server shared across remote Streamable HTTP (`POST /v2/mcp`) and local stdio (`darius mcp [--project <name>] [--url <url>] [--cwd <dir>]`), exposing 40 read/order tools (including `darius_skills_list` / `darius_skill_get` and `darius_v2_push_tracker`), MCP Resources (`darius://skills/<slug>`), and MCP Prompts (`migrate-v1-to-v2`, `work-loop`, `triage-candles`, `umbrella-discovery`, `crystal-compile`, `darius-<slug>`), strictly capped at `order` scope with human-only `approve` refusals. Outbound SEP-3415 event routes live at `/v2/mcp/events/list`, `/poll`, `/subscribe`, `/stream` (SSE), and human-approved cross-workspace `/route` edges (`mcp_event_edges`).
+  zero-dependency JSON-RPC 2.0 MCP server shared across remote Streamable HTTP (`POST /v2/mcp`) and local stdio (`darius mcp [--project <name>] [--url <url>] [--cwd <dir>] [--remote-only]`), exposing 43 read/order tools (including `darius_jobs_list`, `darius_job_upsert`, `darius_memory_flush`, `darius_skills_list`, `darius_skill_get`, and `darius_v2_push_tracker`), MCP Resources (`darius://skills/<slug>`), and MCP Prompts (`migrate-v1-to-v2`, `work-loop`, `triage-candles`, `umbrella-discovery`, `crystal-compile`, `darius-<slug>`), strictly capped at `order` scope with human-only `approve` refusals. Outbound SEP-3415 event routes live at `/v2/mcp/events/list`, `/poll`, `/subscribe`, `/stream` (SSE), and human-approved cross-workspace `/route` edges (`mcp_event_edges`).
 - **Collie Wire v2 bridge (`src/v2/collie/`):** binary-framed Wire v2 client syncing Djinns,
   workspace avatars, Hill Candle/approval cards with first-answer-wins parity, and live steering.
 - **Lut Gholein Automation Dashboard (`/v2/ui`, `src/v2/web/`):** self-hosted Lut Gholein web UI

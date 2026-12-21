@@ -41,6 +41,8 @@ const BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "dry-run",
   "write",
   "all-projects",
+  "all-workspaces",
+  "remote-only",
   "include-heavy",
   "classify-only",
   "unattended",

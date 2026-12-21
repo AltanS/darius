@@ -26,7 +26,7 @@ import { JSONRPC_INVALID_REQUEST, jsonRpcError } from "../v2/mcp/protocol.ts";
 import { dispatchMcpJsonRpcText } from "../v2/mcp/server.ts";
 import { UsageError, type Command, type ParsedArgs } from "./registry.ts";
 
-const USAGE = "usage: darius mcp [--project <name>] [--url <url>] [--cwd <dir>]";
+const USAGE = "usage: darius mcp [--project <name>] [--url <url>] [--cwd <dir>] [--remote-only]";
 const MAX_STDIO_LINE_BYTES = 25 * 1024 * 1024;
 
 function stringFlag(args: ParsedArgs, name: string): string | undefined {
@@ -55,6 +55,7 @@ async function runStdioLoop(opts: {
   readonly cwd: string;
   readonly defaultProject?: string;
   readonly urlOverride?: string;
+  readonly remoteOnly?: boolean;
 }): Promise<number> {
   const adapter = createLocalMcpAdapter(opts);
 
@@ -193,19 +194,21 @@ async function runMcp(args: ParsedArgs): Promise<number> {
   if (!existsSync(cwd)) {
     throw new Error(`--cwd directory does not exist: ${cwd}`);
   }
+  const remoteOnly = args.flags["remote-only"] === true || envNonEmpty("DARIUS_MCP_REMOTE_ONLY") === "1";
 
   return await runStdioLoop({
     cwd,
     defaultProject: project,
     urlOverride,
+    remoteOnly,
   });
 }
 
 export const mcpCommand: Command = {
   name: "mcp",
   help: USAGE,
-  flags: ["url", "cwd"],
+  flags: ["url", "cwd", "remote-only"],
   summary: "run the Darius MCP JSON-RPC 2.0 server over stdio (local tracker + v2 Control Plane + skills)",
-  usage: "mcp [--project <name>] [--url <url>] [--cwd <dir>]",
+  usage: "mcp [--project <name>] [--url <url>] [--cwd <dir>] [--remote-only]",
   run: runMcp,
 };

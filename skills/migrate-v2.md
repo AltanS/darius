@@ -49,17 +49,17 @@ Inspect whether the target slug already exists on the Control Plane:
 - An unregistered repository discovered on connected machine workers appears in `unregisteredWorkerRepos` (with `discoveredOnWorkers: true` and its `adoptUrl`).
 - If the local project name is not a valid v2 workspace slug (lowercase ASCII letters, digits, `.`, `_`, `-`, max 64 chars, not starting with `ws_`), pick a clean target slug and pass `asSlug` / `--as <valid-slug>`.
 
-## Step 4: Handle human passkey enrollment and adoption
+## Step 4: Handle human workspace adoption (device-split or passkey)
 
-If the workspace does not exist yet on a Control Plane with `REQUIRE_PASSKEY_APPROVE=1`, pushing refuses cleanly (`code: "passkey_required"`, CLI exit `3`) and returns:
+If the workspace does not exist yet on a Control Plane with `APPROVER_DEVICES` or `REQUIRE_PASSKEY_APPROVE=1`, pushing refuses cleanly (`code: "approver_device_required"` or `code: "passkey_required"`, CLI exit `3`) and returns:
 
-- `passkeysUrl`: `<control-plane-origin>/v2/ui/settings/models#passkeys`
 - `adoptUrl`: `<control-plane-origin>/v2/ui?adopt=<slug>`
+- `passkeysUrl`: `<control-plane-origin>/v2/ui/settings/models#passkeys` (when passkey step-up is enabled)
 
-Stop and hand those exact links to the human operator:
+Stop and hand the exact link to the human operator:
 
-1. If `credentialsCount` is `0`, ask the operator to enroll their first hardware passkey at `passkeysUrl` (requiring `PASSKEY_BOOTSTRAP_SECRET` on the Control Plane).
-2. Ask the operator to open `adoptUrl` from an approver device and click **Adopt with Passkey**.
+1. If `code` is `passkey_required` and `credentialsCount` is `0`, ask the operator to enroll their first passkey at `passkeysUrl`.
+2. Ask the operator to open `adoptUrl` from an approver device and tap **Adopt** (or **Adopt with Passkey**).
 3. Wait for the operator to confirm adoption, then re-run Step 5.
 
 ## Step 5: Execute the idempotent push

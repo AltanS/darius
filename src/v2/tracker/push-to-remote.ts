@@ -70,8 +70,31 @@ export class PasskeyRequiredError extends Error {
   }
 }
 
+export interface ApproverDeviceRequiredDetails {
+  readonly slug: string;
+  readonly adoptUrl: string;
+  readonly isApproverDevice: boolean;
+}
+
+/**
+ * Thrown when pushing a brand-new workspace from a non-approver device on a
+ * Control Plane that restricts approvals to `APPROVER_DEVICES` without passkeys.
+ */
+export class ApproverDeviceRequiredError extends Error {
+  readonly details: ApproverDeviceRequiredDetails;
+
+  constructor(details: ApproverDeviceRequiredDetails) {
+    super(
+      `workspace '${details.slug}' does not exist on the Control Plane yet and requires adoption from an approver device: open ${details.adoptUrl}`,
+    );
+    this.name = "ApproverDeviceRequiredError";
+    this.details = details;
+  }
+}
+
 interface PasskeyPreflightInfo {
   readonly requirePasskeyForApprove: boolean;
+  readonly approverRestricted: boolean;
   readonly rpId: string | null;
   readonly credentialsCount: number;
   readonly canStepUp: boolean;
@@ -131,6 +154,7 @@ async function fetchPasskeyPreflight(
   const rec = parsed.value;
   return {
     requirePasskeyForApprove: rec.requirePasskeyForApprove === true,
+    approverRestricted: rec.approverRestricted === true,
     rpId: isString(rec.rpId) && rec.rpId.trim().length > 0 ? rec.rpId.trim() : null,
     credentialsCount: Array.isArray(rec.credentials) ? rec.credentials.length : 0,
     canStepUp: isBoolean(rec.canStepUp) ? rec.canStepUp : true,
@@ -166,7 +190,7 @@ async function resolveOrCreateWorkspaceId(
     throw new Error(`GET /v2/workspaces/${opts.slug} failed (${String(lookupRes.status)}): ${lookupText}`);
   }
 
-  // 1b. Workspace does not exist yet: preflight passkey policy before attempting creation.
+  // 1b. Workspace does not exist yet: preflight passkey and approver-device policy before attempting creation.
   const preflight = await fetchPasskeyPreflight(baseUrl, doFetch, getHeaders);
   if (preflight !== null && preflight.requirePasskeyForApprove) {
     const uiOrigin = uiOriginFromPasskeyInfo(baseUrl, preflight.rpId);
@@ -177,6 +201,14 @@ async function resolveOrCreateWorkspaceId(
       credentialsCount: preflight.credentialsCount,
       canStepUp: preflight.canStepUp,
       bootstrapConfigured: preflight.bootstrapConfigured,
+    });
+  }
+  if (preflight !== null && !preflight.requirePasskeyForApprove && !preflight.canStepUp) {
+    const uiOrigin = uiOriginFromPasskeyInfo(baseUrl, preflight.rpId);
+    throw new ApproverDeviceRequiredError({
+      slug: opts.slug,
+      adoptUrl: `${uiOrigin}/v2/ui?adopt=${encodeURIComponent(opts.slug)}`,
+      isApproverDevice: false,
     });
   }
 
@@ -195,6 +227,15 @@ async function resolveOrCreateWorkspaceId(
   });
   const wsText = await wsRes.text();
   if (!wsRes.ok) {
+    const errParsed = parseJsonRecord(wsText);
+    if (wsRes.status === 403 && errParsed.ok && errParsed.value.code === "approver_device_required") {
+      const uiOrigin = uiOriginFromPasskeyInfo(baseUrl, preflight?.rpId ?? null);
+      throw new ApproverDeviceRequiredError({
+        slug: opts.slug,
+        adoptUrl: `${uiOrigin}/v2/ui?adopt=${encodeURIComponent(opts.slug)}`,
+        isApproverDevice: false,
+      });
+    }
     throw new Error(`POST /v2/workspaces failed (${String(wsRes.status)}): ${wsText}`);
   }
   const wsParsed = parseJsonRecord(wsText);

@@ -24,11 +24,19 @@ export interface WorkerSocket {
   close(code?: number, reason?: string): void;
 }
 
+export interface WorkerSocketAuth {
+  readonly boundDevice: string | null;
+  readonly actorId: string | null;
+  readonly allowedWorkspaceId: string | null;
+}
+
 export interface WorkerConnection {
   readonly workerId: string;
   readonly drivers: readonly IsolationDriver[];
   readonly repos: readonly string[];
   readonly socket: WorkerSocket;
+  readonly actorId: string | null;
+  readonly allowedWorkspaceId: string | null;
   lastHeartbeatMs: number;
 }
 
@@ -62,6 +70,9 @@ interface MutableJobThawFrame {
   prompt?: string;
   checkCommand?: readonly string[];
   requestedModel?: string | null;
+  skillPath?: string | null;
+  readsUntrustedExt?: boolean;
+  fixedAllowedUrls?: readonly string[];
 }
 
 function isTerminalRunStatus(status: RunRecord["status"]): boolean {
@@ -102,10 +113,39 @@ export class WorkerHub {
   private readonly eventsHub: McpEventsHub;
   private readonly byWorkerId = new Map<string, WorkerConnection>();
   private readonly socketToWorkerId = new Map<WorkerSocket, string>();
+  private readonly socketAuth = new Map<WorkerSocket, WorkerSocketAuth>();
 
   constructor(store: ControlPlaneStore, eventsHub: McpEventsHub) {
     this.store = store;
     this.eventsHub = eventsHub;
+  }
+
+  /**
+   * Bind an authenticated WebSocket's identity (tailnet device, actorId, and optional
+   * workspace restriction) so `worker.hello` cannot spoof another device, hijack an
+   * active worker owned by a different principal, or receive runs outside its workspace.
+   */
+  bindSocketAuth(socket: WorkerSocket, auth: WorkerSocketAuth): void {
+    this.socketAuth.set(socket, {
+      boundDevice: auth.boundDevice !== null && auth.boundDevice.trim().length > 0 ? auth.boundDevice.trim().toLowerCase() : null,
+      actorId: auth.actorId !== null && auth.actorId.trim().length > 0 ? auth.actorId.trim() : null,
+      allowedWorkspaceId:
+        auth.allowedWorkspaceId !== null && auth.allowedWorkspaceId.trim().length > 0
+          ? auth.allowedWorkspaceId.trim()
+          : null,
+    });
+  }
+
+  /** Convenience helper binding a WebSocket authenticated via `X-Tailnet-Device`. */
+  bindSocketDevice(socket: WorkerSocket, deviceName: string): void {
+    const normalized = deviceName.trim().toLowerCase();
+    if (normalized.length > 0) {
+      this.bindSocketAuth(socket, {
+        boundDevice: normalized,
+        actorId: `device:${normalized}`,
+        allowedWorkspaceId: null,
+      });
+    }
   }
 
   private sendFrame(socket: WorkerSocket, frame: ControlToWorkerFrame): void {
@@ -137,6 +177,7 @@ export class WorkerHub {
   handleDisconnect(socket: WorkerSocket): void {
     const workerId = this.socketToWorkerId.get(socket);
     this.socketToWorkerId.delete(socket);
+    this.socketAuth.delete(socket);
     if (workerId === undefined) return;
     const current = this.byWorkerId.get(workerId);
     if (current?.socket === socket) {
@@ -157,24 +198,57 @@ export class WorkerHub {
 
     switch (frame.type) {
       case "worker.hello": {
-        const prev = this.byWorkerId.get(frame.workerId);
+        const auth = this.socketAuth.get(socket);
+        const boundDevice = auth?.boundDevice ?? null;
+        const incomingWorkerId = boundDevice !== null ? boundDevice : frame.workerId.trim();
+        if (boundDevice !== null && frame.workerId.trim().toLowerCase() !== boundDevice) {
+          socket.close(1008, "workerId does not match authenticated tailnet device");
+          return {
+            ok: false,
+            error: `workerId '${frame.workerId}' does not match authenticated tailnet device '${boundDevice}'`,
+          };
+        }
+        const incomingActorId = auth?.actorId ?? null;
+        const lowerIncoming = incomingWorkerId.toLowerCase();
+        let prevKey: string | null = null;
+        let prev: WorkerConnection | undefined;
+        for (const [k, existingConn] of this.byWorkerId.entries()) {
+          if (k.toLowerCase() === lowerIncoming) {
+            prevKey = k;
+            prev = existingConn;
+            break;
+          }
+        }
         if (prev !== undefined && prev.socket !== socket) {
+          if (prev.actorId !== null && prev.actorId !== incomingActorId) {
+            socket.close(1008, "workerId is already owned by another authenticated principal");
+            return {
+              ok: false,
+              error: `workerId '${incomingWorkerId}' is already owned by another principal`,
+            };
+          }
+          if (prevKey !== null && prevKey !== incomingWorkerId) {
+            this.byWorkerId.delete(prevKey);
+          }
           this.socketToWorkerId.delete(prev.socket);
+          this.socketAuth.delete(prev.socket);
           prev.socket.close(1000, "replaced by reconnect");
         }
         const repos = frame.repos ?? [];
         const conn: WorkerConnection = {
-          workerId: frame.workerId,
+          workerId: incomingWorkerId,
           drivers: frame.drivers,
           repos,
           socket,
+          actorId: incomingActorId,
+          allowedWorkspaceId: auth?.allowedWorkspaceId ?? null,
           lastHeartbeatMs: now.getTime(),
         };
-        this.byWorkerId.set(frame.workerId, conn);
-        this.socketToWorkerId.set(socket, frame.workerId);
+        this.byWorkerId.set(incomingWorkerId, conn);
+        this.socketToWorkerId.set(socket, incomingWorkerId);
         this.store.upsertWorker({
-          id: frame.workerId,
-          name: frame.workerId,
+          id: incomingWorkerId,
+          name: incomingWorkerId,
           drivers: frame.drivers,
           repos,
           status: "online",
@@ -190,9 +264,22 @@ export class WorkerHub {
         return { ok: true };
       }
       case "worker.heartbeat": {
-        const conn = this.byWorkerId.get(frame.workerId);
+        const ownerWorkerId = this.socketToWorkerId.get(socket);
+        if (ownerWorkerId === undefined) {
+          return {
+            ok: false,
+            error: "worker.heartbeat rejected before worker.hello",
+          };
+        }
+        if (ownerWorkerId.toLowerCase() !== frame.workerId.trim().toLowerCase()) {
+          return {
+            ok: false,
+            error: `heartbeat workerId '${frame.workerId}' does not match registered socket worker '${ownerWorkerId}'`,
+          };
+        }
+        const conn = this.byWorkerId.get(ownerWorkerId);
         if (conn !== undefined) conn.lastHeartbeatMs = now.getTime();
-        const existing = this.store.getWorker(frame.workerId);
+        const existing = this.store.getWorker(ownerWorkerId);
         if (existing !== null) {
           this.store.upsertWorker({ ...existing, status: "online", lastHeartbeatAt: nowIso });
         }
@@ -405,12 +492,20 @@ export class WorkerHub {
 
   /**
    * Pick an online connected worker that advertises the requested isolation driver
-   * and satisfies repo-affinity routing for `workspaceSlug` when provided.
+   * and satisfies workspace-token isolation and repo-affinity routing.
    */
-  selectWorkerForDriver(driver: IsolationDriver, workspaceSlug?: string): WorkerConnection | null {
+  selectWorkerForDriver(
+    driver: IsolationDriver,
+    workspaceSlug?: string,
+    workspaceId?: string,
+  ): WorkerConnection | null {
     const capable: WorkerConnection[] = [];
     for (const conn of this.byWorkerId.values()) {
-      if (conn.drivers.includes(driver)) capable.push(conn);
+      if (!conn.drivers.includes(driver)) continue;
+      if (conn.allowedWorkspaceId !== null && workspaceId !== undefined && conn.allowedWorkspaceId !== workspaceId) {
+        continue;
+      }
+      capable.push(conn);
     }
     if (capable.length === 0) return null;
     if (workspaceSlug === undefined || workspaceSlug.trim().length === 0) {
@@ -436,6 +531,9 @@ export class WorkerHub {
     if (djinn !== null) promptLines.push(`Task: ${djinn.title}`);
     if (job !== null) promptLines.push(`Job: ${job.title} (${job.slug})`);
     if (run.branchRef !== null) promptLines.push(`Branch: ${run.branchRef}`);
+    if (job !== null && job.instructions !== undefined && job.instructions !== null && job.instructions.trim().length > 0) {
+      promptLines.push("Job instructions:", job.instructions.trim());
+    }
     if (initialMessages.length > 0) {
       promptLines.push("Instructions:");
       for (const m of initialMessages) {
@@ -454,7 +552,7 @@ export class WorkerHub {
   dispatchRun(run: RunRecord, nowIso: string = new Date().toISOString()): WorkerConnection | null {
     const ws = this.store.getWorkspace(run.workspaceId);
     const wsSlug = ws?.slug ?? run.workspaceId;
-    const conn = this.selectWorkerForDriver(run.isolation, wsSlug);
+    const conn = this.selectWorkerForDriver(run.isolation, wsSlug, run.workspaceId);
     if (conn === null) return null;
     const { djinn, job, prompt, checkCommand } = this.prepareRunPrompt(run, wsSlug, nowIso);
     const effectiveTrustLabel =
@@ -487,6 +585,12 @@ export class WorkerHub {
         prompt,
         checkCommand,
         requestedModel: djinn?.model,
+        skillPath: job?.skillPath ?? undefined,
+        readsUntrustedExt: job?.readsUntrustedExt === true ? true : undefined,
+        fixedAllowedUrls:
+          job !== null && job.fixedAllowedUrls !== undefined && job.fixedAllowedUrls.length > 0
+            ? job.fixedAllowedUrls
+            : undefined,
       }),
     );
     return conn;
@@ -515,7 +619,7 @@ export class WorkerHub {
     const nowIso = opts.nowIso ?? new Date().toISOString();
     const ws = this.store.getWorkspace(opts.run.workspaceId);
     const wsSlug = ws?.slug ?? opts.run.workspaceId;
-    const conn = this.selectWorkerForDriver(opts.run.isolation, wsSlug);
+    const conn = this.selectWorkerForDriver(opts.run.isolation, wsSlug, opts.run.workspaceId);
     if (conn === null) return null;
 
     const { djinn, job, prompt, checkCommand } = this.prepareRunPrompt(opts.run, wsSlug, nowIso);
@@ -553,6 +657,11 @@ export class WorkerHub {
     }
     if (checkCommand !== undefined) frame.checkCommand = checkCommand;
     if (djinn?.model !== undefined) frame.requestedModel = djinn.model;
+    if (job?.skillPath !== undefined && job.skillPath !== null) frame.skillPath = job.skillPath;
+    if (job?.readsUntrustedExt === true) frame.readsUntrustedExt = true;
+    if (job !== null && job.fixedAllowedUrls !== undefined && job.fixedAllowedUrls.length > 0) {
+      frame.fixedAllowedUrls = [...job.fixedAllowedUrls];
+    }
 
     this.sendFrame(conn.socket, frame);
     return conn;

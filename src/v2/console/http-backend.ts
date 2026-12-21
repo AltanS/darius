@@ -187,6 +187,30 @@ export interface RemoteDjinnThread {
   readonly pendingCount: number;
 }
 
+export interface RemoteEventSinkStatus {
+  readonly configured: boolean;
+  readonly bucket: string | null;
+  readonly region: string | null;
+  readonly endpoint: string | null;
+  readonly prefix: string;
+  readonly flushIntervalMs: number | null;
+  readonly duckdbAvailable: boolean;
+  readonly unflushedCount: number;
+  readonly lastFlushAt: string | null;
+  readonly lastFlushedCount: number;
+  readonly lastFormat: string | null;
+  readonly lastError: string | null;
+}
+
+export interface FlushRemoteEventSinkOutput {
+  readonly ok: boolean;
+  readonly flushedCount: number;
+  readonly partitionCount: number;
+  readonly keys: readonly string[];
+  readonly format: string | null;
+  readonly error?: string;
+}
+
 export interface ConsoleBackend {
   fetchDashboard(cfg: ConsoleConfig): Promise<DashboardSnapshot | null>;
   sendDjinnMessage(cfg: ConsoleConfig, workspace: string, body: string): Promise<string>;
@@ -201,6 +225,8 @@ export interface ConsoleBackend {
     },
   ): Promise<string>;
   queryMemory?(cfg: ConsoleConfig, workspace: string, sql: string): Promise<readonly string[]>;
+  getEventSinkStatus?(cfg: ConsoleConfig): Promise<RemoteEventSinkStatus | null>;
+  flushEventSink?(cfg: ConsoleConfig): Promise<FlushRemoteEventSinkOutput>;
   listWorkspaces?(cfg: ConsoleConfig): Promise<readonly RemoteWorkspaceSummary[] | null>;
   listWorkers?(cfg: ConsoleConfig): Promise<RemoteWorkersOverview | null>;
   listRemoteKeys?(cfg: ConsoleConfig): Promise<readonly RemoteKeySummary[] | null>;
@@ -226,9 +252,19 @@ function buildHeaders(cfg: ConsoleConfig): Headers {
   return headers;
 }
 
-function extractApiError(text: string, status: number): string {
+function extractApiError(text: string, status: number, baseUrl?: string | null): string {
   const parsed = parseJsonRecord(text);
-  if (parsed.ok && isString(parsed.value.error)) return `HTTP ${String(status)}: ${parsed.value.error}`;
+  const uiBase = baseUrl !== undefined && baseUrl !== null && baseUrl.length > 0 ? `${baseUrl}/v2/ui` : "/v2/ui";
+  if (parsed.ok) {
+    const code = isString(parsed.value.code) ? parsed.value.code : "";
+    if (code === "approver_device_required") {
+      return `HTTP ${String(status)} (approver_device_required): this action requires an approver device. Open ${uiBase} on your approver device.`;
+    }
+    if (code === "passkey_required") {
+      return `HTTP ${String(status)} (passkey_required): open ${uiBase} to complete passkey step-up.`;
+    }
+    if (isString(parsed.value.error)) return `HTTP ${String(status)}: ${parsed.value.error}`;
+  }
   return `HTTP ${String(status)}`;
 }
 
@@ -346,7 +382,7 @@ export function createHttpConsoleBackend(opts?: { readonly fetchFn?: typeof fetc
             note: actionOpts.note,
           }),
         });
-        if (!res.ok) return `Control Plane returned ${extractApiError(await res.text(), res.status)}.`;
+        if (!res.ok) return `Control Plane returned ${extractApiError(await res.text(), res.status, base)}.`;
         return `Candle ${actionOpts.workspace}/${actionOpts.key} updated (${actionOpts.action}).`;
       } catch (cause) {
         return `Failed to reach Control Plane: ${errorMessage(cause)}`;
@@ -367,6 +403,74 @@ export function createHttpConsoleBackend(opts?: { readonly fetchFn?: typeof fetc
         return [text];
       } catch (cause) {
         return [`Failed to reach Control Plane: ${errorMessage(cause)}`];
+      }
+    },
+
+    async getEventSinkStatus(cfg) {
+      const base = remoteBase(cfg);
+      if (base === null) return null;
+      try {
+        const res = await doFetch(`${base}/v2/memory/sink-status`, { headers: buildHeaders(cfg) });
+        if (!res.ok) return null;
+        const parsed = parseJsonRecord(await res.text());
+        if (!parsed.ok || !isJsonRecord(parsed.value.sink)) return null;
+        const s = parsed.value.sink;
+        return {
+          configured: s.configured === true,
+          bucket: isString(s.bucket) ? s.bucket : null,
+          region: isString(s.region) ? s.region : null,
+          endpoint: isString(s.endpoint) ? s.endpoint : null,
+          prefix: isString(s.prefix) ? s.prefix : "darius/events/",
+          flushIntervalMs: isFiniteNumber(s.flushIntervalMs) ? s.flushIntervalMs : null,
+          duckdbAvailable: s.duckdbAvailable === true,
+          unflushedCount: isFiniteNumber(s.unflushedCount) ? s.unflushedCount : 0,
+          lastFlushAt: isString(s.lastFlushAt) ? s.lastFlushAt : null,
+          lastFlushedCount: isFiniteNumber(s.lastFlushedCount) ? s.lastFlushedCount : 0,
+          lastFormat: isString(s.lastFormat) ? s.lastFormat : null,
+          lastError: isString(s.lastError) ? s.lastError : null,
+        };
+      } catch {
+        return null;
+      }
+    },
+
+    async flushEventSink(cfg) {
+      const base = remoteBase(cfg);
+      if (base === null) {
+        return { ok: false, flushedCount: 0, partitionCount: 0, keys: [], format: null, error: "not in remote mode (/db remote <url>)" };
+      }
+      try {
+        const res = await doFetch(`${base}/v2/memory/flush`, {
+          method: "POST",
+          headers: buildHeaders(cfg),
+          body: "{}",
+        });
+        const text = await res.text();
+        if (!res.ok) {
+          return { ok: false, flushedCount: 0, partitionCount: 0, keys: [], format: null, error: extractApiError(text, res.status, base) };
+        }
+        const parsed = parseJsonRecord(text);
+        if (!parsed.ok) {
+          return { ok: false, flushedCount: 0, partitionCount: 0, keys: [], format: null, error: "invalid JSON from Control Plane" };
+        }
+        const keys: string[] = [];
+        let format: string | null = null;
+        if (Array.isArray(parsed.value.partitions)) {
+          for (const part of parsed.value.partitions) {
+            if (!isJsonRecord(part)) continue;
+            if (isString(part.key)) keys.push(part.key);
+            if (format === null && isString(part.format)) format = part.format;
+          }
+        }
+        return {
+          ok: true,
+          flushedCount: isFiniteNumber(parsed.value.flushedCount) ? parsed.value.flushedCount : 0,
+          partitionCount: keys.length,
+          keys,
+          format,
+        };
+      } catch (cause) {
+        return { ok: false, flushedCount: 0, partitionCount: 0, keys: [], format: null, error: errorMessage(cause) };
       }
     },
 
@@ -472,7 +576,7 @@ export function createHttpConsoleBackend(opts?: { readonly fetchFn?: typeof fetc
           }),
         });
         const text = await res.text();
-        if (!res.ok) return { ok: false, error: extractApiError(text, res.status) };
+        if (!res.ok) return { ok: false, error: extractApiError(text, res.status, base) };
         const parsed = parseJsonRecord(text);
         if (!parsed.ok) return { ok: false, error: "invalid JSON from Control Plane" };
         const closed = readStringArray(parsed.value.closedCandles) ?? [];
@@ -646,7 +750,7 @@ export function createHttpConsoleBackend(opts?: { readonly fetchFn?: typeof fetc
           }),
         });
         const text = await res.text();
-        if (!res.ok) return { ok: false, error: extractApiError(text, res.status) };
+        if (!res.ok) return { ok: false, error: extractApiError(text, res.status, base) };
         const parsed = parseJsonRecord(text);
         if (!parsed.ok) return { ok: false, error: "invalid JSON from Control Plane" };
         const override = parseOverrideSummary(parsed.value.override ?? null) ?? undefined;
@@ -670,7 +774,7 @@ export function createHttpConsoleBackend(opts?: { readonly fetchFn?: typeof fetc
         const res = await doFetch(url, { method: "DELETE", headers: buildHeaders(cfg) });
         const text = await res.text();
         if (res.status === 404) return { ok: true, deleted: false };
-        if (!res.ok) return { ok: false, deleted: false, error: extractApiError(text, res.status) };
+        if (!res.ok) return { ok: false, deleted: false, error: extractApiError(text, res.status, base) };
         const parsed = parseJsonRecord(text);
         const deleted = parsed.ok && isBoolean(parsed.value.deleted) ? parsed.value.deleted : true;
         return { ok: true, deleted };

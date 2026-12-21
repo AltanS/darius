@@ -92,6 +92,9 @@ export interface JobRecord {
   readonly lastFailureReason: string | null;
   readonly nextDueAt: string | null;
   readonly fastPathPin?: FastPathPin | null;
+  readonly skillPath?: string | null;
+  readonly instructions?: string | null;
+  readonly fixedAllowedUrls?: readonly string[];
 }
 
 export interface RunRecord {

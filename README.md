@@ -14,29 +14,31 @@ A workflow scheduler, speakable durable Djinn platform, and project tracker for 
 It tracks milestones, specs, recurring rituals, one-shot vigils, and keyed Candles, and keeps a
 human operator in control of decisions and spend.
 
-## Two coexisting generations (v0.175.0)
+## Two coexisting generations (v0.176.0)
 
 **darius v2 (Control Plane, Djinns, MCP Server, and `darius console`)** is the central PostgreSQL 17
 platform under `src/v2/` and `sql/v2/`:
 
-- **Control Plane and central scheduler:** one PostgreSQL 17 database (`001` through `005`
+- **Control Plane and central scheduler:** one PostgreSQL 17 database (`001` through `006`
   migrations) owns shared workspaces, vaulted provider keys, trusted model overrides, Djinns, runs,
   encrypted Run Journals, WebAuthn passkeys, Candles, and tracker tables. One central
   single-dispatch scheduler queues idempotent runs (`job:<id>:<nextDueAt>`), preventing double-runs
-  across connected Machine Workers (`GET /v2/workers`).
+  across connected Machine Workers (`GET /v2/workers`), and flushes immutable events to S3 as ZSTD
+  Parquet (`POST /v2/memory/flush`).
 - **Fail-closed model routing and live discovery:** neutral tiers (`fast`, `balanced`, `deep`,
   `default`) auto-route across configured keys, while concrete pins fail closed and light a
   `missing-key:<provider>` Candle until you add a key or approve a trusted override. `GET /v2/models`
   discovers live chat models directly from Anthropic, Gemini, OpenAI, and OpenRouter using vaulted
   keys inside the Control Plane.
 - **Zero-dependency MCP server (`POST /v2/mcp` and `darius mcp`):** shares one JSON-RPC 2.0 catalog
-  across remote Streamable HTTP and local stdio (`darius mcp [--project <name>] [--url <url>]`).
-  Exposes 40 `read` and `order` tools (local and remote tracker operations, umbrella discovery,
-  Work Loop verbs, Djinns, read-only DuckDB memory, SEP-3415 MCP events, and one-way lossless
-  `darius_v2_push_tracker`), plus all 16 canonical Darius skills (including `migrate-v2`) via
-  `darius_skills_list` / `darius_skill_get`, MCP Resources (`darius://skills/<slug>`), and MCP
-  Prompts (`migrate-v1-to-v2`, `work-loop`, `triage-candles`, `umbrella-discovery`,
-  `crystal-compile`, and `darius-<slug>`). Human-only `approve` actions are never exposed over MCP.
+  across remote Streamable HTTP and local stdio (`darius mcp [--project <name>] [--url <url>]
+  [--remote-only]`). Exposes 43 `read` and `order` tools (local and remote tracker operations,
+  umbrella discovery, Work Loop verbs, scheduled jobs, Djinns, read-only DuckDB memory and S3 event
+  flushes, SEP-3415 MCP events, and one-way lossless `darius_v2_push_tracker`), plus all 16
+  canonical Darius skills (including `migrate-v2`) via `darius_skills_list` / `darius_skill_get`,
+  MCP Resources (`darius://skills/<slug>`), and MCP Prompts (`migrate-v1-to-v2`, `work-loop`,
+  `triage-candles`, `umbrella-discovery`, `crystal-compile`, and `darius-<slug>`). Human-only
+  `approve` actions are never exposed over MCP.
 - **Interactive `darius console` and `/v2/ui`:** run `darius console` for a terminal UI with slash
   commands (`/`, `/status`, `/auth`, `/model`, `/ws`, `/candles`, `/workers`, `/memory`, `/djinn`),
   masked key paste, live model pickers, and plain-text Master Djinn chat, or use `darius console

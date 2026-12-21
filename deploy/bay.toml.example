@@ -9,7 +9,7 @@ publish = true
 port = 4747
 expose = "tailnet"
 health = "/healthcheck"
-memory = "512m"
+memory = "1024m"
 cpus = 1.0
 release = "bun src/v2/migrate.ts"
 
@@ -26,6 +26,13 @@ NODE_ENV = "production"
 PORT = "4747"
 ALLOWED_HOSTS = "darius.example.internal"
 ALLOWED_DEVICES = "workstation-1,laptop-1,phone-1"
+APPROVER_DEVICES = "phone-1"
+REQUIRE_PASSKEY_APPROVE = "0"
+# Optional S3 Parquet event sink (set DARIUS_S3_ACCESS_KEY_ID and DARIUS_S3_SECRET_ACCESS_KEY as Bay secrets):
+# DARIUS_S3_BUCKET = "example-darius-v2"
+# DARIUS_S3_REGION = "eu-central-1"
+# DARIUS_S3_EVENTS_PREFIX = "darius/events/"
+# DARIUS_S3_FLUSH_INTERVAL_MS = "300000"
 # IP of the tailnet identity proxy that injects X-Tailnet-Device.
 # Requests from any other peer fail closed.
 PROXY_IPS = "100.64.0.1"

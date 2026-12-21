@@ -10,7 +10,41 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { createS3 } from "../../core/s3.ts";
+import { errorMessage } from "../../runtime.ts";
 import type { ControlPlaneStore, StoredEventRecord } from "../control-plane/store.ts";
+
+export interface S3EventSinkConfig {
+  readonly bucket: string;
+  readonly region: string;
+  readonly endpoint: string;
+  readonly accessKeyId: string;
+  readonly secretAccessKey: string;
+  readonly prefix: string;
+  readonly flushIntervalMs: number;
+  readonly sse?: boolean;
+  readonly allowHttp?: boolean;
+}
+
+export interface EventSinkStatus {
+  readonly configured: boolean;
+  readonly bucket: string | null;
+  readonly region: string | null;
+  readonly endpoint: string | null;
+  readonly prefix: string;
+  readonly flushIntervalMs: number | null;
+  readonly duckdbAvailable: boolean;
+  readonly unflushedCount: number;
+  readonly lastFlushAt: string | null;
+  readonly lastFlushedCount: number;
+  readonly lastFormat: "parquet" | "ndjson" | null;
+  readonly lastError: string | null;
+}
+
+export interface EventSinkController {
+  flush(): Promise<FlushReport>;
+  status(): EventSinkStatus;
+}
 
 export interface EventSinkTarget {
   putObject(opts: {
@@ -75,6 +109,7 @@ export function serializeEventsNdjson(events: readonly StoredEventRecord[]): str
         run_id: ev.run_id,
         kind: ev.kind,
         zone: ev.zone,
+        trust_label: ev.trust_label ?? ev.zone,
         source_event_ids: ev.source_event_ids,
         payload_json: JSON.stringify(ev.payload),
         created_at: ev.created_at,
@@ -84,23 +119,162 @@ export function serializeEventsNdjson(events: readonly StoredEventRecord[]): str
   return `${lines.join("\n")}\n`;
 }
 
+let cachedDefaultDuckDbAvailable: boolean | null = null;
+
+/** Probe whether the `duckdb` CLI binary is executable on PATH (cached for default binary). */
+export function isDuckDbCliAvailable(duckdbBin: string = "duckdb"): boolean {
+  if (duckdbBin === "duckdb" && cachedDefaultDuckDbAvailable !== null) {
+    return cachedDefaultDuckDbAvailable;
+  }
+  const probe = spawnSync(duckdbBin, ["--version"], {
+    stdio: "ignore",
+    env: { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin" },
+  });
+  const ok = probe.error === undefined && probe.status === 0;
+  if (duckdbBin === "duckdb") cachedDefaultDuckDbAvailable = ok;
+  return ok;
+}
+
 /** Optional converter using `duckdb` CLI to produce ZSTD Parquet bytes; returns null if `duckdb` is absent. */
 export function tryConvertNdjsonWithDuckDbCli(ndjsonText: string, duckdbBin: string = "duckdb"): Uint8Array | null {
-  const probe = spawnSync(duckdbBin, ["--version"], { stdio: "ignore" });
-  if (probe.error !== undefined || probe.status !== 0) return null;
+  if (!isDuckDbCliAvailable(duckdbBin)) return null;
 
   const tmp = mkdtempSync(join(tmpdir(), "darius-parquet-"));
   try {
     const inPath = join(tmp, "events.ndjson");
     const outPath = join(tmp, "events.parquet");
     writeFileSync(inPath, ndjsonText, "utf8");
-    const sql = `COPY (SELECT * FROM read_json_auto('${inPath.replaceAll("'", "''")}')) TO '${outPath.replaceAll("'", "''")}' (FORMAT PARQUET, COMPRESSION ZSTD);`;
-    const run = spawnSync(duckdbBin, [":memory:", "-c", sql], { encoding: "utf8" });
+    const sql = `SET memory_limit='256MB'; SET threads=1; COPY (SELECT * FROM read_json_auto('${inPath.replaceAll("'", "''")}')) TO '${outPath.replaceAll("'", "''")}' (FORMAT PARQUET, COMPRESSION ZSTD);`;
+    const run = spawnSync(duckdbBin, [":memory:", "-c", sql], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+        HOME: tmp,
+      },
+    });
     if (run.error !== undefined || run.status !== 0) return null;
     return new Uint8Array(readFileSync(outPath));
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+}
+
+/** S3-backed `EventSinkTarget` using the zero-dependency SigV4 client (`src/core/s3.ts`). */
+export function createS3EventSinkTarget(cfg: S3EventSinkConfig): EventSinkTarget {
+  const s3 = createS3(
+    {
+      endpoint: cfg.endpoint,
+      bucket: cfg.bucket,
+      region: cfg.region,
+      path_style: true,
+      allow_http: cfg.allowHttp === true,
+      sse: cfg.sse !== false,
+      credentials: "",
+    },
+    {
+      accessKeyId: cfg.accessKeyId,
+      secretAccessKey: cfg.secretAccessKey,
+    },
+  );
+  return {
+    async putObject(opts): Promise<void> {
+      const res = await s3.put(opts.key, opts.bytes, { contentType: opts.contentType });
+      if ("conflict" in res) {
+        throw new Error(`unexpected conflict uploading event partition ${opts.key}`);
+      }
+    },
+  };
+}
+
+export interface EventSinkControllerOptions {
+  readonly store: ControlPlaneStore;
+  readonly target: EventSinkTarget;
+  readonly bucket: string | null;
+  readonly region: string | null;
+  readonly endpoint: string | null;
+  readonly prefix?: string;
+  readonly flushIntervalMs?: number | null;
+  readonly batchLimit?: number;
+  readonly convertToParquet?: (ndjsonText: string) => Uint8Array | null;
+  readonly duckdbAvailable?: boolean;
+}
+
+/**
+ * Create an in-flight-locked controller that flushes unflushed events to an
+ * `EventSinkTarget` and tracks live status for operators and HTTP/MCP routes.
+ */
+export function createEventSinkController(opts: EventSinkControllerOptions): EventSinkController {
+  const prefix = opts.prefix ?? "darius/events/";
+  const duckdbAvailable = opts.duckdbAvailable ?? isDuckDbCliAvailable();
+  const convert =
+    opts.convertToParquet ??
+    (duckdbAvailable ? (ndjsonText: string) => tryConvertNdjsonWithDuckDbCli(ndjsonText) : undefined);
+
+  let inFlight: Promise<FlushReport> | null = null;
+  let lastFlushAt: string | null = null;
+  let lastFlushedCount = 0;
+  let lastFormat: "parquet" | "ndjson" | null = null;
+  let lastError: string | null = null;
+
+  async function runFlush(): Promise<FlushReport> {
+    const batchLimit = opts.batchLimit ?? 250;
+    const maxBatches = 8;
+    const allPartitions: FlushPartitionResult[] = [];
+    let totalFlushed = 0;
+    try {
+      for (let pass = 0; pass < maxBatches; pass += 1) {
+        const report = await flushEventsToSink(opts.store, {
+          target: opts.target,
+          prefix,
+          batchLimit,
+          convertToParquet: convert,
+        });
+        totalFlushed += report.flushedCount;
+        allPartitions.push(...report.partitions);
+        if (report.flushedCount < batchLimit) break;
+      }
+      lastFlushAt = new Date().toISOString();
+      lastFlushedCount = totalFlushed;
+      const firstPart = allPartitions[0];
+      if (firstPart !== undefined) {
+        lastFormat = firstPart.format;
+      }
+      lastError = null;
+      return { flushedCount: totalFlushed, partitions: allPartitions };
+    } catch (cause) {
+      lastError = errorMessage(cause);
+      throw cause;
+    }
+  }
+
+  return {
+    async flush(): Promise<FlushReport> {
+      if (inFlight !== null) return await inFlight;
+      const run = runFlush();
+      inFlight = run;
+      try {
+        return await run;
+      } finally {
+        if (inFlight === run) inFlight = null;
+      }
+    },
+    status(): EventSinkStatus {
+      return {
+        configured: true,
+        bucket: opts.bucket,
+        region: opts.region,
+        endpoint: opts.endpoint,
+        prefix,
+        flushIntervalMs: opts.flushIntervalMs ?? null,
+        duckdbAvailable,
+        unflushedCount: opts.store.listUnflushedEvents(1_000).length,
+        lastFlushAt,
+        lastFlushedCount,
+        lastFormat,
+        lastError,
+      };
+    },
+  };
 }
 
 /** Local filesystem `EventSinkTarget` for local mode, backups, and deterministic tests. */
@@ -123,7 +297,7 @@ function utcDateOf(isoTimestamp: string): string {
 /** Partition and flush unflushed store events to the object sink, marking them flushed idempotently. */
 export async function flushEventsToSink(store: ControlPlaneStore, opts: FlushOptions): Promise<FlushReport> {
   const prefix = opts.prefix ?? "darius/events/";
-  const unflushed = store.listUnflushedEvents(opts.batchLimit ?? 1_000);
+  const unflushed = store.listUnflushedEvents(opts.batchLimit ?? 250);
   if (unflushed.length === 0) return { flushedCount: 0, partitions: [] };
 
   const grouped = new Map<string, StoredEventRecord[]>();

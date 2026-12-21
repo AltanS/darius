@@ -9,7 +9,7 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -70,8 +70,85 @@ import { connectWorkerWebSocket, type WorkerWsClient } from "./ws-client.ts";
 
 const DEFAULT_APPROVAL_TTL_MS = 15 * 60_000;
 const MAX_PENDING_OUTBOUND_FRAMES = 256;
+const MAX_SKILL_FILE_BYTES = 64 * 1024;
+const MAX_HTTP_FETCH_MODEL_BODY_CHARS = 64 * 1024;
+const MAX_APPROVAL_BODY_PREVIEW_CHARS = 400;
+const ALLOWED_EXTERNAL_WRITE_METHODS: ReadonlySet<string> = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const SEALED_SAFE_ACCEPT_VALUES: ReadonlySet<string> = new Set([
+  "application/json",
+  "text/html",
+  "text/plain",
+  "application/xml",
+  "application/rss+xml",
+  "*/*",
+]);
+const ALLOWED_WRITE_CONTENT_TYPES: ReadonlySet<string> = new Set([
+  "application/json",
+  "text/plain",
+  "application/x-www-form-urlencoded",
+  "application/xml",
+]);
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
+
+export const PROPOSE_EXTERNAL_WRITE_TOOL_DEF: PiToolDefinition = {
+  name: "propose_external_write",
+  description:
+    "Propose a single-use human-approved external HTTP write executed directly by Bay after human approval. Secrets never enter the sandbox.",
+  parameters: {
+    type: "object",
+    properties: {
+      capability: {
+        type: "string",
+        description: "Short capability label (for example 'wordpress.publish_draft').",
+      },
+      summary: {
+        type: "string",
+        description: "Clear human-readable summary of the write to approve.",
+      },
+      method: {
+        type: "string",
+        description: "HTTP method (POST, PUT, PATCH, DELETE).",
+      },
+      url: {
+        type: "string",
+        description: "Target HTTPS URL.",
+      },
+      credentialLabel: {
+        type: "string",
+        description: "Vaulted Bay credential label or provider name.",
+      },
+      contentType: {
+        type: "string",
+        description: "Optional Content-Type request header (default 'application/json').",
+      },
+      body: {
+        type: "string",
+        description: "Exact UTF-8 request body to hash and execute upon human approval.",
+      },
+    },
+    required: ["capability", "summary", "method", "url", "credentialLabel", "body"],
+  },
+};
+
+export interface ExecuteApprovedWriteInput {
+  readonly approvalId: string;
+  readonly method: string;
+  readonly url: string;
+  readonly credentialLabel: string;
+  readonly contentType: string;
+  readonly body: string;
+  readonly attempt: number;
+  readonly expiresAt: string;
+  readonly sourceEventIds: readonly string[];
+}
+
+export interface ExecuteApprovedWriteResult {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly responsePreview?: string;
+  readonly error?: string;
+}
 
 export const HTTP_FETCH_TOOL_DEF: PiToolDefinition = {
   name: "http_fetch",
@@ -190,6 +267,9 @@ export interface ResolveJobPlanInput {
   readonly httpFetchMode?: DispatchHttpFetchMode;
   readonly trustLabel?: TrustLabel;
   readonly resumeFromTurn?: number;
+  readonly skillPath?: string | null;
+  readonly readsUntrustedExt?: boolean;
+  readonly fixedAllowedUrls?: readonly string[];
 }
 
 export interface WorkerDaemonConfig {
@@ -204,6 +284,7 @@ export interface WorkerDaemonConfig {
   readonly providerFactory?: (opts: WorkerProviderFactoryInput) => PiModelProvider;
   readonly resolveJobPlan: (opts: ResolveJobPlanInput) => WorkerJobPlan;
   readonly createHttpFetchClient?: (opts: CreateHttpFetchClientInput) => HttpFetchClient | null;
+  readonly executeApprovedWrite?: (input: ExecuteApprovedWriteInput) => Promise<ExecuteApprovedWriteResult>;
   readonly fetchRunBlob?: (input: FetchRunBlobInput) => Promise<FetchedRunBlob | null>;
   readonly uploadRunBlob?: (input: UploadRunBlobInput) => Promise<string | null>;
   readonly fetchRunJournal?: (input: FetchRunJournalInput) => Promise<readonly PiTurnMessage[]>;
@@ -461,6 +542,25 @@ function applyFastPathWrites(
   return { ok: true, filesWritten };
 }
 
+function loadWorktreeSkillFile(worktreePath: string, rawSkillPath: string): string {
+  const rel = rawSkillPath.trim().replace(/\\/gu, "/");
+  if (rel.length === 0 || rel.startsWith("/") || rel.includes("\0")) {
+    throw new Error(`illegal skillPath: ${rawSkillPath}`);
+  }
+  const resolved = assertNoSymlinkEscape(worktreePath, rel);
+  const stat = lstatSync(resolved, { throwIfNoEntry: false });
+  if (stat === undefined) {
+    throw new Error(`skillPath not found in repo worktree: ${rel}`);
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error(`skillPath must be a regular file inside the repo worktree: ${rel}`);
+  }
+  if (stat.size > MAX_SKILL_FILE_BYTES) {
+    throw new Error(`skillPath exceeds ${String(MAX_SKILL_FILE_BYTES)} byte limit: ${rel}`);
+  }
+  return readFileSync(resolved, "utf8");
+}
+
 async function executeHttpFetchTool(
   call: PiToolCall,
   client: HttpFetchClient,
@@ -475,18 +575,31 @@ async function executeHttpFetchTool(
     });
   }
   const method = isString(call.input.method) && call.input.method.trim().length > 0 ? call.input.method : "GET";
-  const accept = isString(call.input.accept) ? call.input.accept : undefined;
+  const rawAccept = isString(call.input.accept) ? call.input.accept.trim() : undefined;
+  const accept =
+    rawAccept === undefined || rawAccept.length === 0
+      ? undefined
+      : client.isSealed()
+        ? SEALED_SAFE_ACCEPT_VALUES.has(rawAccept.toLowerCase())
+          ? rawAccept.toLowerCase()
+          : undefined
+        : rawAccept;
   const contentType = isString(call.input.contentType) ? call.input.contentType : undefined;
   const body = isString(call.input.body) ? call.input.body : undefined;
   const res = await client.execute({ method, url, accept, contentType, body });
   if (res.ok) {
     onResponseOk?.();
   }
+  const truncated = res.bodyText.length > MAX_HTTP_FETCH_MODEL_BODY_CHARS;
+  const bodyText = truncated
+    ? `${res.bodyText.slice(0, MAX_HTTP_FETCH_MODEL_BODY_CHARS)}\n[truncated at ${String(MAX_HTTP_FETCH_MODEL_BODY_CHARS)} chars]`
+    : res.bodyText;
   return JSON.stringify({
     ok: res.ok,
     status: res.status,
     contentType: res.contentType,
-    bodyText: res.bodyText,
+    bodyText,
+    truncated,
     fromCassette: res.fromCassette,
     fromForkCache: res.fromForkCache,
     error: res.error,
@@ -750,15 +863,16 @@ export class WorkerDaemon {
       }
     }
 
+    const initialFixedUrls = frame.fixedAllowedUrls !== undefined ? [...frame.fixedAllowedUrls] : [];
     const state: ActiveRunState = {
       runId: frame.runId,
       djinnId: frame.djinnId,
       attempt,
       steeringQueue: [],
       pendingApprovals: new Map(),
-      taintedExternal: initialTrustLabel === "untrusted_external",
+      taintedExternal: initialTrustLabel === "untrusted_external" || frame.readsUntrustedExt === true,
       taintSourceEventIds: initialTaintSourceEventIds,
-      sealedFixedAllowedUrls: [],
+      sealedFixedAllowedUrls: initialFixedUrls,
       httpFetchClient: null,
     };
     this.activeRuns.set(frame.runId, state);
@@ -789,6 +903,9 @@ export class WorkerDaemon {
         httpFetchMode: frameHttpMode,
         trustLabel: initialTrustLabel,
         resumeFromTurn,
+        skillPath: frame.skillPath,
+        readsUntrustedExt: frame.readsUntrustedExt,
+        fixedAllowedUrls: frame.fixedAllowedUrls,
       });
 
       const rawBranchRef = frame.branchRef ?? `darius/run-${frame.runId}`;
@@ -845,6 +962,12 @@ export class WorkerDaemon {
       });
       lease = activeLease;
 
+      let effectivePrompt = plan.prompt;
+      if (frame.skillPath !== undefined && frame.skillPath !== null && frame.skillPath.trim().length > 0) {
+        const skillText = loadWorktreeSkillFile(activeLease.worktreePath, frame.skillPath);
+        effectivePrompt = `Skill (${frame.skillPath.trim()}):\n${skillText.trim()}\n\n${plan.prompt}`;
+      }
+
       const resolvedHttpClient =
         plan.httpFetchClient ??
         this.cfg.createHttpFetchClient?.({
@@ -891,12 +1014,13 @@ export class WorkerDaemon {
             : this.cfg.provider;
 
         const fastPathPin = frameFastPathPin ?? plan.fastPathPin ?? null;
-        const toolDefs =
-          plan.tools !== undefined
-            ? plan.tools
-            : state.httpFetchClient !== null
-              ? [...SANDBOX_TOOL_DEFS, HTTP_FETCH_TOOL_DEF]
-              : undefined;
+        let toolDefs: readonly PiToolDefinition[] | undefined = plan.tools;
+        if (toolDefs === undefined && (state.httpFetchClient !== null || this.cfg.executeApprovedWrite !== undefined)) {
+          const extras: PiToolDefinition[] = [...SANDBOX_TOOL_DEFS];
+          if (state.httpFetchClient !== null) extras.push(HTTP_FETCH_TOOL_DEF);
+          if (this.cfg.executeApprovedWrite !== undefined) extras.push(PROPOSE_EXTERNAL_WRITE_TOOL_DEF);
+          toolDefs = extras;
+        }
 
         let lastCommittedSha: string | null = null;
         let lastCommitWasTainted = false;
@@ -924,7 +1048,7 @@ export class WorkerDaemon {
         const result = await runPiJob({
           runId: frame.runId,
           djinnId: frame.djinnId,
-          prompt: plan.prompt,
+          prompt: effectivePrompt,
           systemPrompt: plan.systemPrompt,
           sandbox,
           provider,
@@ -1021,9 +1145,127 @@ export class WorkerDaemon {
                       ? `http_fetch:${call.id.trim()}`
                       : `http_fetch:${randomUUID().slice(0, 8)}`;
                   state.taintSourceEventIds.add(eventId);
-                  state.sealedFixedAllowedUrls = [];
-                  client.seal({ fixedAllowedUrls: [] });
+                  client.seal({ fixedAllowedUrls: state.sealedFixedAllowedUrls });
                 }
+              });
+            }
+            if (call.name === "propose_external_write") {
+              if (this.cfg.executeApprovedWrite === undefined) {
+                return JSON.stringify({
+                  ok: false,
+                  status: 503,
+                  error: "propose_external_write executor is not configured on this worker",
+                });
+              }
+              const capability = isString(call.input.capability) ? call.input.capability.trim() : "";
+              const summary = isString(call.input.summary) ? call.input.summary.trim() : "";
+              const method = isString(call.input.method) ? call.input.method.trim().toUpperCase() : "";
+              const targetUrl = isString(call.input.url) ? call.input.url.trim() : "";
+              const credentialLabel = isString(call.input.credentialLabel) ? call.input.credentialLabel.trim() : "";
+              const rawContentType =
+                isString(call.input.contentType) && call.input.contentType.trim().length > 0
+                  ? call.input.contentType.trim()
+                  : "application/json";
+              const contentType = (rawContentType.split(";")[0] ?? "").trim().toLowerCase();
+              const body = isString(call.input.body) ? call.input.body : null;
+
+              if (
+                capability.length === 0 ||
+                summary.length === 0 ||
+                !ALLOWED_EXTERNAL_WRITE_METHODS.has(method) ||
+                targetUrl.length === 0 ||
+                credentialLabel.length === 0 ||
+                !ALLOWED_WRITE_CONTENT_TYPES.has(contentType) ||
+                body === null
+              ) {
+                return JSON.stringify({
+                  ok: false,
+                  status: 400,
+                  error:
+                    "propose_external_write requires capability, summary, method (POST/PUT/PATCH/DELETE), url, credentialLabel, allowed contentType, and body",
+                });
+              }
+              let parsedTarget: URL;
+              try {
+                parsedTarget = new URL(targetUrl);
+              } catch {
+                return JSON.stringify({ ok: false, status: 400, error: "invalid target url" });
+              }
+              if (
+                parsedTarget.protocol !== "https:" ||
+                parsedTarget.username.length > 0 ||
+                parsedTarget.password.length > 0
+              ) {
+                return JSON.stringify({
+                  ok: false,
+                  status: 400,
+                  error: "target url must be https:// without embedded credentials",
+                });
+              }
+
+              const approvalId = `apr_${randomUUID().slice(0, 12)}`;
+              const ttlMs = this.cfg.approvalTtlMs ?? DEFAULT_APPROVAL_TTL_MS;
+              const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+              const payloadSha256 = computeApprovalPayloadHash({
+                capability,
+                method,
+                url: targetUrl,
+                credentialLabel,
+                finalPayloadBytes: TEXT_ENCODER.encode(body),
+                attempt: state.attempt,
+                expiresAt,
+              });
+              const compactPreview = body.replace(/\s+/gu, " ").trim();
+              const bodyPreview =
+                compactPreview.length > MAX_APPROVAL_BODY_PREVIEW_CHARS
+                  ? `${compactPreview.slice(0, MAX_APPROVAL_BODY_PREVIEW_CHARS)}...`
+                  : compactPreview;
+              const approvalSummary = `${summary} | ${contentType} | payload: ${bodyPreview}`;
+              const sourceEventIds = [...state.taintSourceEventIds];
+              this.sendFrame({
+                type: "approval.requested",
+                runId: frame.runId,
+                djinnId: frame.djinnId,
+                approvalId,
+                capability,
+                summary: approvalSummary,
+                attempt: state.attempt,
+                payloadSha256,
+                method,
+                targetUrl,
+                credentialLabel,
+                expiresAt,
+                sourceEventIds,
+              });
+              const decision = await new Promise<ApprovalDecision>((resolve) => {
+                state.pendingApprovals.set(approvalId, resolve);
+              });
+              if (!decision.approved) {
+                return JSON.stringify({
+                  ok: false,
+                  approved: false,
+                  approvalId,
+                  note: decision.note,
+                });
+              }
+              const execRes = await this.cfg.executeApprovedWrite({
+                approvalId,
+                method,
+                url: targetUrl,
+                credentialLabel,
+                contentType,
+                body,
+                attempt: state.attempt,
+                expiresAt,
+                sourceEventIds,
+              });
+              return JSON.stringify({
+                ok: execRes.ok,
+                approved: true,
+                approvalId,
+                status: execRes.status,
+                responsePreview: execRes.responsePreview ?? null,
+                error: execRes.error ?? null,
               });
             }
             if (plan.onExternalTool !== undefined) {

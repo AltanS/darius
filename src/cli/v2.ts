@@ -23,8 +23,8 @@
  *      required to create a new workspace before pushing)
  */
 
-import { existsSync } from "node:fs";
-import { basename } from "node:path";
+import { existsSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 
 import { readLinks } from "../core/links.ts";
 import { readMarker } from "../core/marker.ts";
@@ -33,18 +33,23 @@ import { listProjects } from "../core/store.ts";
 import { noTreeReason, resolveTrackerRoot, storeTreeOf } from "../core/tracker-root.ts";
 import { errorMessage } from "../runtime.ts";
 import { workspaceSlugProblem } from "../v2/contracts/api.ts";
+import { isFiniteNumber, isJsonRecord, isString, parseJsonRecord } from "../v2/contracts/json.ts";
 import type { TrackerBatchResult } from "../v2/control-plane/store.ts";
 import { resolveControlPlaneConnection } from "../v2/mcp/origin.ts";
 import {
+  ApproverDeviceRequiredError,
   collectTrackerTreePayload,
   PasskeyRequiredError,
   pushTrackerTreeToControlPlane,
+  type ApproverDeviceRequiredDetails,
   type PasskeyRequiredDetails,
 } from "../v2/tracker/push-to-remote.ts";
 import { UsageError, type Command, type ParsedArgs } from "./registry.ts";
 
-const USAGE =
-  "usage: darius v2 push-tracker [--project <name> | --all-projects] [--as <slug>] [--url <url>] [--dry-run] [--json]";
+const USAGE = [
+  "usage: darius v2 push-tracker [--project <name> | --all-projects] [--as <slug>] [--url <url>] [--dry-run] [--json]",
+  "       darius v2 export-markdown [--workspace <slug> | --all-workspaces] [--out <dir>] [--url <url>] [--json]",
+].join("\n");
 
 const EXIT_OK = 0;
 const EXIT_FAILED = 1;
@@ -77,7 +82,7 @@ export interface PushItemResult {
 
 export interface PushItemError {
   readonly slug: string;
-  readonly code?: "passkey_required" | "network_unreachable";
+  readonly code?: "passkey_required" | "approver_device_required" | "network_unreachable";
   readonly error: string;
   readonly adoptUrl?: string;
   readonly passkeysUrl?: string;
@@ -88,7 +93,7 @@ export interface PushItemError {
 
 export interface PushTrackerJsonOutput {
   ok: boolean;
-  code?: "passkey_required";
+  code?: "passkey_required" | "approver_device_required";
   adoptUrl?: string;
   passkeysUrl?: string;
   dryRun: boolean;
@@ -111,6 +116,7 @@ export interface ExecuteV2PushTrackerOutcome {
   readonly exitCode: number;
   readonly output: PushTrackerJsonOutput;
   readonly passkeyNotes: readonly PasskeyRequiredDetails[];
+  readonly approverNotes: readonly ApproverDeviceRequiredDetails[];
 }
 
 function stringFlag(args: ParsedArgs, name: string): string | undefined {
@@ -289,6 +295,14 @@ function formatPasskeyGuidance(details: PasskeyRequiredDetails): string[] {
   return lines;
 }
 
+function formatApproverGuidance(details: ApproverDeviceRequiredDetails): string[] {
+  return [
+    `· ${details.slug}: workspace is not registered on the Control Plane yet (approver device required).`,
+    `  1. Open ${details.adoptUrl} on an approver device (APPROVER_DEVICES) and click "Adopt".`,
+    `  2. Re-run: darius v2 push-tracker --project ${details.slug}`,
+  ];
+}
+
 /** Execute local v1-to-v2 tracker push programmatically (shared by CLI and MCP stdio). */
 export async function executeV2PushTracker(
   opts: ExecuteV2PushTrackerOptions,
@@ -323,6 +337,7 @@ export async function executeV2PushTracker(
   const results: PushItemResult[] = [];
   const errors: PushItemError[] = [];
   const passkeyNotes: PasskeyRequiredDetails[] = [];
+  const approverNotes: ApproverDeviceRequiredDetails[] = [];
 
   for (const target of targets) {
     try {
@@ -385,6 +400,17 @@ export async function executeV2PushTracker(
         });
         continue;
       }
+      if (cause instanceof ApproverDeviceRequiredError) {
+        approverNotes.push(cause.details);
+        errors.push({
+          slug: target.slug,
+          code: "approver_device_required",
+          error: cause.message,
+          adoptUrl: cause.details.adoptUrl,
+          canStepUp: false,
+        });
+        continue;
+      }
       if (isNetworkUnreachableError(cause)) {
         errors.push({ slug: target.slug, code: "network_unreachable", error: errorMessage(cause) });
         continue;
@@ -396,18 +422,25 @@ export async function executeV2PushTracker(
   const allParityOk = results.every((item) => item.parityOk);
   const ok = errors.length === 0 && allParityOk;
   const hasHardError =
-    !allParityOk || errors.some((e) => e.code !== "passkey_required" && e.code !== "network_unreachable");
+    !allParityOk ||
+    errors.some(
+      (e) => e.code !== "passkey_required" && e.code !== "approver_device_required" && e.code !== "network_unreachable",
+    );
   const exitCode = ok ? EXIT_OK : hasHardError ? EXIT_FAILED : EXIT_INCONCLUSIVE;
 
   const firstPasskey = errors.find((e) => e.code === "passkey_required");
+  const firstApprover = errors.find((e) => e.code === "approver_device_required");
   const output: PushTrackerJsonOutput = { ok, dryRun, controlPlaneUrl, results, errors };
   if (firstPasskey !== undefined) {
     output.code = "passkey_required";
     output.adoptUrl = firstPasskey.adoptUrl;
     output.passkeysUrl = firstPasskey.passkeysUrl;
+  } else if (firstApprover !== undefined) {
+    output.code = "approver_device_required";
+    output.adoptUrl = firstApprover.adoptUrl;
   }
 
-  return { exitCode, output, passkeyNotes };
+  return { exitCode, output, passkeyNotes, approverNotes };
 }
 
 async function runPushTracker(args: ParsedArgs): Promise<number> {
@@ -439,8 +472,210 @@ async function runPushTracker(args: ParsedArgs): Promise<number> {
       console.error(line);
     }
   }
+  for (const details of outcome.approverNotes) {
+    for (const line of formatApproverGuidance(details)) {
+      console.error(line);
+    }
+  }
   for (const failure of outcome.output.errors) {
-    if (failure.code === "passkey_required") continue;
+    if (failure.code === "passkey_required" || failure.code === "approver_device_required") continue;
+    console.error(`! ${failure.slug}: ${failure.error}`);
+  }
+  return outcome.exitCode;
+}
+
+export interface ExportMarkdownItem {
+  readonly slug: string;
+  readonly workspaceId: string;
+  readonly path: string | null;
+  readonly bytes: number;
+  readonly milestones: number;
+  readonly specs: number;
+  readonly specChecks: number;
+  readonly worklogThreads: number;
+  readonly markdown: string;
+}
+
+export interface ExportMarkdownOutcome {
+  readonly exitCode: number;
+  readonly controlPlaneUrl: string;
+  readonly items: readonly ExportMarkdownItem[];
+  readonly errors: readonly { readonly slug: string; readonly error: string }[];
+}
+
+/** Export markdown tracker snapshots from a remote darius v2 Control Plane. */
+export async function executeV2ExportMarkdown(opts: {
+  readonly cwd: string;
+  readonly workspace?: string;
+  readonly allWorkspaces?: boolean;
+  readonly outDir?: string;
+  readonly url?: string;
+  readonly fetchFn?: typeof fetch;
+}): Promise<ExportMarkdownOutcome> {
+  if (opts.allWorkspaces === true && opts.workspace !== undefined) {
+    throw new UsageError("use --workspace or --all-workspaces, not both");
+  }
+  const conn = resolveControlPlaneConnection({ urlOverride: opts.url ?? null });
+  if (conn.controlPlaneUrl === null) {
+    throw new Error(
+      'no v2 Control Plane URL configured: pass --url <https://...>, set DARIUS_V2_URL, or run \'darius console --exec "/db remote <url>"\'',
+    );
+  }
+  const baseUrl = conn.controlPlaneUrl;
+  const doFetch = opts.fetchFn ?? fetch;
+  const headers = new Headers();
+  if (conn.bearerToken !== null) headers.set("authorization", `Bearer ${conn.bearerToken}`);
+
+  let slugs: string[] = [];
+  if (opts.allWorkspaces === true) {
+    const res = await doFetch(`${baseUrl}/v2/workspaces`, {
+      method: "GET",
+      headers,
+      signal: AbortSignal.timeout(30_000),
+    });
+    const text = await res.text();
+    if (!res.ok) {
+      throw new Error(`GET /v2/workspaces failed (${String(res.status)}): ${text}`);
+    }
+    const parsed = parseJsonRecord(text);
+    if (!parsed.ok || !Array.isArray(parsed.value.workspaces)) {
+      throw new Error(`unexpected GET /v2/workspaces response: ${text.slice(0, 200)}`);
+    }
+    for (const item of parsed.value.workspaces) {
+      if (isJsonRecord(item) && isString(item.slug)) {
+        slugs.push(item.slug);
+      }
+    }
+    slugs = slugs.toSorted((a, b) => a.localeCompare(b));
+  } else {
+    let targetSlug = opts.workspace;
+    if (targetSlug === undefined) {
+      const marker = readMarker(opts.cwd);
+      targetSlug = marker?.project ?? envText("DARIUS_PROJECT");
+    }
+    if (targetSlug === undefined || targetSlug.trim().length === 0) {
+      throw new UsageError("pass --workspace <slug> or --all-workspaces (or run inside a repo with .darius.toml)");
+    }
+    assertValidTargetSlug(targetSlug.trim(), false);
+    slugs = [targetSlug.trim()];
+  }
+
+  const outDirAbs = opts.outDir !== undefined ? resolve(opts.cwd, opts.outDir) : null;
+  if (outDirAbs !== null) {
+    mkdirSync(outDirAbs, { recursive: true });
+  }
+
+  const items: ExportMarkdownItem[] = [];
+  const errors: Array<{ readonly slug: string; readonly error: string }> = [];
+
+  for (const slug of slugs) {
+    const slugProblem = workspaceSlugProblem(slug);
+    if (slugProblem !== null) {
+      errors.push({ slug, error: `illegal workspace slug: ${slugProblem}` });
+      continue;
+    }
+    try {
+      const res = await doFetch(`${baseUrl}/v2/workspaces/${encodeURIComponent(slug)}/tracker/export`, {
+        method: "GET",
+        headers,
+        signal: AbortSignal.timeout(30_000),
+      });
+      const text = await res.text();
+      if (!res.ok) {
+        errors.push({ slug, error: `HTTP ${String(res.status)}: ${text.slice(0, 200)}` });
+        continue;
+      }
+      const parsed = parseJsonRecord(text);
+      if (!parsed.ok || !isString(parsed.value.markdown) || !isString(parsed.value.workspaceId)) {
+        errors.push({ slug, error: "unexpected tracker export payload" });
+        continue;
+      }
+      const markdown = parsed.value.markdown;
+      const counts = isJsonRecord(parsed.value.counts) ? parsed.value.counts : {};
+      let writtenPath: string | null = null;
+      if (outDirAbs !== null) {
+        writtenPath = join(outDirAbs, `${slug}.md`);
+        const existingStat = lstatSync(writtenPath, { throwIfNoEntry: false });
+        if (existingStat !== undefined && existingStat.isSymbolicLink()) {
+          errors.push({ slug, error: `refusing to overwrite symlink at ${writtenPath}` });
+          continue;
+        }
+        writeFileSync(writtenPath, markdown, "utf8");
+      }
+      items.push({
+        slug,
+        workspaceId: parsed.value.workspaceId,
+        path: writtenPath,
+        bytes: Buffer.byteLength(markdown, "utf8"),
+        milestones: isFiniteNumber(counts.milestones) ? counts.milestones : 0,
+        specs: isFiniteNumber(counts.specs) ? counts.specs : 0,
+        specChecks: isFiniteNumber(counts.specChecks) ? counts.specChecks : 0,
+        worklogThreads: isFiniteNumber(counts.worklogThreads) ? counts.worklogThreads : 0,
+        markdown,
+      });
+    } catch (cause) {
+      errors.push({ slug, error: errorMessage(cause) });
+    }
+  }
+
+  return {
+    exitCode: errors.length === 0 ? EXIT_OK : EXIT_FAILED,
+    controlPlaneUrl: baseUrl,
+    items,
+    errors,
+  };
+}
+
+async function runExportMarkdown(args: ParsedArgs): Promise<number> {
+  if (args.positional.length > 1) throw new UsageError(USAGE);
+
+  const allWorkspaces = args.flags["all-workspaces"] === true;
+  const workspace = stringFlag(args, "workspace") ?? stringFlag(args, "project");
+  const outDir = stringFlag(args, "out");
+  if (allWorkspaces && outDir === undefined && !args.json) {
+    throw new UsageError("--all-workspaces requires --out <dir> (or --json)");
+  }
+
+  const outcome = await executeV2ExportMarkdown({
+    cwd: process.cwd(),
+    workspace: allWorkspaces ? undefined : workspace,
+    allWorkspaces,
+    outDir,
+    url: stringFlag(args, "url"),
+  });
+
+  if (args.json) {
+    console.log(
+      JSON.stringify({
+        ok: outcome.exitCode === EXIT_OK,
+        controlPlaneUrl: outcome.controlPlaneUrl,
+        exported: outcome.items.map((item) => ({
+          slug: item.slug,
+          workspaceId: item.workspaceId,
+          path: item.path,
+          bytes: item.bytes,
+          milestones: item.milestones,
+          specs: item.specs,
+          specChecks: item.specChecks,
+          worklogThreads: item.worklogThreads,
+        })),
+        errors: outcome.errors,
+      }),
+    );
+    return outcome.exitCode;
+  }
+
+  if (outDir === undefined && outcome.items.length === 1 && outcome.items[0] !== undefined) {
+    process.stdout.write(outcome.items[0].markdown);
+    return outcome.exitCode;
+  }
+
+  for (const item of outcome.items) {
+    console.log(
+      `✓ ${item.slug}: exported ${String(item.milestones)} milestones, ${String(item.specs)} specs, ${String(item.specChecks)} checks -> ${item.path ?? "stdout"} (${String(item.bytes)} bytes)`,
+    );
+  }
+  for (const failure of outcome.errors) {
     console.error(`! ${failure.slug}: ${failure.error}`);
   }
   return outcome.exitCode;
@@ -449,12 +684,13 @@ async function runPushTracker(args: ParsedArgs): Promise<number> {
 export const v2Command: Command = {
   name: "v2",
   help: USAGE,
-  flags: ["all-projects", "as", "url", "dry-run"],
-  summary: "push local v1 tracker trees (store or git .tracker/) to a v2 Control Plane",
-  usage: "v2 push-tracker [--project <name> | --all-projects] [--as <slug>] [--url <url>] [--dry-run] [--json]",
+  flags: ["all-projects", "as", "url", "dry-run", "workspace", "all-workspaces", "out"],
+  summary: "push local v1 tracker trees to a v2 Control Plane or export markdown snapshots from v2",
+  usage: "v2 <push-tracker | export-markdown> [options]",
   async run(args): Promise<number> {
     const sub = args.positional[0];
     if (sub === "push-tracker") return await runPushTracker(args);
+    if (sub === "export-markdown") return await runExportMarkdown(args);
     throw new UsageError(USAGE);
   },
 };

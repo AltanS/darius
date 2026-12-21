@@ -152,7 +152,7 @@ SELECT json_build_object(
     SELECT id, workspace_id, djinn_id, slug, title, trigger_kind, schedule_cron,
            check_command, isolation_override, reads_untrusted_ext, paused,
            blocked_reason, consecutive_same_failures, last_failure_reason, next_due_at,
-           fast_path_pin_json
+           fast_path_pin_json, skill_path, instructions, fixed_allowed_urls
     FROM jobs ORDER BY created_at ASC
   ) t), '[]'::json),
   'runs', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
@@ -587,6 +587,9 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
         lastFailureReason: nullableStr(row.last_failure_reason),
         nextDueAt: nullableStr(row.next_due_at),
         fastPathPin: asFastPathPin(row.fast_path_pin_json),
+        skillPath: nullableStr(row.skill_path),
+        instructions: nullableStr(row.instructions),
+        fixedAllowedUrls: asStringArray(row.fixed_allowed_urls),
       });
     }
 
@@ -1052,16 +1055,22 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
       job.fastPathPin !== undefined && job.fastPathPin !== null
         ? sqlJsonb(fastPathPinToJsonRecord(job.fastPathPin))
         : "NULL";
+    const fixedUrlsSql =
+      job.fixedAllowedUrls !== undefined && job.fixedAllowedUrls.length > 0
+        ? sqlTextArray(job.fixedAllowedUrls)
+        : "NULL";
     this.driver.exec(`
       INSERT INTO jobs (id, workspace_id, djinn_id, slug, title, trigger_kind, schedule_cron, check_command,
                         isolation_override, reads_untrusted_ext, paused, blocked_reason,
-                        consecutive_same_failures, last_failure_reason, next_due_at, fast_path_pin_json, updated_at)
+                        consecutive_same_failures, last_failure_reason, next_due_at, fast_path_pin_json,
+                        skill_path, instructions, fixed_allowed_urls, updated_at)
       VALUES (${sqlLiteral(job.id)}, ${sqlLiteral(job.workspaceId)}, ${sqlLiteral(job.djinnId)},
               ${sqlLiteral(job.slug)}, ${sqlLiteral(job.title)}, ${sqlLiteral(job.triggerKind)},
               ${sqlLiteral(job.scheduleCron)}, ${sqlLiteral(job.checkCommand)}, ${sqlLiteral(job.isolationOverride)},
               ${sqlLiteral(job.readsUntrustedExt)}, ${sqlLiteral(job.paused)}, ${sqlLiteral(job.blockedReason)},
               ${sqlLiteral(job.consecutiveSameFailures)}, ${sqlLiteral(job.lastFailureReason)},
-              ${sqlLiteral(job.nextDueAt)}::TIMESTAMPTZ, ${fastPathSql}, now())
+              ${sqlLiteral(job.nextDueAt)}::TIMESTAMPTZ, ${fastPathSql},
+              ${sqlLiteral(job.skillPath ?? null)}, ${sqlLiteral(job.instructions ?? null)}, ${fixedUrlsSql}, now())
       ON CONFLICT (id) DO UPDATE SET
         djinn_id = EXCLUDED.djinn_id,
         slug = EXCLUDED.slug,
@@ -1077,6 +1086,9 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
         last_failure_reason = EXCLUDED.last_failure_reason,
         next_due_at = EXCLUDED.next_due_at,
         fast_path_pin_json = EXCLUDED.fast_path_pin_json,
+        skill_path = EXCLUDED.skill_path,
+        instructions = EXCLUDED.instructions,
+        fixed_allowed_urls = EXCLUDED.fixed_allowed_urls,
         updated_at = now();
     `);
     return this.cache.upsertJob(job);

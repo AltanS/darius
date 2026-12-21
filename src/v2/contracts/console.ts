@@ -66,7 +66,7 @@ export const CONSOLE_SLASH_COMMANDS: readonly ConsoleSlashSpec[] = [
   { name: "auth", usage: "/auth [status|keys|login|key [provider]|logout]", summary: "Authenticate or store provider API keys and pick live models" },
   { name: "model", usage: "/model [available|select|list|resolve|remap|clear]", summary: "Browse live provider models, pick defaults, or remap pins" },
   { name: "db", usage: "/db [status|local <dsn>|remote <url>]", summary: "Switch between local Postgres and remote Control Plane" },
-  { name: "backup", usage: "/backup [status|set <bucket> [endpoint]|prune on|off]", summary: "Configure S3 backup and Parquet event-log destinations" },
+  { name: "backup", usage: "/backup [status|flush|set <bucket> [endpoint]|prune on|off]", summary: "Configure or flush S3 backup and Parquet event-log destinations" },
   { name: "djinn", usage: "/djinn [list|use <workspace>|steer <id> <text>]", summary: "List Djinns, attach to a workspace Djinn, or steer a run" },
   { name: "candles", usage: "/candles [list|answer|accept|out]", summary: "Inspect and act on lit Candles" },
   { name: "memory", usage: "/memory [rulings|candles|findings|vigils|<SQL>]", summary: "Query workspace DuckDB memory and trusted rulings" },

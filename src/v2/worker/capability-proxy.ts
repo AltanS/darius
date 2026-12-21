@@ -106,6 +106,8 @@ export interface RunningCapabilityProxy {
 }
 
 export const MAX_PROXY_REDIRECTS = 5;
+const PROXY_FETCH_TIMEOUT_MS = 30_000;
+const MAX_PROXY_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 const WRITE_METHODS: ReadonlySet<string> = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
@@ -483,6 +485,7 @@ export async function executeProxyFetch(input: ProxyFetchInput): Promise<ProxyFe
         headers: forwardHeaders,
         body: currentBody === undefined ? undefined : Buffer.from(currentBody),
         redirect: "manual",
+        signal: AbortSignal.timeout(PROXY_FETCH_TIMEOUT_MS),
       });
     } catch (cause) {
       return { ok: false, status: 502, error: errorMessage(cause) };
@@ -515,7 +518,26 @@ export async function executeProxyFetch(input: ProxyFetchInput): Promise<ProxyFe
       continue;
     }
 
+    const rawLenHeader = upstream.headers.get("content-length");
+    if (rawLenHeader !== null) {
+      const parsedLen = Number.parseInt(rawLenHeader, 10);
+      if (Number.isFinite(parsedLen) && parsedLen > MAX_PROXY_RESPONSE_BYTES) {
+        await upstream.body?.cancel().catch(() => {});
+        return {
+          ok: false,
+          status: 502,
+          error: `upstream response exceeds ${String(MAX_PROXY_RESPONSE_BYTES)} byte limit`,
+        };
+      }
+    }
     const respBody = new Uint8Array(await upstream.arrayBuffer());
+    if (respBody.byteLength > MAX_PROXY_RESPONSE_BYTES) {
+      return {
+        ok: false,
+        status: 502,
+        error: `upstream response exceeds ${String(MAX_PROXY_RESPONSE_BYTES)} byte limit`,
+      };
+    }
     return {
       ok: true,
       status: upstream.status,

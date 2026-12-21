@@ -11,6 +11,7 @@ import type { AuthConfig } from "./control-plane/auth.ts";
 import { applyMigrations, createPsqlExecutor, loadMigrationFiles } from "./control-plane/db.ts";
 import { PostgresControlPlaneStore } from "./control-plane/pg-store.ts";
 import { MemoryControlPlaneStore, type ControlPlaneStore } from "./control-plane/store.ts";
+import type { S3EventSinkConfig } from "./memory/event-sink.ts";
 import { startControlPlaneServer } from "./server.ts";
 
 export interface ControlPlaneEnvConfig {
@@ -20,6 +21,7 @@ export interface ControlPlaneEnvConfig {
   readonly authConfig: AuthConfig;
   readonly passkeyBootstrapSecret?: string | null;
   readonly bayWriteAllowedDomains?: readonly string[];
+  readonly eventSink?: S3EventSinkConfig | null;
 }
 
 interface MutableControlPlaneEnvConfig {
@@ -29,6 +31,7 @@ interface MutableControlPlaneEnvConfig {
   authConfig: AuthConfig;
   passkeyBootstrapSecret?: string | null;
   bayWriteAllowedDomains?: readonly string[];
+  eventSink?: S3EventSinkConfig | null;
 }
 
 interface MutableAuthConfig {
@@ -47,6 +50,66 @@ function splitCsv(raw: string | undefined): readonly string[] {
     .split(",")
     .map((part) => part.trim())
     .filter((part) => part.length > 0);
+}
+
+function parseS3EventSinkEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): S3EventSinkConfig | null {
+  const bucket = env.DARIUS_S3_BUCKET?.trim() ?? "";
+  if (bucket.length === 0) return null;
+
+  const region = env.DARIUS_S3_REGION?.trim() ?? "";
+  if (region.length === 0) {
+    throw new Error("DARIUS_S3_REGION is required when DARIUS_S3_BUCKET is set");
+  }
+  const accessKeyId = env.DARIUS_S3_ACCESS_KEY_ID?.trim() ?? "";
+  const secretAccessKey = env.DARIUS_S3_SECRET_ACCESS_KEY?.trim() ?? "";
+  if (accessKeyId.length === 0 || secretAccessKey.length === 0) {
+    throw new Error("DARIUS_S3_ACCESS_KEY_ID and DARIUS_S3_SECRET_ACCESS_KEY are required when DARIUS_S3_BUCKET is set");
+  }
+
+  const rawEndpoint = env.DARIUS_S3_ENDPOINT?.trim() ?? "";
+  const endpoint = rawEndpoint.length > 0 ? rawEndpoint : `https://s3.${region}.amazonaws.com`;
+  let parsedEndpoint: URL;
+  try {
+    parsedEndpoint = new URL(endpoint);
+  } catch {
+    throw new Error(`invalid DARIUS_S3_ENDPOINT: ${endpoint}`);
+  }
+  if (parsedEndpoint.username.length > 0 || parsedEndpoint.password.length > 0) {
+    throw new Error("DARIUS_S3_ENDPOINT must not contain embedded credentials");
+  }
+  const allowHttp = env.DARIUS_S3_ALLOW_HTTP?.trim() === "1";
+  if (parsedEndpoint.protocol === "http:") {
+    const bareHost = parsedEndpoint.hostname.replace(/^\[|\]$/gu, "").toLowerCase();
+    const isLoopback = bareHost === "127.0.0.1" || bareHost === "localhost" || bareHost === "::1";
+    if (!allowHttp || !isLoopback) {
+      throw new Error("DARIUS_S3_ENDPOINT must use https:// (http:// is allowed only for loopback with DARIUS_S3_ALLOW_HTTP=1)");
+    }
+  } else if (parsedEndpoint.protocol !== "https:") {
+    throw new Error(`DARIUS_S3_ENDPOINT must use https://, got ${parsedEndpoint.protocol}`);
+  }
+
+  const rawPrefix = env.DARIUS_S3_EVENTS_PREFIX?.trim() ?? "";
+  const prefix = rawPrefix.length > 0 ? rawPrefix : "darius/events/";
+  const rawFlush = env.DARIUS_S3_FLUSH_INTERVAL_MS?.trim() ?? "300000";
+  const flushIntervalMs = Number.parseInt(rawFlush, 10);
+  if (!Number.isInteger(flushIntervalMs) || flushIntervalMs < 5_000) {
+    throw new Error(`invalid DARIUS_S3_FLUSH_INTERVAL_MS: ${rawFlush} (must be an integer >= 5000)`);
+  }
+  const sse = env.DARIUS_S3_SSE?.trim() !== "0";
+
+  return {
+    bucket,
+    region,
+    endpoint,
+    accessKeyId,
+    secretAccessKey,
+    prefix,
+    flushIntervalMs,
+    sse,
+    allowHttp,
+  };
 }
 
 /** Parse and validate Control Plane environment variables fail-closed in production. */
@@ -81,6 +144,16 @@ export function parseControlPlaneEnv(env: Readonly<Record<string, string | undef
     if (proxyIps.length === 0) throw new Error("PROXY_IPS is required in production");
     if (allowedHosts.length === 0) throw new Error("ALLOWED_HOSTS is required in production");
     if (allowedDevices.length === 0) throw new Error("ALLOWED_DEVICES is required in production");
+    if (rawRequirePasskey === "0" && approverDevices.length === 0) {
+      throw new Error("production with REQUIRE_PASSKEY_APPROVE=0 requires non-empty APPROVER_DEVICES");
+    }
+    if (approverDevices.length > 0) {
+      const allowedLower = new Set(allowedDevices.map((d) => d.toLowerCase()));
+      const hasAnyOverlap = approverDevices.some((d) => allowedLower.has(d.toLowerCase()));
+      if (!hasAnyOverlap) {
+        throw new Error("APPROVER_DEVICES contains no device present in ALLOWED_DEVICES");
+      }
+    }
   }
 
   const authConfig: MutableAuthConfig = {
@@ -105,11 +178,15 @@ export function parseControlPlaneEnv(env: Readonly<Record<string, string | undef
     databaseUrl,
     authConfig,
   };
+  const eventSink = parseS3EventSinkEnv(env);
   if (passkeyBootstrapSecret !== null) {
     result.passkeyBootstrapSecret = passkeyBootstrapSecret;
   }
   if (bayWriteAllowedDomains.length > 0) {
     result.bayWriteAllowedDomains = bayWriteAllowedDomains;
+  }
+  if (eventSink !== null) {
+    result.eventSink = eventSink;
   }
   return result;
 }
@@ -154,6 +231,7 @@ async function runMain(): Promise<void> {
     requireWorkerAuth: cfg.authConfig.allowedHosts.length > 0,
     passkeyBootstrapSecret: cfg.passkeyBootstrapSecret,
     bayWriteAllowedDomains: cfg.bayWriteAllowedDomains,
+    eventSinkConfig: cfg.eventSink ?? null,
   });
 
   console.log(
@@ -165,7 +243,12 @@ async function runMain(): Promise<void> {
       hydrated: hydratedSummary,
       allowedHostCount: cfg.authConfig.allowedHosts.length,
       allowedDeviceCount: cfg.authConfig.allowedDevices.length,
+      approverDeviceCount: cfg.authConfig.approverDevices?.length ?? 0,
+      requirePasskeyForApprove: cfg.authConfig.requirePasskeyForApprove === true,
       vaultConfigured: cfg.authConfig.vaultMasterKeyHex !== null,
+      eventSinkConfigured: running.eventSink !== null,
+      eventSinkBucket: cfg.eventSink?.bucket ?? null,
+      duckdbAvailable: running.eventSink?.status().duckdbAvailable ?? false,
     }),
   );
 

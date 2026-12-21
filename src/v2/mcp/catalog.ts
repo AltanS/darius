@@ -848,6 +848,68 @@ export const DARIUS_MCP_TOOLS: readonly DariusToolSpec[] = [
     },
   },
 
+  {
+    scope: "read",
+    operation: "fleet.read",
+    definition: {
+      name: "darius_jobs_list",
+      description: "List scheduled v2 jobs and vigils on the Control Plane, optionally filtered by workspace.",
+      annotations: READ_ONLY,
+      inputSchema: objectSchema({
+        workspace: WORKSPACE_PROP,
+      }),
+    },
+  },
+  {
+    scope: "order",
+    operation: "djinn.order",
+    definition: {
+      name: "darius_job_upsert",
+      description: "Create or update a scheduled v2 job on the Control Plane (supports cron, checkCommand, skillPath, instructions, readsUntrustedExt, and fixedAllowedUrls).",
+      annotations: WRITE_IDEMPOTENT,
+      inputSchema: objectSchema(
+        {
+          workspace: { ...WORKSPACE_PROP, description: "Existing v2 workspace slug or ID." },
+          slug: { type: "string", description: "Stable job slug within the workspace." },
+          title: { type: "string", description: "Human-readable job title." },
+          triggerKind: {
+            type: "string",
+            enum: ["schedule", "order", "vigil", "event"],
+            description: "Job trigger kind (default 'schedule').",
+          },
+          scheduleCron: { type: "string", description: "Optional 5-field UTC cron schedule (for example '0 6 * * *')." },
+          checkCommand: { type: "string", description: "Optional deterministic check shell command run inside the zero-network sandbox before calling an LLM." },
+          skillPath: { type: "string", description: "Optional relative repo path to a skill markdown file loaded into the Task Djinn prompt." },
+          instructions: { type: "string", description: "Optional inline job instructions prepended to the Task Djinn prompt." },
+          fixedAllowedUrls: {
+            type: "array",
+            items: { type: "string" },
+            description: "Optional list of exact public https:// URLs (no query/fragment/credentials) pinned for read-only http_fetch.",
+          },
+          readsUntrustedExt: { type: "boolean", description: "Set true if the job reads untrusted external web content." },
+          paused: { type: "boolean", description: "Set true to keep the job paused without dispatching runs." },
+          isolationOverride: {
+            type: "string",
+            enum: ["container", "microvm"],
+            description: "Optional isolation driver override.",
+          },
+          nextDueAt: { type: "string", description: "Optional explicit ISO-8601 nextDueAt override." },
+          djinnId: { type: "string", description: "Optional owning Djinn ID." },
+        },
+        ["workspace", "slug", "title"],
+      ),
+    },
+  },
+  {
+    scope: "order",
+    operation: "djinn.order",
+    definition: {
+      name: "darius_memory_flush",
+      description: "Trigger an immediate flush of unflushed Control Plane immutable events to the configured S3 Parquet/NDJSON sink.",
+      annotations: WRITE_IDEMPOTENT,
+      inputSchema: objectSchema({}),
+    },
+  },
   // --- Actions (order scope): v1-to-v2 tracker migration ---
   {
     scope: "order",

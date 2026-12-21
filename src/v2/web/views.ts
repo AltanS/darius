@@ -203,13 +203,22 @@ function plural(count: number, one: string, many: string): string {
   return `${String(count)} ${count === 1 ? one : many}`;
 }
 
-function renderCandleAttention(candle: DashboardCandleSummary, wsSlugMap: ReadonlyMap<string, string>): string {
+function renderCandleAttention(
+  candle: DashboardCandleSummary,
+  wsSlugMap: ReadonlyMap<string, string>,
+  canApprove = true,
+): string {
   const slug = wsSlugMap.get(candle.workspaceId) ?? candle.workspaceId;
+  const dis = canApprove ? "" : " disabled";
+  const noteHint = canApprove
+    ? ""
+    : `<div class="muted small">Approver device required (open /v2/ui on an approver device).</div>`;
   const footHtml = `<div class="att-form" data-candle-box data-ws="${escapeHtml(candle.workspaceId)}" data-key="${escapeHtml(candle.key)}">
-    <input type="text" name="note" placeholder="Write a trusted operator ruling..." aria-label="Ruling note">
-    <button type="button" class="act-btn" data-candle-action="answer">Answer</button>
-    <button type="button" class="act-btn-quiet" data-candle-action="accept">Accept</button>
-    <button type="button" class="act-btn-quiet" data-candle-action="out">Put out</button>
+    <input type="text" name="note" placeholder="Write a trusted operator ruling..." aria-label="Ruling note"${dis}>
+    <button type="button" class="act-btn" data-candle-action="answer"${dis}>Answer</button>
+    <button type="button" class="act-btn-quiet" data-candle-action="accept"${dis}>Accept</button>
+    <button type="button" class="act-btn-quiet" data-candle-action="out"${dis}>Put out</button>
+    ${noteHint}
     <div class="status-msg" data-msg></div>
   </div>`;
   return renderAttentionCard({
@@ -219,7 +228,7 @@ function renderCandleAttention(candle: DashboardCandleSummary, wsSlugMap: Readon
     title: candle.title,
     note: `Severity: ${candle.severity}`,
     actionHtml: `<a class="act-btn-quiet" href="/v2/ui/w/${encodeURIComponent(slug)}?tab=candles">Workspace</a>`,
-    footSummary: "Decide (answer, accept, or put out)",
+    footSummary: canApprove ? "Decide (answer, accept, or put out)" : "Approver device required",
     footBodyHtml: footHtml,
   });
 }
@@ -228,9 +237,11 @@ function renderApprovalAttention(
   approval: ApprovalRecord,
   wsSlugMap: ReadonlyMap<string, string>,
   requirePasskey = false,
+  canApprove = true,
 ): string {
   const slug = wsSlugMap.get(approval.workspaceId) ?? approval.workspaceId;
   const payloadSha = approval.payloadSha256 ?? "";
+  const dis = canApprove ? "" : " disabled";
   const approveLabel = requirePasskey ? "Approve with Passkey" : "Approve";
   const denyLabel = requirePasskey ? "Deny with Passkey" : "Deny";
   const noteParts = [`Run ${approval.runId} · Djinn ${approval.djinnId}`];
@@ -240,10 +251,14 @@ function renderApprovalAttention(
   if (payloadSha.length > 0) {
     noteParts.push(`sha256:${payloadSha.slice(0, 12)}`);
   }
+  const noteHint = canApprove
+    ? ""
+    : `<div class="muted small">Approver device required (open /v2/ui on an approver device).</div>`;
   const footHtml = `<div class="att-form" data-approval-box data-id="${escapeHtml(approval.id)}" data-ws="${escapeHtml(approval.workspaceId)}" data-payload-sha="${escapeHtml(payloadSha)}">
-    <input type="text" name="note" placeholder="Optional note for this decision..." aria-label="Approval note">
-    <button type="button" class="act-btn" data-approval-decision="approved">${approveLabel}</button>
-    <button type="button" class="act-btn-danger" data-approval-decision="denied">${denyLabel}</button>
+    <input type="text" name="note" placeholder="Optional note for this decision..." aria-label="Approval note"${dis}>
+    <button type="button" class="act-btn" data-approval-decision="approved"${dis}>${approveLabel}</button>
+    <button type="button" class="act-btn-danger" data-approval-decision="denied"${dis}>${denyLabel}</button>
+    ${noteHint}
     <div class="status-msg" data-msg></div>
   </div>`;
   return renderAttentionCard({
@@ -252,7 +267,11 @@ function renderApprovalAttention(
     subLabel: `${slug} · ${approval.capability}`,
     title: approval.summary,
     note: noteParts.join(" · "),
-    footSummary: requirePasskey ? "Approve or deny with Passkey" : "Approve or deny capability",
+    footSummary: !canApprove
+      ? "Approver device required"
+      : requirePasskey
+        ? "Approve or deny with Passkey"
+        : "Approve or deny capability",
     footBodyHtml: footHtml,
   });
 }
@@ -503,7 +522,7 @@ function renderWorkspaceAdoptControls(opts: FleetDashboardRenderOptions): string
   const bootstrapConfigured = opts.passkeyState?.bootstrapConfigured === true;
   const canStepUp = opts.passkeyState?.canStepUp !== false;
   const blockedNoPasskey = requirePasskey && credCount === 0;
-  const blockedNotApprover = requirePasskey && !canStepUp;
+  const blockedNotApprover = !canStepUp;
   const actionDisabled = blockedNoPasskey || blockedNotApprover ? " disabled" : "";
   const passkeySuffix = requirePasskey ? " with Passkey" : "";
 
@@ -516,7 +535,9 @@ function renderWorkspaceAdoptControls(opts: FleetDashboardRenderOptions): string
   } else if (blockedNoPasskey) {
     statusBanner = `<div class="ws-banner-warn">Passkey step-up is enabled with 0 enrolled passkeys. <a href="/v2/ui/settings/models#passkeys">Enroll your first passkey</a> before adopting or creating workspaces.</div>`;
   } else if (blockedNotApprover) {
-    statusBanner = `<div class="ws-banner-warn">This device is not permitted to step up with a passkey (not in <code>APPROVER_DEVICES</code>).</div>`;
+    statusBanner = requirePasskey
+      ? `<div class="ws-banner-warn">This device is not permitted to step up with a passkey (not in <code>APPROVER_DEVICES</code>). Open this page on an approver device.</div>`
+      : `<div class="ws-banner-warn">Read/order-only device (not in <code>APPROVER_DEVICES</code>). Open this page on an approver device to adopt or create workspaces.</div>`;
   }
   const insecureBanner = requirePasskey
     ? `<div class="ws-banner-warn" data-ws-insecure-warn hidden>WebAuthn passkeys require HTTPS (or localhost). Open this page over HTTPS to create workspaces.</div>`
@@ -585,7 +606,7 @@ function renderWorkspaceAdoptControls(opts: FleetDashboardRenderOptions): string
         <label class="ws-field"><span class="muted small">Display name</span><input type="text" name="displayName" required maxlength="120" placeholder="My Project" value="${escapeHtml(prefillSlug)}" /></label>
         <label class="ws-field"><span class="muted small">Isolation</span><select name="defaultIsolation"><option value="container" selected>container</option><option value="microvm">microvm</option></select></label>
         <label class="ws-field"><span class="muted small">Emoji icon (optional)</span><input type="text" name="iconValue" maxlength="16" placeholder="Optional emoji" /></label>
-        <label class="ws-field"><span class="muted small">Daily spend cap USD (optional)</span><input type="number" name="dailySpendCap" min="0" step="0.5" placeholder="No cap" /></label>
+        <label class="ws-field"><span class="muted small">Daily spend cap USD (optional)</span><input type="number" name="dailySpendCap" min="0" step="0.5" placeholder="Default $10" /></label>
       </div>
       <div class="ws-create-actions">
         <button type="submit" class="act-btn"${actionDisabled}>Create workspace${passkeySuffix}</button>
@@ -641,9 +662,10 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
   });
 
   const requirePasskey = opts.passkeyState?.requirePasskeyForApprove === true;
+  const canApprove = opts.passkeyState?.canStepUp !== false;
   const attentionCards: string[] = [
-    ...opts.snapshot.litCandles.map((c) => renderCandleAttention(c, wsSlugMap)),
-    ...pendingApprovals.map((a) => renderApprovalAttention(a, wsSlugMap, requirePasskey)),
+    ...opts.snapshot.litCandles.map((c) => renderCandleAttention(c, wsSlugMap, canApprove)),
+    ...pendingApprovals.map((a) => renderApprovalAttention(a, wsSlugMap, requirePasskey, canApprove)),
     ...waitingDjinns.map((d) => renderDjinnAttention(d, wsSlugMap)),
   ];
 
@@ -897,9 +919,10 @@ export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
   let bodyHtml = "";
   if (tab === "overview") {
     const requirePasskey = opts.passkeyState?.requirePasskeyForApprove === true;
+    const canApprove = opts.passkeyState?.canStepUp !== false;
     const attention = [
-      ...wsCandles.map((c) => renderCandleAttention(c, wsSlugMap)),
-      ...wsApprovals.map((a) => renderApprovalAttention(a, wsSlugMap, requirePasskey)),
+      ...wsCandles.map((c) => renderCandleAttention(c, wsSlugMap, canApprove)),
+      ...wsApprovals.map((a) => renderApprovalAttention(a, wsSlugMap, requirePasskey, canApprove)),
       ...waitingDjinns.map((d) => renderDjinnAttention(d, wsSlugMap)),
     ];
     const needsHtml =
@@ -1443,6 +1466,11 @@ function renderPasskeysPanel(state?: PasskeyUiState): string {
 
 /** 6. Models & Keys (`/v2/ui/settings/models`). */
 export function renderModelsKeysPageHtml(opts: ModelsKeysPageRenderOptions): string {
+  const canApprove = opts.passkeyState?.canStepUp !== false;
+  const approveDisabled = canApprove ? "" : " disabled";
+  const nonApproverBanner = canApprove
+    ? ""
+    : `<div class="ws-banner-warn mb-14">Read/order-only device (not in <code>APPROVER_DEVICES</code>). Open this page on an approver device to store keys, approve model overrides, or manage passkeys.</div>`;
   const wsSlugMap = buildWorkspaceSlugMap(opts.workspaces);
   const wsOptions =
     `<option value="__global__" data-ws-id="">Global (all workspaces)</option>` +
@@ -1483,7 +1511,7 @@ export function renderModelsKeysPageHtml(opts: ModelsKeysPageRenderOptions): str
                 <td data-label="Target" class="mono">${escapeHtml(o.toModel)}</td>
                 <td data-label="Scope" class="mono small">${escapeHtml(o.workspaceId === null ? "global" : wsSlug)}</td>
                 <td data-label="Approved by" class="mono small muted">${escapeHtml(o.approvedBy)}</td>
-                <td class="cell-actions"><button type="button" class="act-btn-danger" data-delete-override data-from="${escapeHtml(o.fromModel)}" data-ws="${escapeHtml(wsSlug)}" data-ws-id="${escapeHtml(o.workspaceId ?? "")}" data-scope="${scope}">Remove</button></td>
+                <td class="cell-actions"><button type="button" class="act-btn-danger" data-delete-override data-from="${escapeHtml(o.fromModel)}" data-ws="${escapeHtml(wsSlug)}" data-ws-id="${escapeHtml(o.workspaceId ?? "")}" data-scope="${scope}"${approveDisabled}>Remove</button></td>
               </tr>`;
             })
             .join("")}</tbody>
@@ -1495,6 +1523,7 @@ export function renderModelsKeysPageHtml(opts: ModelsKeysPageRenderOptions): str
       iconHtml: renderIcon("model", 24, "page-title-ico"),
       headlineHtml: `${plural(opts.keys.length, "encrypted provider key", "encrypted provider keys")} and ${plural(opts.overrides.length, "trusted model override", "trusted model overrides")} stored globally on the Control Plane. <span class="quiet-tail">Secrets never leave the server vault.</span>`,
     })}
+    ${nonApproverBanner}
     <div class="board">
       <div class="board-col">
         <section class="panel">
@@ -1502,9 +1531,9 @@ export function renderModelsKeysPageHtml(opts: ModelsKeysPageRenderOptions): str
           ${overridesTable}
           <form id="override-form" class="form-grid mt-14">
             <div class="field"><label for="ov-from">From model or tier</label><input id="ov-from" type="text" placeholder="balanced, fast, deep, sonnet"></div>
-            <div class="field"><label for="ov-to">Target live model</label><input id="ov-to" type="text" placeholder="gemini-4-hydrogen"></div>
+            <div class="field"><label for="ov-to">Target live model</label><input id="ov-to" type="text" placeholder="gemini-4-helium"></div>
             <div class="field"><label for="ov-scope">Scope</label><select id="ov-scope">${wsOptions}</select></div>
-            <button type="submit" class="act-btn">Approve Override</button>
+            <button type="submit" class="act-btn"${approveDisabled}>Approve Override</button>
           </form>
           <div class="status-msg" id="ov-msg"></div>
         </section>
@@ -1538,7 +1567,7 @@ export function renderModelsKeysPageHtml(opts: ModelsKeysPageRenderOptions): str
             <div class="field"><label for="key-ws">Scope</label><select id="key-ws">${wsOptions}</select></div>
             <div class="field"><label for="key-budget">Monthly USD cap</label><input id="key-budget" type="number" min="1" step="1" placeholder="optional"></div>
             <div class="field"><label for="key-secret">API key (write-only)</label><input id="key-secret" type="password" autocomplete="off" placeholder="Paste key (cleared on save)"></div>
-            <button type="button" class="act-btn" id="save-key-btn">Store Encrypted Key</button>
+            <button type="button" class="act-btn" id="save-key-btn"${approveDisabled}>Store Encrypted Key</button>
           </div>
           <div class="status-msg" id="key-msg"></div>
         </section>

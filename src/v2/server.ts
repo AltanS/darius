@@ -24,9 +24,16 @@ import { ProviderModelCatalogCache } from "./control-plane/model-catalog.ts";
 import { tickDueJobs } from "./control-plane/scheduler.ts";
 import { MemoryControlPlaneStore, type ControlPlaneStore } from "./control-plane/store.ts";
 import type { PasskeyVerifier } from "./control-plane/webauthn.ts";
-import { WorkerHub, type WorkerSocket } from "./control-plane/worker-hub.ts";
+import { WorkerHub, type WorkerSocket, type WorkerSocketAuth } from "./control-plane/worker-hub.ts";
+import {
+  createEventSinkController,
+  createS3EventSinkTarget,
+  type EventSinkController,
+  type S3EventSinkConfig,
+} from "./memory/event-sink.ts";
 
 const WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const MAX_WS_BUFFER_BYTES = 32 * 1024 * 1024;
 
 function encodeWsTextFrame(text: string): Buffer {
   const payload = Buffer.from(text, "utf8");
@@ -54,7 +61,7 @@ function encodeWsTextFrame(text: string): Buffer {
   return out;
 }
 
-function attachRfc6455Socket(rawSocket: Duplex, hub: WorkerHub): void {
+function attachRfc6455Socket(rawSocket: Duplex, hub: WorkerHub, socketAuth?: WorkerSocketAuth | null): void {
   const workerSocket: WorkerSocket = {
     send(text: string): void {
       if (!rawSocket.destroyed) rawSocket.write(encodeWsTextFrame(text));
@@ -63,9 +70,17 @@ function attachRfc6455Socket(rawSocket: Duplex, hub: WorkerHub): void {
       if (!rawSocket.destroyed) rawSocket.end();
     },
   };
+  if (socketAuth !== undefined && socketAuth !== null) {
+    hub.bindSocketAuth(workerSocket, socketAuth);
+  }
 
   let buffer = Buffer.alloc(0);
   rawSocket.on("data", (chunk: Buffer) => {
+    if (buffer.length + chunk.length > MAX_WS_BUFFER_BYTES) {
+      hub.handleDisconnect(workerSocket);
+      rawSocket.destroy();
+      return;
+    }
     buffer = Buffer.concat([buffer, chunk]);
     while (buffer.length >= 2) {
       const b0 = buffer[0] ?? 0;
@@ -129,6 +144,8 @@ export interface StartControlPlaneOptions {
   readonly passkeyBootstrapSecret?: string | null;
   readonly bayWriteFetchFn?: typeof fetch;
   readonly bayWriteAllowedDomains?: readonly string[];
+  readonly eventSinkConfig?: S3EventSinkConfig | null;
+  readonly eventSinkController?: EventSinkController | null;
 }
 
 export interface RunningControlPlane {
@@ -138,6 +155,7 @@ export interface RunningControlPlane {
   readonly eventsHub: McpEventsHub;
   readonly workerHub: WorkerHub;
   readonly djinnRunner: MasterDjinnRunner;
+  readonly eventSink: EventSinkController | null;
   close(): Promise<void>;
 }
 
@@ -153,6 +171,20 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
   const workerHub = new WorkerHub(store, eventsHub);
   const modelCatalog = new ProviderModelCatalogCache();
   workerHub.pruneStaleWorkers(Date.now(), 0);
+
+  let eventSink: EventSinkController | null = opts.eventSinkController ?? null;
+  if (eventSink === null && opts.eventSinkConfig !== undefined && opts.eventSinkConfig !== null) {
+    const s3Cfg = opts.eventSinkConfig;
+    eventSink = createEventSinkController({
+      store,
+      target: createS3EventSinkTarget(s3Cfg),
+      bucket: s3Cfg.bucket,
+      region: s3Cfg.region,
+      endpoint: s3Cfg.endpoint,
+      prefix: s3Cfg.prefix,
+      flushIntervalMs: s3Cfg.flushIntervalMs,
+    });
+  }
 
   const djinnRunner = new MasterDjinnRunner({
     store,
@@ -196,6 +228,7 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
     passkeyBootstrapSecret: opts.passkeyBootstrapSecret,
     bayWriteFetchFn: opts.bayWriteFetchFn,
     bayWriteAllowedDomains: opts.bayWriteAllowedDomains,
+    eventSink,
   });
 
   const server = createServer(handler);
@@ -219,6 +252,7 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
       socket.destroy();
       return;
     }
+    let socketAuth: WorkerSocketAuth | null = null;
     if (opts.requireWorkerAuth === true) {
       const remoteIp = req.socket.remoteAddress ?? "";
       const host = isString(req.headers.host) ? req.headers.host : null;
@@ -232,6 +266,14 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
         socket.destroy();
         return;
       }
+      const boundDevice = auth.principal.actorId.startsWith("device:")
+        ? auth.principal.actorId.slice("device:".length)
+        : null;
+      socketAuth = {
+        boundDevice,
+        actorId: auth.principal.actorId,
+        allowedWorkspaceId: auth.principal.workspaceId,
+      };
     }
     const accept = createHash("sha1").update(`${wsKey}${WS_MAGIC_GUID}`).digest("base64");
     socket.write(
@@ -239,7 +281,7 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
     );
     upgradedSockets.add(socket);
     socket.on("close", () => upgradedSockets.delete(socket));
-    attachRfc6455Socket(socket, workerHub);
+    attachRfc6455Socket(socket, workerHub, socketAuth);
   });
 
   const tickTimer = setInterval(() => {
@@ -248,6 +290,25 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
     workerHub.pruneStaleWorkers();
   }, opts.tickIntervalMs ?? 15_000);
   tickTimer.unref();
+
+  let flushTimer: ReturnType<typeof setInterval> | null = null;
+  if (eventSink !== null) {
+    const activeSink = eventSink;
+    const intervalMs = opts.eventSinkConfig?.flushIntervalMs ?? activeSink.status().flushIntervalMs ?? 300_000;
+    if (intervalMs > 0) {
+      flushTimer = setInterval(() => {
+        void activeSink.flush().catch((cause) => {
+          console.error(
+            JSON.stringify({
+              event: "darius.v2.event_sink_flush_error",
+              error: cause instanceof Error ? cause.message : String(cause),
+            }),
+          );
+        });
+      }, intervalMs);
+      flushTimer.unref();
+    }
+  }
 
   await new Promise<void>((resolve) => {
     server.listen(opts.port, opts.host, resolve);
@@ -263,8 +324,10 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
     eventsHub,
     workerHub,
     djinnRunner,
+    eventSink,
     async close(): Promise<void> {
       clearInterval(tickTimer);
+      if (flushTimer !== null) clearInterval(flushTimer);
       const closing = new Promise<void>((resolve, reject) => {
         server.close((error) => (error === undefined ? resolve() : reject(error)));
       });

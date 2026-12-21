@@ -7,7 +7,7 @@ This guide describes the generic deployment contract for running the darius v2 C
 - Declare `[needs.postgres]` in `bay.toml` to provision an isolated PostgreSQL 17 database and user with nightly backups. Bay injects `DATABASE_URL` into the container.
 - For point-in-time recovery on a dedicated database, Bay also supports `[services.postgres.backup] pitr = "7d"`.
 - Declare `release = "bun src/v2/migrate.ts"` in `bay.toml`. Bay runs the release command once in a one-shot container of the new image before swapping traffic. A non-zero exit keeps the previous container serving.
-- All schema migrations live under `sql/v2/` (`001_initial.sql` through `005_m4_membrane.sql`). `applyMigrations` tracks SHA-256 digests in `schema_migrations` and refuses altered historical migrations. `src/v2/main.ts` also applies pending migrations idempotently on boot when `DATABASE_URL` is set.
+- All schema migrations live under `sql/v2/` (`001_initial.sql` through `006_job_instructions.sql`). `applyMigrations` tracks SHA-256 digests in `schema_migrations` and refuses altered historical migrations. `src/v2/main.ts` also applies pending migrations idempotently on boot when `DATABASE_URL` is set.
 
 ## 2. Environment variables and secrets
 
@@ -18,9 +18,12 @@ This guide describes the generic deployment contract for running the darius v2 C
 - `DATABASE_URL`: PostgreSQL 17 connection string (injected by `[needs.postgres]`). Without it, the server falls back to an in-memory store.
 - `PROXY_IPS`: comma-separated IP addresses of the tailnet identity proxy allowed to inject `X-Tailnet-Device`. IPv4-mapped IPv6 addresses (`::ffff:...`) normalize automatically.
 - `ALLOWED_HOSTS`: comma-separated Host header allowlist (for example `darius.example.internal`). Requests with any other Host fail closed with HTTP 403.
-- `ALLOWED_DEVICES`: comma-separated tailnet device names allowed human `approve` access (for example `workstation-1,laptop-1,phone-1`).
+- `ALLOWED_DEVICES`: comma-separated tailnet device names allowed authenticated access (for example `workstation-1,laptop-1,phone-1`).
+- `APPROVER_DEVICES`: recommended subset of `ALLOWED_DEVICES` granted human `approve` scope (for example `phone-1`). With `REQUIRE_PASSKEY_APPROVE=0` (device-split approval architecture), workstations and workers stay capped at `order` scope (zero passkey friction on the approver device, and non-approver devices receive structured `approver_device_required` guidance with `/v2/ui` links).
 - `VAULT_MASTER_KEY_HEX`: 64 hex characters (32 bytes) used for AES-256-GCM encryption of vaulted provider API keys (`workspace_keys`) and AAD-bound Run Journal blobs. Set this via Bay secrets, never in `bay.toml`. It is required for `POST /v2/keys` and live `GET /v2/models` provider discovery.
-- `REQUIRE_PASSKEY_APPROVE` (`1` to enforce), `WEBAUTHN_RP_ID`, `APPROVER_DEVICES`, and `PASSKEY_BOOTSTRAP_SECRET` (vaulted secret): enforce FIDO2/WebAuthn passkey step-up (`ES256`/`EdDSA`) on all human `approve` actions and workspace creation (`POST /v2/workspaces`), with browser enrollment and revocation at `/v2/ui/settings/models#passkeys`.
+- `REQUIRE_PASSKEY_APPROVE` (`0` for device-split approvals, or `1` to additionally enforce FIDO2/WebAuthn passkey step-up), `WEBAUTHN_RP_ID`, and `PASSKEY_BOOTSTRAP_SECRET` (vaulted secret, only needed when enrolling the first passkey under `REQUIRE_PASSKEY_APPROVE=1`): optional WebAuthn passkey step-up (`ES256`/`EdDSA`) on all human `approve` actions and workspace creation (`POST /v2/workspaces`), with browser enrollment and revocation at `/v2/ui/settings/models#passkeys`.
+- `DARIUS_S3_BUCKET`, `DARIUS_S3_REGION`, `DARIUS_S3_ENDPOINT` (optional, defaults to `https://s3.<region>.amazonaws.com`), `DARIUS_S3_EVENTS_PREFIX` (default `darius/events/`), `DARIUS_S3_FLUSH_INTERVAL_MS` (default `300000`), and vaulted secrets `DARIUS_S3_ACCESS_KEY_ID` / `DARIUS_S3_SECRET_ACCESS_KEY`: enable periodic and on-demand (`POST /v2/memory/flush`) Hive-partitioned ZSTD Parquet uploads using the pinned DuckDB CLI bundled in `Dockerfile`.
+- `BAY_WRITE_ALLOWED_DOMAINS`: optional comma-separated external target domains allowed for single-use human-approved `POST /v2/approvals/:id/execute` writes.
 
 ## 3. Tailnet identity gate (`X-Tailnet-Device`)
 
@@ -46,9 +49,10 @@ Worker environment variables (`src/v2/worker/main.ts`):
 - `DARIUS_WORKER_TOKEN`: scoped Bearer token (`order` scope) for authenticating the worker WebSocket.
 - `DARIUS_OCI_IMAGE`: container image for rootless `podman` runs (default `oven/bun:1-debian`).
 - `DARIUS_WORKER_REPO_PATH`: fallback local git repository path (defaults to current working directory).
+- `DARIUS_WORKER_HTTP_ALLOW_DOMAINS`: optional comma-separated public domains allowed for read-only `http_fetch` (`GET`/`HEAD` only, zero credentials, SSRF-blocked) in addition to per-job `fixedAllowedUrls`.
 - `DARIUS_WORKER_EXIT_AFTER_WELCOME`: set to `1` for one-shot connectivity smoke tests.
 
-Machine Workers execute Task Djinn turns through the Control Plane LLM proxy (`POST /v2/worker/llm-step`, zero raw provider keys on workers) and advertise discovered local repositories for per-worker repo-affinity routing (`004_worker_repos.sql`).
+Machine Workers execute Task Djinn turns through the Control Plane LLM proxy (`POST /v2/worker/llm-step`, zero raw provider keys on workers), advertise discovered local repositories for per-worker repo-affinity routing (`004_worker_repos.sql`), load job `skillPath` files safely from the checked-out worktree, bind `X-Tailnet-Device` WebSockets to the authenticated device name, and support sealed `http_fetch` plus human-approved `propose_external_write` intents executed single-use on Bay.
 
 ## 5. Connecting `darius console`
 
@@ -69,7 +73,7 @@ CLI environment variables for `darius mcp` and one-way tracker pushes (`darius v
 
 Remote Streamable HTTP MCP endpoint:
 
-- `POST /v2/mcp` requires `Content-Type: application/json`, runs behind `ALLOWED_HOSTS`, `PROXY_IPS` / `X-Tailnet-Device`, scoped Bearer tokens, CSRF/Origin checks, iterative NUL-byte rejection, and the 25 MiB body cap, and serves all 40 read/order tools plus canonical skills (`Dockerfile` copies `skills/` into the production image).
+- `POST /v2/mcp` requires `Content-Type: application/json`, runs behind `ALLOWED_HOSTS`, `PROXY_IPS` / `X-Tailnet-Device`, scoped Bearer tokens, CSRF/Origin checks, iterative NUL-byte rejection, and the 25 MiB body cap, and serves all 43 read/order tools plus canonical skills (`Dockerfile` copies `skills/` into the production image).
 
 ## 6. Manifest validation
 

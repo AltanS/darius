@@ -836,7 +836,7 @@ test("POST /v2/mcp covers remote tools, risk checks, overwrite protection, prove
   }
 });
 
-test("POST /v2/mcp security matrix: all 17 order tools denied for read token, cross-workspace isolation, tailnet cap, deep NUL, 25 MiB cap, CSRF", async () => {
+test("POST /v2/mcp security matrix: all 19 order tools denied for read token, cross-workspace isolation, tailnet cap, deep NUL, 25 MiB cap, CSRF", async () => {
   const store = new MemoryControlPlaneStore();
   seedStore(store);
   const eventsHub = new McpEventsHub();
@@ -872,11 +872,13 @@ test("POST /v2/mcp security matrix: all 17 order tools denied for read token, cr
     ["darius_candle_light", { workspace: "acme-web", key: "k", title: "T", body: "B" }],
     ["darius_djinn_message", { target: "acme-web", body: "hi" }],
     ["darius_djinn_order", { workspace: "acme-web", title: "Order" }],
+    ["darius_job_upsert", { workspace: "acme-web", slug: "j1", title: "Job 1" }],
+    ["darius_memory_flush", {}],
     ["darius_v2_push_tracker", { dryRun: true }],
   ]);
 
   const orderTools = DARIUS_MCP_TOOLS.filter((t) => t.scope === "order");
-  assert.equal(orderTools.length, 17);
+  assert.equal(orderTools.length, 19);
   for (const tool of orderTools) {
     const args = sampleOrderArgs.get(tool.definition.name);
     assert.ok(args !== undefined, `missing sample args for ${tool.definition.name}`);

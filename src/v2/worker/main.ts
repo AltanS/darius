@@ -9,8 +9,16 @@ import { hostname } from "node:os";
 
 import { errorMessage } from "../../runtime.ts";
 import type { IsolationDriver } from "../contracts/events.ts";
-import type { SandboxDriver } from "../contracts/sandbox.ts";
-import { computeReconnectDelayMs, WorkerDaemon, type WorkerJobPlan } from "./daemon.ts";
+import { isString, parseJsonRecord } from "../contracts/json.ts";
+import type { CapabilityProxyRule, SandboxDriver } from "../contracts/sandbox.ts";
+import {
+  computeReconnectDelayMs,
+  WorkerDaemon,
+  type ExecuteApprovedWriteInput,
+  type ExecuteApprovedWriteResult,
+  type WorkerJobPlan,
+} from "./daemon.ts";
+import { createHttpFetchExecutor } from "./http-fetch.ts";
 import {
   createMicroVmSandboxDriver,
   detectAvailableDrivers,
@@ -29,6 +37,7 @@ export interface WorkerEnvConfig {
   readonly defaultRepoPath: string;
   readonly exitAfterWelcome: boolean;
   readonly allowUnsafeLocalTestDriver: boolean;
+  readonly httpAllowDomains: readonly string[];
 }
 
 export interface ResolveWorkerDriversOptions {
@@ -54,6 +63,11 @@ export function parseWorkerEnv(env: Readonly<Record<string, string | undefined>>
   const defaultRepoPath = (env.DARIUS_WORKER_REPO_PATH ?? process.cwd()).trim();
   const exitAfterWelcome = env.DARIUS_WORKER_EXIT_AFTER_WELCOME === "1";
   const allowUnsafeLocalTestDriver = env.DARIUS_ALLOW_UNSAFE_LOCAL_TEST_DRIVER === "1";
+  const rawAllowDomains = env.DARIUS_WORKER_HTTP_ALLOW_DOMAINS ?? "";
+  const httpAllowDomains = rawAllowDomains
+    .split(",")
+    .map((d) => d.trim().toLowerCase())
+    .filter((d) => d.length > 0);
 
   const parsed = new URL(controlPlaneWsUrl);
   if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
@@ -68,6 +82,7 @@ export function parseWorkerEnv(env: Readonly<Record<string, string | undefined>>
     defaultRepoPath,
     exitAfterWelcome,
     allowUnsafeLocalTestDriver,
+    httpAllowDomains,
   };
 }
 
@@ -126,6 +141,52 @@ function createNoopProvider(): PiModelProvider {
   };
 }
 
+function buildReadOnlyProxyRules(configuredDomains: readonly string[]): readonly CapabilityProxyRule[] {
+  const domains = new Set<string>();
+  for (const domain of configuredDomains) {
+    const clean = domain.trim().toLowerCase();
+    if (clean.length > 0) domains.add(clean);
+  }
+  return [...domains].map((domain) => ({ domain, methods: ["GET", "HEAD"] }));
+}
+
+async function executeApprovedWriteViaControlPlane(
+  httpBaseUrl: string,
+  authToken: string | null,
+  input: ExecuteApprovedWriteInput,
+): Promise<ExecuteApprovedWriteResult> {
+  const headers = new Headers({ "content-type": "application/json" });
+  if (authToken !== null && authToken.length > 0) {
+    headers.set("authorization", `Bearer ${authToken}`);
+  }
+  try {
+    const res = await fetch(`${httpBaseUrl}/v2/approvals/${encodeURIComponent(input.approvalId)}/execute`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        method: input.method,
+        url: input.url,
+        credentialLabel: input.credentialLabel,
+        contentType: input.contentType,
+        body: input.body,
+        attempt: input.attempt,
+        expiresAt: input.expiresAt,
+        sourceEventIds: [...input.sourceEventIds],
+      }),
+    });
+    const text = await res.text();
+    const parsed = parseJsonRecord(text);
+    if (!res.ok) {
+      const errMsg = parsed.ok && isString(parsed.value.error) ? parsed.value.error : text.slice(0, 300);
+      return { ok: false, status: res.status, error: errMsg };
+    }
+    const preview = parsed.ok && isString(parsed.value.responsePreview) ? parsed.value.responsePreview : text.slice(0, 300);
+    return { ok: true, status: res.status, responsePreview: preview };
+  } catch (cause) {
+    return { ok: false, status: 502, error: errorMessage(cause) };
+  }
+}
+
 async function sleep(ms: number): Promise<void> {
   await new Promise<void>((resolve) => {
     const timer = setTimeout(resolve, ms);
@@ -169,6 +230,20 @@ async function runWorkerMain(): Promise<void> {
         requestedModel: requestedModel ?? undefined,
         getExternalTaintEventIds,
       }),
+    createHttpFetchClient: (fetchOpts) => {
+      const proxyRules = buildReadOnlyProxyRules(cfg.httpAllowDomains);
+      if (proxyRules.length === 0) return null;
+      const sealClient = fetchOpts.fixedAllowedUrls.length > 0 || (fetchOpts.sealed && cfg.httpAllowDomains.length === 0);
+      return createHttpFetchExecutor({
+        mode: fetchOpts.mode,
+        readsUntrustedExternal: true,
+        proxyRules,
+        initialCassette: fetchOpts.initialCassette,
+        sealed: sealClient,
+        fixedAllowedUrls: fetchOpts.fixedAllowedUrls,
+      });
+    },
+    executeApprovedWrite: (input) => executeApprovedWriteViaControlPlane(httpBaseUrl, cfg.authToken, input),
     resolveJobPlan: (opts): WorkerJobPlan => {
       const slugCandidate = opts.repoSlug ?? opts.workspaceId;
       const directPath = discoveredRepos.bySlug.get(slugCandidate) ?? discoveredRepos.bySlug.get(opts.workspaceId);
@@ -185,10 +260,22 @@ async function runWorkerMain(): Promise<void> {
       const repoPath = matchedPath ?? cfg.defaultRepoPath;
       const repoSlug = opts.repoSlug ?? opts.workspaceId;
       const branchNote = opts.branchRef ?? `darius/run-${opts.runId}`;
+      const hasHttpRead = cfg.httpAllowDomains.length > 0;
+      const readsUntrustedExternal =
+        hasHttpRead || opts.readsUntrustedExt === true || opts.trustLabel === "untrusted_external";
+      const toolNotes = [
+        "You have sandbox tools: sandbox_read_file, sandbox_write_file, and sandbox_exec.",
+        ...(hasHttpRead
+          ? [
+              "You also have read-only http_fetch (GET/HEAD only, outside the sandbox, recorded to cassette, SSRF-protected) for allowed external URLs.",
+            ]
+          : []),
+        "If an external HTTP write is needed, use propose_external_write so the human operator approves the exact hashed payload and Bay executes it once using vaulted credentials.",
+      ];
       return {
         systemPrompt: [
           `You are a sandboxed Task Djinn executing on repository '${repoSlug}' (mounted at /workspace/${repoSlug}) on branch '${branchNote}'.`,
-          "You have three sandbox tools: sandbox_read_file, sandbox_write_file, and sandbox_exec.",
+          ...toolNotes,
           "The sandbox runs with zero network access and zero host secrets. Any files you write inside the repo worktree are committed automatically outside the sandbox onto your branch when you finish.",
           "Keep changes minimal, verify your work with sandbox_exec when useful, and return a concise plain summary of what you inspected or changed.",
         ].join("\n"),
@@ -196,6 +283,11 @@ async function runWorkerMain(): Promise<void> {
         repoPath,
         repoSlug,
         checkCommand: opts.checkCommand,
+        readsUntrustedExternal,
+        capabilityPolicy: {
+          http_fetch: hasHttpRead ? "allow" : "deny",
+          propose_external_write: "allow",
+        },
       };
     },
     onWelcome: () => {

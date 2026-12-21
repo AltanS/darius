@@ -30,6 +30,7 @@ import { rootReport } from "../../cli/root.ts";
 import { executeV2PushTracker, type PushTrackerJsonOutput } from "../../cli/v2.ts";
 import { defaultWho } from "../../core/ledger.ts";
 import { readLinks } from "../../core/links.ts";
+import { readMarker } from "../../core/marker.ts";
 import type { JsonValue } from "../../core/model.ts";
 import { isInsideMask } from "../../core/sandbox.ts";
 import { listProjects } from "../../core/store.ts";
@@ -80,6 +81,7 @@ export interface LocalMcpAdapterOptions {
   readonly cwd: string;
   readonly defaultProject?: string;
   readonly urlOverride?: string;
+  readonly remoteOnly?: boolean;
   readonly fetchFn?: typeof fetch;
   readonly skills?: McpSkillsCatalog;
 }
@@ -361,6 +363,32 @@ function hasLocalTracker(cwd: string, project: string | undefined): boolean {
   }
 }
 
+function inferWorkspaceSlugForRemote(cwd: string, project: string | undefined): string | null {
+  if (project !== undefined && project.trim().length > 0) return project.trim();
+  try {
+    const marker = readMarker(cwd);
+    if (marker?.project !== undefined && marker.project.trim().length > 0) return marker.project.trim();
+  } catch {
+    // Fall through to env or tracker-root discovery.
+  }
+  const envProj = process.env.DARIUS_PROJECT?.trim();
+  if (envProj !== undefined && envProj.length > 0) return envProj;
+  try {
+    const where = resolveTrackerRoot(cwd);
+    if (where.project !== null && where.project.trim().length > 0) return where.project.trim();
+  } catch {
+    // No local tracker marker; caller must supply workspace explicitly.
+  }
+  return null;
+}
+
+function withInferredWorkspace(args: JsonRecord, cwd: string, project: string | undefined): JsonRecord {
+  if (strArg(args, "workspace") !== null) return args;
+  const inferred = inferWorkspaceSlugForRemote(cwd, project);
+  if (inferred === null) return args;
+  return { ...args, workspace: inferred };
+}
+
 function listAllLocalMcpTools(): readonly McpToolDefinition[] {
   return DARIUS_MCP_TOOLS.map((spec) => spec.definition);
 }
@@ -487,6 +515,7 @@ export function createLocalMcpAdapter(opts: LocalMcpAdapterOptions): McpServerAd
   }
 
   function shouldRouteRemote(args: JsonRecord): boolean {
+    if (opts.remoteOnly === true) return true;
     const mode = executionMode(args);
     if (mode === "remote") return true;
     if (mode === "local") return false;
@@ -652,6 +681,13 @@ export function createLocalMcpAdapter(opts: LocalMcpAdapterOptions): McpServerAd
             payload,
           );
         }
+        if (outcome.output.code === "approver_device_required") {
+          const first = outcome.output.errors.find((e) => e.code === "approver_device_required");
+          return toolError(
+            first?.error ?? `Approver device required: open ${outcome.output.adoptUrl ?? "/v2/ui"} on an approver device`,
+            payload,
+          );
+        }
         if (!outcome.output.ok) {
           const firstErr = outcome.output.errors[0]?.error ?? "push-tracker parity or push failed";
           return toolError(firstErr, payload);
@@ -671,18 +707,31 @@ export function createLocalMcpAdapter(opts: LocalMcpAdapterOptions): McpServerAd
     // --- Always-remote v2 Control Plane tools ---
     if (
       name === "darius_workers_list" ||
+      name === "darius_jobs_list" ||
+      name === "darius_job_upsert" ||
       name === "darius_djinns_list" ||
       name === "darius_djinn_thread" ||
       name === "darius_djinn_message" ||
       name === "darius_djinn_order" ||
       name === "darius_memory_query" ||
+      name === "darius_memory_flush" ||
       name === "darius_mcp_events_list" ||
       name === "darius_mcp_events_poll"
     ) {
       return await proxyRemoteTool(name, args);
     }
 
+    if (opts.remoteOnly === true && executionMode(args) === "local") {
+      return toolError("local tracker mode is disabled (--remote-only); use the remote v2 Control Plane", {
+        code: "remote_only_mode",
+        tool: name,
+      });
+    }
+
     if (name === "darius_workspaces_list") {
+      if (opts.remoteOnly === true) {
+        return await proxyRemoteTool(name, {});
+      }
       const localProjects = collectLocalProjects();
       const mode = executionMode(args);
       if (mode === "local") {
@@ -750,6 +799,9 @@ export function createLocalMcpAdapter(opts: LocalMcpAdapterOptions): McpServerAd
     if (name === "darius_workspace_get") {
       const ws = strArg(args, "workspace");
       if (ws === null) return toolError("workspace is required", { code: "invalid_params" });
+      if (opts.remoteOnly === true) {
+        return await proxyRemoteTool(name, { workspace: ws });
+      }
       const mode = executionMode(args);
       if (mode === "local") {
         const local = collectLocalProjects().find((p) => p.project === ws) ?? null;
@@ -779,6 +831,19 @@ export function createLocalMcpAdapter(opts: LocalMcpAdapterOptions): McpServerAd
       return parseCliJsonResult(run, { summaryOk: "Local Darius tracker status." });
     }
 
+    if (
+      opts.remoteOnly === true &&
+      (name === "darius_verify_item" ||
+        name === "darius_verify" ||
+        name === "darius_work_verify" ||
+        name === "darius_work_commit_check")
+    ) {
+      return toolError(
+        `${name} writes to the local v1 tracker and is disabled in --remote-only mode. Run checks directly in the repo and record progress via remote v2 MCP tools (darius_spec_mark, darius_worklog_append).`,
+        { code: "remote_only_mode", tool: name },
+      );
+    }
+
     // --- Dual-mode tools (route to remote if requested or no local tracker; else local CLI) ---
     if (
       name !== "darius_verify_item" &&
@@ -787,7 +852,8 @@ export function createLocalMcpAdapter(opts: LocalMcpAdapterOptions): McpServerAd
       name !== "darius_work_commit_check" &&
       shouldRouteRemote(args)
     ) {
-      return await proxyRemoteTool(name, args);
+      const forwarded = opts.remoteOnly === true ? withInferredWorkspace(args, cwd, project) : args;
+      return await proxyRemoteTool(name, forwarded);
     }
 
     switch (name) {

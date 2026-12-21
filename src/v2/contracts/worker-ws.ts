@@ -8,7 +8,7 @@ import type { JsonValue } from "../../core/model.ts";
 import type { IsolationDriver, TrustLabel, TrustZone } from "./events.ts";
 import { isTrustLabel, isTrustZone } from "./events.ts";
 import type { JsonRecord, ParseResult } from "./json.ts";
-import { err, isFiniteNumber, isJsonRecord, isNonEmptyString, isString, ok, parseJsonRecord, readStringArray } from "./json.ts";
+import { err, isBoolean, isFiniteNumber, isJsonRecord, isNonEmptyString, isString, ok, parseJsonRecord, readStringArray } from "./json.ts";
 import type { FastPathPin } from "./sandbox.ts";
 
 export const WS_PROTOCOL_VERSION = 1;
@@ -106,6 +106,9 @@ export interface JobDispatchFrame {
   readonly prompt?: string;
   readonly checkCommand?: readonly string[];
   readonly requestedModel?: string | null;
+  readonly skillPath?: string | null;
+  readonly readsUntrustedExt?: boolean;
+  readonly fixedAllowedUrls?: readonly string[];
 }
 
 interface MutableJobDispatchFrame {
@@ -128,6 +131,9 @@ interface MutableJobDispatchFrame {
   prompt?: string;
   checkCommand?: readonly string[];
   requestedModel?: string | null;
+  skillPath?: string | null;
+  readsUntrustedExt?: boolean;
+  fixedAllowedUrls?: readonly string[];
 }
 
 /** Build a validated `job.dispatch` frame omitting unset optional fields cleanly. */
@@ -150,6 +156,9 @@ export function buildJobDispatchFrame(input: {
   readonly prompt?: string;
   readonly checkCommand?: readonly string[];
   readonly requestedModel?: string | null;
+  readonly skillPath?: string | null;
+  readonly readsUntrustedExt?: boolean;
+  readonly fixedAllowedUrls?: readonly string[];
 }): JobDispatchFrame {
   const frame: MutableJobDispatchFrame = {
     type: "job.dispatch",
@@ -172,6 +181,11 @@ export function buildJobDispatchFrame(input: {
   if (input.prompt !== undefined) frame.prompt = input.prompt;
   if (input.checkCommand !== undefined) frame.checkCommand = input.checkCommand;
   if (input.requestedModel !== undefined) frame.requestedModel = input.requestedModel;
+  if (input.skillPath !== undefined) frame.skillPath = input.skillPath;
+  if (input.readsUntrustedExt !== undefined) frame.readsUntrustedExt = input.readsUntrustedExt;
+  if (input.fixedAllowedUrls !== undefined && input.fixedAllowedUrls.length > 0) {
+    frame.fixedAllowedUrls = [...input.fixedAllowedUrls];
+  }
   return frame;
 }
 
@@ -194,6 +208,9 @@ export interface JobThawFrame {
   readonly prompt?: string;
   readonly checkCommand?: readonly string[];
   readonly requestedModel?: string | null;
+  readonly skillPath?: string | null;
+  readonly readsUntrustedExt?: boolean;
+  readonly fixedAllowedUrls?: readonly string[];
 }
 
 interface MutableJobThawFrame {
@@ -215,6 +232,9 @@ interface MutableJobThawFrame {
   prompt?: string;
   checkCommand?: readonly string[];
   requestedModel?: string | null;
+  skillPath?: string | null;
+  readsUntrustedExt?: boolean;
+  fixedAllowedUrls?: readonly string[];
 }
 
 export type ControlToWorkerFrame =
@@ -634,6 +654,15 @@ function parseJobDispatchFrame(rec: JsonRecord): ParseResult<JobDispatchFrame> {
   if (rawModel !== undefined && rawModel !== null && !isNonEmptyString(rawModel)) {
     return err("requestedModel must be a non-empty string or null when provided");
   }
+  const rawSkillPath = parseOptionalNullableNonEmpty(rec.skillPath, "skillPath");
+  if (!rawSkillPath.ok) return rawSkillPath;
+  if (rec.readsUntrustedExt !== undefined && !isBoolean(rec.readsUntrustedExt)) {
+    return err("readsUntrustedExt must be a boolean when provided");
+  }
+  const rawFixedUrls = rec.fixedAllowedUrls === undefined ? undefined : readStringArray(rec.fixedAllowedUrls);
+  if (rec.fixedAllowedUrls !== undefined && rawFixedUrls === null) {
+    return err("fixedAllowedUrls must be a string array when provided");
+  }
   return ok(
     buildJobDispatchFrame({
       runId: rec.runId,
@@ -654,6 +683,9 @@ function parseJobDispatchFrame(rec: JsonRecord): ParseResult<JobDispatchFrame> {
       prompt: rawPrompt,
       checkCommand: rawCheck ?? undefined,
       requestedModel: rawModel,
+      skillPath: rawSkillPath.value,
+      readsUntrustedExt: isBoolean(rec.readsUntrustedExt) ? rec.readsUntrustedExt : undefined,
+      fixedAllowedUrls: rawFixedUrls ?? undefined,
     }),
   );
 }
@@ -696,6 +728,15 @@ function parseJobThawFrame(rec: JsonRecord): ParseResult<JobThawFrame> {
   if (rawModel !== undefined && rawModel !== null && !isNonEmptyString(rawModel)) {
     return err("requestedModel must be a non-empty string or null when provided");
   }
+  const rawSkillPath = parseOptionalNullableNonEmpty(rec.skillPath, "skillPath");
+  if (!rawSkillPath.ok) return rawSkillPath;
+  if (rec.readsUntrustedExt !== undefined && !isBoolean(rec.readsUntrustedExt)) {
+    return err("readsUntrustedExt must be a boolean when provided");
+  }
+  const rawFixedUrls = rec.fixedAllowedUrls === undefined ? undefined : readStringArray(rec.fixedAllowedUrls);
+  if (rec.fixedAllowedUrls !== undefined && rawFixedUrls === null) {
+    return err("fixedAllowedUrls must be a string array when provided");
+  }
 
   const out: MutableJobThawFrame = {
     type: "job.thaw",
@@ -717,6 +758,11 @@ function parseJobThawFrame(rec: JsonRecord): ParseResult<JobThawFrame> {
   if (rawPrompt !== undefined) out.prompt = rawPrompt;
   if (rawCheck !== undefined && rawCheck !== null) out.checkCommand = rawCheck;
   if (rawModel !== undefined) out.requestedModel = rawModel;
+  if (rawSkillPath.value !== undefined) out.skillPath = rawSkillPath.value;
+  if (isBoolean(rec.readsUntrustedExt)) out.readsUntrustedExt = rec.readsUntrustedExt;
+  if (rawFixedUrls !== undefined && rawFixedUrls !== null && rawFixedUrls.length > 0) {
+    out.fixedAllowedUrls = [...rawFixedUrls];
+  }
   return ok(out);
 }
 

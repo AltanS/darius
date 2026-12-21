@@ -36,11 +36,14 @@ import {
 } from "../contracts/json.ts";
 import { validateBranchHandoff } from "../contracts/sandbox.ts";
 import type { AuthPrincipal } from "../control-plane/auth.ts";
+import { isPrivateOrMetadataIpOrHost } from "../control-plane/bay-executor.ts";
 import { lightCandle } from "../control-plane/candles.ts";
 import { enqueueDjinnMessage, ensureWorkspaceMasterDjinn, spawnTaskDjinn } from "../control-plane/djinn-engine.ts";
 import type { ControlPlaneDeps, HttpRequestInput } from "../control-plane/http.ts";
+import { computeNextCronDueAt } from "../control-plane/scheduler.ts";
 import type {
   ControlPlaneStore,
+  JobRecord,
   MilestoneRecord,
   MilestoneStatus,
   SpecCheckRecord,
@@ -233,9 +236,63 @@ function isWorkflowStage(value: string): value is Exclude<WorklogStage, "open" |
 }
 
 const SAFE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+const SAFE_SKILL_PATH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/u;
 
 function isValidTrackerSlug(slug: string): boolean {
   return SAFE_SLUG_RE.test(slug) && !slug.includes("..");
+}
+
+function validateJobSkillPath(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 256) return null;
+  if (trimmed.startsWith("/") || trimmed.includes("\\") || trimmed.includes("\0")) return null;
+  if (!SAFE_SKILL_PATH_RE.test(trimmed)) return null;
+  const segments = trimmed.split("/");
+  if (segments.some((seg) => seg.length === 0 || seg === "." || seg === "..")) return null;
+  return trimmed;
+}
+
+function validateJobFixedAllowedUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 2048) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  if (parsed.username.length > 0 || parsed.password.length > 0) return null;
+  if (parsed.search.length > 0 || parsed.hash.length > 0) return null;
+  if (isPrivateOrMetadataIpOrHost(parsed.hostname)) return null;
+  return trimmed;
+}
+
+function isJobTriggerKind(value: string): value is JobRecord["triggerKind"] {
+  return value === "schedule" || value === "order" || value === "vigil" || value === "event";
+}
+
+function serializeJob(job: JobRecord): JsonRecord {
+  return {
+    id: job.id,
+    workspaceId: job.workspaceId,
+    djinnId: job.djinnId,
+    slug: job.slug,
+    title: job.title,
+    triggerKind: job.triggerKind,
+    scheduleCron: job.scheduleCron,
+    checkCommand: job.checkCommand,
+    isolationOverride: job.isolationOverride,
+    readsUntrustedExt: job.readsUntrustedExt,
+    paused: job.paused,
+    blockedReason: job.blockedReason,
+    consecutiveSameFailures: job.consecutiveSameFailures,
+    lastFailureReason: job.lastFailureReason,
+    nextDueAt: job.nextDueAt,
+    skillPath: job.skillPath ?? null,
+    instructions: job.instructions ?? null,
+    fixedAllowedUrls: job.fixedAllowedUrls !== undefined ? [...job.fixedAllowedUrls] : [],
+  };
 }
 
 function isValidIsoDate(raw: string): boolean {
@@ -574,6 +631,8 @@ export function createRemoteMcpAdapter(input: RemoteMcpAdapterInput): McpServerA
   const skills = input.skills ?? createMcpSkillsCatalog();
   const origin = resolveUiOrigin(deps, req);
   const requirePasskey = deps.authConfig.requirePasskeyForApprove === true;
+  const approverRestricted =
+    deps.authConfig.approverDevices !== undefined && deps.authConfig.approverDevices.length > 0;
   const passkeysUrl = uiUrl(origin, "/v2/ui/settings/models#passkeys");
   const uiHomeUrl = uiUrl(origin, "/v2/ui");
 
@@ -616,6 +675,17 @@ export function createRemoteMcpAdapter(input: RemoteMcpAdapterInput): McpServerA
           credentialsCount: credsCount,
           canStepUp: principal.canStepUpWithPasskey !== false,
           bootstrapConfigured,
+        },
+      );
+    }
+    if (approverRestricted) {
+      return toolError(
+        `workspace '${slug}' is not registered on the Control Plane yet and requires adoption from an approver device: open ${adoptUrl}`,
+        {
+          code: "approver_device_required",
+          slug,
+          adoptUrl,
+          canStepUp: principal.canStepUpWithPasskey !== false,
         },
       );
     }
@@ -2166,6 +2236,224 @@ export function createRemoteMcpAdapter(input: RemoteMcpAdapterInput): McpServerA
           },
           `Spawned Task Djinn ${task.id} (run ${run.id}) on branch ${task.branchRef ?? branchRef}.`,
         );
+      }
+
+      case "darius_jobs_list": {
+        const wsArg = strArg(args, "workspace") ?? principal.workspaceId;
+        if (wsArg !== null) {
+          const resolved = requireExistingWorkspace(wsArg, "fleet.read");
+          if (!resolved.ok) return resolved.result;
+          const jobs = store.listJobs(resolved.ws.id).map(serializeJob);
+          return toolSuccess(
+            { ok: true, workspaceId: resolved.ws.id, count: jobs.length, jobs },
+            `${String(jobs.length)} v2 job(s) in ${resolved.ws.slug}.`,
+          );
+        }
+        const denied = denyIfForbidden("fleet.read", null);
+        if (denied !== null) return denied;
+        const jobs = store.listJobs().map(serializeJob);
+        return toolSuccess(
+          { ok: true, count: jobs.length, jobs },
+          `${String(jobs.length)} v2 job(s) across all workspaces.`,
+        );
+      }
+
+      case "darius_job_upsert": {
+        const slug = strArg(args, "slug");
+        const title = strArg(args, "title");
+        if (slug === null || title === null) {
+          return toolError("slug and title are required", { code: "invalid_params" });
+        }
+        if (!isValidTrackerSlug(slug)) {
+          return toolError("invalid job slug: must match [A-Za-z0-9._-] without '..'", { code: "invalid_params" });
+        }
+        const resolved = requireExistingWorkspace(strArg(args, "workspace"), "djinn.order");
+        if (!resolved.ok) return resolved.result;
+        const ws = resolved.ws;
+        const triggerRaw = strArg(args, "triggerKind") ?? "schedule";
+        if (!isJobTriggerKind(triggerRaw)) {
+          return toolError("triggerKind must be 'schedule', 'order', 'vigil', or 'event'", { code: "invalid_params" });
+        }
+        const existing = store.listJobs(ws.id).find((j) => j.slug === slug) ?? null;
+
+        let djinnId: string | null = existing?.djinnId ?? null;
+        if (args.djinnId === null) {
+          djinnId = null;
+        } else if (args.djinnId !== undefined) {
+          const requestedDjinn = strArg(args, "djinnId");
+          if (requestedDjinn === null) {
+            return toolError("djinnId must be a non-empty string or null", { code: "invalid_params" });
+          }
+          const targetDjinn = store.getDjinn(requestedDjinn);
+          if (targetDjinn === null) {
+            return toolError(`djinn not found: ${requestedDjinn}`, { code: "not_found" });
+          }
+          if (targetDjinn.workspaceId !== ws.id) {
+            return toolError("forbidden: djinn belongs to another workspace", { code: "cross_workspace_id" });
+          }
+          djinnId = targetDjinn.id;
+        }
+        const scheduleCron =
+          args.scheduleCron === null
+            ? null
+            : strArg(args, "scheduleCron") ?? (args.scheduleCron === undefined ? (existing?.scheduleCron ?? null) : null);
+        const checkCommand =
+          args.checkCommand === null
+            ? null
+            : strArg(args, "checkCommand") ?? (args.checkCommand === undefined ? (existing?.checkCommand ?? null) : null);
+
+        let nextDueAt: string | null = existing?.nextDueAt ?? null;
+        if (scheduleCron !== null) {
+          const computed = computeNextCronDueAt(scheduleCron, new Date());
+          if (computed === null) {
+            return toolError(`invalid scheduleCron expression: ${scheduleCron}`, { code: "invalid_params" });
+          }
+          nextDueAt = computed;
+        } else if (args.scheduleCron === null) {
+          nextDueAt = null;
+        }
+        if (args.nextDueAt === null) {
+          nextDueAt = null;
+        } else if (args.nextDueAt !== undefined) {
+          const rawDue = strArg(args, "nextDueAt");
+          if (rawDue === null || Number.isNaN(Date.parse(rawDue))) {
+            return toolError("nextDueAt must be a valid ISO timestamp or null", { code: "invalid_params" });
+          }
+          nextDueAt = rawDue;
+        }
+
+        let skillPath: string | null = existing?.skillPath ?? null;
+        if (args.skillPath === null) {
+          skillPath = null;
+        } else if (args.skillPath !== undefined) {
+          const rawSkill = strArg(args, "skillPath");
+          const validSkill = rawSkill !== null ? validateJobSkillPath(rawSkill) : null;
+          if (validSkill === null) {
+            return toolError("invalid skillPath: must be a safe relative repo path without '..' or leading '/'", {
+              code: "invalid_params",
+            });
+          }
+          skillPath = validSkill;
+        }
+
+        let instructions: string | null = existing?.instructions ?? null;
+        if (args.instructions === null) {
+          instructions = null;
+        } else if (args.instructions !== undefined) {
+          const rawInstr = isString(args.instructions) ? args.instructions.trim() : null;
+          if (rawInstr === null || rawInstr.length > 32_768) {
+            return toolError("instructions must be a string up to 32768 characters", { code: "invalid_params" });
+          }
+          instructions = rawInstr.length > 0 ? rawInstr : null;
+        }
+
+        let fixedAllowedUrls: readonly string[] = existing?.fixedAllowedUrls ?? [];
+        if (args.fixedAllowedUrls !== undefined) {
+          const rawFixed = readStringArray(args.fixedAllowedUrls);
+          if (rawFixed === null || rawFixed.length > 64) {
+            return toolError("fixedAllowedUrls must be an array of up to 64 public https:// URLs", {
+              code: "invalid_params",
+            });
+          }
+          const validated: string[] = [];
+          for (const item of rawFixed) {
+            const validUrl = validateJobFixedAllowedUrl(item);
+            if (validUrl === null) {
+              return toolError(`invalid fixedAllowedUrls entry '${item}': must be a public https:// URL without query/fragment/credentials`, {
+                code: "invalid_params",
+              });
+            }
+            if (!validated.includes(validUrl)) validated.push(validUrl);
+          }
+          fixedAllowedUrls = validated;
+        }
+
+        const isoRaw = args.isolationOverride;
+        const isolationOverride =
+          isoRaw === "container" || isoRaw === "microvm"
+            ? isoRaw
+            : isoRaw === null
+              ? null
+              : (existing?.isolationOverride ?? null);
+
+        const readsUntrustedExt =
+          fixedAllowedUrls.length > 0
+            ? true
+            : isBoolean(args.readsUntrustedExt)
+              ? args.readsUntrustedExt
+              : (existing?.readsUntrustedExt ?? false);
+
+        const saved = store.upsertJob({
+          id: existing?.id ?? `job_${randomUUID().slice(0, 12)}`,
+          workspaceId: ws.id,
+          djinnId,
+          slug,
+          title,
+          triggerKind: triggerRaw,
+          scheduleCron,
+          checkCommand,
+          isolationOverride,
+          readsUntrustedExt,
+          paused: isBoolean(args.paused) ? args.paused : (existing?.paused ?? false),
+          blockedReason: existing?.blockedReason ?? null,
+          consecutiveSameFailures: existing?.consecutiveSameFailures ?? 0,
+          lastFailureReason: existing?.lastFailureReason ?? null,
+          nextDueAt,
+          fastPathPin: existing?.fastPathPin ?? null,
+          skillPath,
+          instructions,
+          fixedAllowedUrls,
+        });
+        return toolSuccess(
+          { ok: true, workspaceId: ws.id, created: existing === null, job: serializeJob(saved) },
+          `${existing === null ? "Created" : "Updated"} v2 job '${saved.slug}' in ${ws.slug}${saved.paused ? " (paused)" : ""}.`,
+        );
+      }
+
+      case "darius_memory_flush": {
+        const denied = denyIfForbidden("djinn.order", null);
+        if (denied !== null) return denied;
+        if (deps.eventSink === undefined || deps.eventSink === null) {
+          return toolError("S3 event sink is not configured on this Control Plane", {
+            code: "event_sink_not_configured",
+          });
+        }
+        try {
+          const report = await deps.eventSink.flush();
+          const sink = deps.eventSink.status();
+          return toolSuccess(
+            {
+              ok: true,
+              flushedCount: report.flushedCount,
+              partitions: report.partitions.map((p) => ({
+                workspaceId: p.workspaceId,
+                utcDate: p.utcDate,
+                key: p.key,
+                format: p.format,
+                eventCount: p.eventCount,
+                byteLength: p.byteLength,
+              })),
+              sink: {
+                configured: sink.configured,
+                bucket: sink.bucket,
+                region: sink.region,
+                prefix: sink.prefix,
+                duckdbAvailable: sink.duckdbAvailable,
+                unflushedCount: sink.unflushedCount,
+                lastFlushAt: sink.lastFlushAt,
+                lastFlushedCount: sink.lastFlushedCount,
+                lastFormat: sink.lastFormat,
+              },
+            },
+            report.flushedCount === 0
+              ? "Event sink is up to date (0 unflushed events)."
+              : `Flushed ${String(report.flushedCount)} event(s) into ${String(report.partitions.length)} partition(s).`,
+          );
+        } catch (cause) {
+          return toolError(`event sink flush failed: ${cause instanceof Error ? cause.message : String(cause)}`, {
+            code: "event_sink_flush_failed",
+          });
+        }
       }
 
       case "darius_v2_push_tracker": {
