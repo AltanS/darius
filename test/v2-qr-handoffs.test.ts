@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -8,8 +8,10 @@ import test from "node:test";
 
 import { executePair } from "../src/cli/pair.ts";
 import { executeVaultPush } from "../src/cli/vault.ts";
+import { createHttpConsoleBackend, executeConsoleLine } from "../src/v2/console/app.ts";
+import { defaultConsoleConfig } from "../src/v2/contracts/console.ts";
 import { isJsonRecord, isString } from "../src/v2/contracts/json.ts";
-import { decryptVaultSecret, type AuthConfig } from "../src/v2/control-plane/auth.ts";
+import { decryptVaultSecret, hashApiToken, type AuthConfig } from "../src/v2/control-plane/auth.ts";
 import {
   createControlPlaneNodeHandler,
   handleControlPlaneRequest,
@@ -17,8 +19,12 @@ import {
 } from "../src/v2/control-plane/http.ts";
 import { McpEventsHub } from "../src/v2/control-plane/mcp-events-hub.ts";
 import { MemoryControlPlaneStore } from "../src/v2/control-plane/store.ts";
-import { extractJsonPathSecret, extractJsonPrefixSecret } from "../src/v2/handoff-client.ts";
-import { encodeQrMatrix, renderQrTerminal } from "../src/v2/qr.ts";
+import {
+  extractJsonPathSecret,
+  extractJsonPrefixSecret,
+  matchJsonPrefixSecret,
+} from "../src/v2/handoff-client.ts";
+import { encodeQrMatrix, renderQrTerminal, tryRenderQrTerminal } from "../src/v2/qr.ts";
 
 // ---------------------------------------------------------------------------
 // Pure-TS ISO/IEC 18004 Level-M QR decoder + GF(256) RS syndrome verifier
@@ -389,6 +395,19 @@ test("QR encoder produces mathematically valid ISO/IEC 18004 Level-M matrices ac
   assert.ok(lines.length > 15, "terminal QR should render compact half-block rows");
   assert.ok(lines.every((line) => line.length === (lines[0]?.length ?? 0)), "all terminal QR lines must have equal width");
   assert.ok(rendered.includes("█") && rendered.includes(" "), "inverted terminal QR must contain light and dark blocks");
+
+  const ansiQr = tryRenderQrTerminal(payloads[4] ?? "", { maxColumns: 100, color: true });
+  assert.equal(ansiQr.ok, true);
+  if (ansiQr.ok) {
+    assert.equal(ansiQr.quietZone, 4, "wide terminal gets ISO 4-module quiet zone");
+    assert.ok(ansiQr.rendered.includes("\x1b[30;47m"), "color mode emits explicit black-on-white ANSI codes");
+  }
+  const narrowQr = tryRenderQrTerminal(payloads[4] ?? "", { maxColumns: 20 });
+  assert.equal(narrowQr.ok, false);
+  if (!narrowQr.ok) assert.equal(narrowQr.reason, "terminal_too_narrow");
+  const tooLongQr = tryRenderQrTerminal("x".repeat(250));
+  assert.equal(tooLongQr.ok, false);
+  if (!tooLongQr.ok) assert.equal(tooLongQr.reason, "payload_too_long");
 });
 
 // ---------------------------------------------------------------------------
@@ -462,7 +481,11 @@ test("store_key QR handoff stages encrypted secret, lights Approvals header, enf
   );
   assert.equal(approvePage.status, 200);
   assert.ok(approvePage.rawBody?.includes(verifyCode));
-  assert.ok(approvePage.rawBody?.includes(`sha256:${sha256Hex(secretValue).slice(0, 8)}`));
+  const expectedHmacPrefix = createHmac("sha256", Buffer.from(TEST_MASTER_KEY_HEX, "hex"))
+    .update(secretValue, "utf8")
+    .digest("hex")
+    .slice(0, 8);
+  assert.ok(approvePage.rawBody?.includes(`hmac:${expectedHmacPrefix}`));
   assert.ok(approvePage.rawBody?.includes(`data-hold-confirm="1000"`));
   assert.ok(!approvePage.rawBody?.includes(secretValue), "approve HTML must never contain raw secret");
 
@@ -876,8 +899,8 @@ test("handoffs enforce deny cleanup, 5-minute expiry, and pending cap of 20", as
   );
   assert.equal(expClaim.status, 410);
 
-  // Pending cap of 20
-  for (let i = 0; i < 20; i += 1) {
+  // Per-actor pending cap of 5 protects the queue from one noisy device
+  for (let i = 0; i < 5; i += 1) {
     const r = await handleControlPlaneRequest(
       {
         method: "POST",
@@ -897,7 +920,7 @@ test("handoffs enforce deny cleanup, 5-minute expiry, and pending cap of 20", as
     );
     assert.equal(r.status, 201);
   }
-  const overCap = await handleControlPlaneRequest(
+  const overActorCap = await handleControlPlaneRequest(
     {
       method: "POST",
       path: "/v2/handoffs",
@@ -907,15 +930,35 @@ test("handoffs enforce deny cleanup, 5-minute expiry, and pending cap of 20", as
       tailnetDevice: "laptop-1",
       body: JSON.stringify({
         kind: "pair_device",
-        deviceName: "dev-21",
+        deviceName: "dev-6",
         scope: "read",
-        claimSecretSha256: sha256Hex("cap-21"),
+        claimSecretSha256: sha256Hex("cap-6"),
       }),
     },
     deps,
   );
-  assert.equal(overCap.status, 429);
-  assert.ok(isJsonRecord(overCap.body) && overCap.body.code === "too_many_pending_handoffs");
+  assert.equal(overActorCap.status, 429);
+  assert.ok(isJsonRecord(overActorCap.body) && overActorCap.body.code === "too_many_pending_handoffs");
+
+  // Another device is still permitted its own pending slot
+  const otherDevice = await handleControlPlaneRequest(
+    {
+      method: "POST",
+      path: "/v2/handoffs",
+      host: "control.example.com",
+      remoteIp: "127.0.0.1",
+      authorization: null,
+      tailnetDevice: "phone-1",
+      body: JSON.stringify({
+        kind: "pair_device",
+        deviceName: "other-dev",
+        scope: "read",
+        claimSecretSha256: sha256Hex("cap-other"),
+      }),
+    },
+    deps,
+  );
+  assert.equal(otherDevice.status, 201);
 });
 
 // ---------------------------------------------------------------------------
@@ -941,7 +984,7 @@ test("CLI executeVaultPush (--file + --json-prefix) and executePair end-to-end a
   process.env.DARIUS_CONFIG_DIR = join(tmp, "config");
 
   try {
-    // 5a. extractJsonPathSecret & extractJsonPrefixSecret
+    // 5a. extractJsonPathSecret & matchJsonPrefixSecret (refuses ambiguous multi-env match)
     const cfgJson = JSON.stringify({
       environments: {
         staging: { apiKey: "tok_staging_00000" },
@@ -950,7 +993,9 @@ test("CLI executeVaultPush (--file + --json-prefix) and executePair end-to-end a
     });
     assert.equal(extractJsonPathSecret(cfgJson, "environments.prod.apiKey"), "tok_prod_12345");
     assert.equal(extractJsonPathSecret(cfgJson, "environments.missing.apiKey"), null);
-    assert.equal(extractJsonPrefixSecret(cfgJson, "tok_"), "tok_staging_00000");
+    assert.deepEqual(matchJsonPrefixSecret(cfgJson, "tok_"), { status: "ambiguous", count: 2 });
+    assert.equal(extractJsonPrefixSecret(cfgJson, "tok_"), null);
+    assert.equal(extractJsonPrefixSecret(JSON.stringify({ apiKey: "tok_only_one" }), "tok_"), "tok_only_one");
     assert.equal(extractJsonPrefixSecret(cfgJson, "missing_"), null);
 
     // 5b. executeVaultPush with --file and --json-path (picks prod, never staging)
@@ -1056,10 +1101,412 @@ test("CLI executeVaultPush (--file + --json-prefix) and executePair end-to-end a
     const tokenMatch = /"control_plane_token":\s*"(dar_[^"]+)"/u.exec(secretsText);
     assert.ok(tokenMatch !== null && tokenMatch[1] !== undefined, "v2-secrets.json should store dar_ token");
     assert.ok(!printedPairLines.join("\n").includes(tokenMatch[1]), "CLI output must never print raw token");
+
+    // 5e. Console interactive /auth key auto-falls back to QR handoff on non-approver host,
+    //     /model remap & /candles emit pre-filled approve QR links (without Candle note in URL),
+    //     and /db remote to a new origin clears the saved token.
+    const savedSecrets = new Map<string, string>();
+    const consoleLines: string[] = [];
+    const consoleCtx = {
+      config: {
+        ...defaultConsoleConfig(),
+        mode: "remote" as const,
+        activeWorkspace: "demo",
+        db: { ...defaultConsoleConfig().db, remoteUrl: baseUrl },
+        auth: { mode: "tailnet" as const, tokenLabel: null, providersConfigured: [] },
+      },
+      interactive: true,
+      promptSecret: async () => "gem_test_console_key_9999",
+      saveConfig: () => ({ ok: true }),
+      saveSecret: (slot: string, value: string) => {
+        savedSecrets.set(slot, value);
+      },
+      removeSecret: (slot: string) => savedSecrets.delete(slot),
+      backend: createHttpConsoleBackend({ fetchFn: laptopFetch }),
+      handoffFetch: laptopFetch,
+      handoffPollIntervalMs: 25,
+      writeLine: (line: string) => consoleLines.push(line),
+    };
+
+    const consoleKeyPromise = executeConsoleLine("/auth key gemini --workspace demo", consoleCtx);
+    let consoleHandoffId: string | null = null;
+    for (let i = 0; i < 40; i += 1) {
+      const pending = store.listHandoffs("pending").find((h) => h.kind === "store_key");
+      if (pending !== undefined) {
+        consoleHandoffId = pending.id;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok(consoleHandoffId !== null, "console /auth key should stage a QR handoff on 403 approver_device_required");
+    const approveConsoleKey = await fetch(`${baseUrl}/v2/handoffs/${consoleHandoffId}/confirm`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-tailnet-device": "phone-1" },
+      body: JSON.stringify({ decision: "approved" }),
+    });
+    assert.equal(approveConsoleKey.status, 200);
+    const consoleKeyResult = await consoleKeyPromise;
+    assert.ok(consoleKeyResult.lines.join("\n").includes("via phone QR approval"));
+    assert.ok(!consoleLines.join("\n").includes("gem_test_console_key_9999"));
+
+    // /model remap -> QR approve link
+    const remapRes = await executeConsoleLine("/model remap balanced gemini-4-helium --global", consoleCtx);
+    const remapText = remapRes.lines.join("\n");
+    assert.ok(remapText.includes(`${baseUrl}/v2/ui/approve?action=model-override`));
+
+    // /candles answer -> QR approve link WITHOUT leaking note in URL
+    const candleRes = await executeConsoleLine("/candles answer demo k-secret my super secret note", consoleCtx);
+    const candleText = candleRes.lines.join("\n");
+    assert.ok(candleText.includes(`${baseUrl}/v2/ui/approve?action=candle`));
+    assert.ok(!candleText.includes("super+secret"), "candle note must not appear in QR approve URL");
+
+    // /db remote to another host clears saved control_plane_token
+    savedSecrets.set("control_plane_token", "dar_old_host_token");
+    consoleCtx.config = {
+      ...consoleCtx.config,
+      auth: { ...consoleCtx.config.auth, mode: "token", tokenLabel: "laptop-1" },
+    };
+    const dbSwitch = await executeConsoleLine("/db remote https://other.example.com", consoleCtx);
+    assert.equal(savedSecrets.has("control_plane_token"), false, "switching remote origin must clear previous token");
+    assert.equal(consoleCtx.config.auth.mode, "tailnet");
+    assert.ok(dbSwitch.lines.join("\n").includes("Cleared previous server token"));
   } finally {
     if (prevConfigDir === undefined) delete process.env.DARIUS_CONFIG_DIR;
     else process.env.DARIUS_CONFIG_DIR = prevConfigDir;
     rmSync(tmp, { recursive: true, force: true });
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+// ---------------------------------------------------------------------------
+// 6. 0.178.0 P0/P1 Security Hardening Regression Suite
+// ---------------------------------------------------------------------------
+
+test("0.178.0 hardening: token revocation & expiry, malformed URL & lone surrogates, inbox verify code, SSE scope, global audit, cancel", async () => {
+  const { store, deps } = buildTestControlPlane();
+  store.createWorkspace({
+    id: "ws_other",
+    slug: "other",
+    displayName: "Other Workspace",
+    defaultIsolation: "container",
+    iconKind: null,
+    iconValue: null,
+    dailySpendCap: 10,
+    createdAt: new Date().toISOString(),
+  });
+
+  // P0 #2: Malformed URL %zz and lone UTF-16 surrogates return 400 (never crash!)
+  const badUrl = await handleControlPlaneRequest(
+    {
+      method: "POST",
+      path: "/v2/handoffs/%zz/confirm",
+      host: "control.example.com",
+      remoteIp: "127.0.0.1",
+      authorization: null,
+      tailnetDevice: "phone-1",
+      body: JSON.stringify({ decision: "approved" }),
+    },
+    deps,
+  );
+  assert.equal(badUrl.status, 400);
+  assert.ok(isJsonRecord(badUrl.body) && badUrl.body.code === "invalid_uri_encoding");
+
+  const loneSurrogate = await handleControlPlaneRequest(
+    {
+      method: "POST",
+      path: "/v2/handoffs",
+      host: "control.example.com",
+      remoteIp: "127.0.0.1",
+      authorization: null,
+      tailnetDevice: "laptop-1",
+      body: '{"kind":"store_key","label":"bad\\ud800label","secret":"abc","claimSecretSha256":"' + "a".repeat(64) + '"}',
+    },
+    deps,
+  );
+  assert.equal(loneSurrogate.status, 400);
+  assert.ok(isJsonRecord(loneSurrogate.body) && loneSurrogate.body.code === "invalid_utf16_surrogate");
+
+  // P0 #1 + Simplify #1: Client-hash zero-wire pairing, GET /v2/tokens, DELETE /v2/tokens/:id, global audit, expiry
+  const clientToken = `dar_${randomBytes(24).toString("base64url")}`;
+  const clientTokenHash = hashApiToken(clientToken);
+  const claimSec = randomBytes(32).toString("base64url");
+
+  const stagedZeroWire = await handleControlPlaneRequest(
+    {
+      method: "POST",
+      path: "/v2/handoffs",
+      host: "control.example.com",
+      remoteIp: "127.0.0.1",
+      authorization: null,
+      tailnetDevice: "laptop-1",
+      body: JSON.stringify({
+        kind: "pair_device",
+        deviceName: "zero-wire-laptop",
+        scope: "order",
+        tokenHash: clientTokenHash,
+        ttlDays: 30,
+        claimSecretSha256: sha256Hex(claimSec),
+      }),
+    },
+    deps,
+  );
+  assert.equal(stagedZeroWire.status, 201);
+  assert.ok(isJsonRecord(stagedZeroWire.body));
+  const zwId = String(stagedZeroWire.body.id);
+  const zwCode = String(stagedZeroWire.body.verifyCode);
+
+  // P1 #7: SSE/poll event NEVER contains verifyCode; workspace-scoped token cannot see other workspaces/global events
+  const wsAToken = "dar_ws_a_read_only_token_1234";
+  store.addApiToken({
+    id: "tok_wsa",
+    label: "wsa-reader",
+    tokenHash: hashApiToken(wsAToken),
+    scope: "read",
+    isHuman: false,
+    workspaceId: "ws_other",
+    revokedAt: null,
+  });
+  const pollGlobal = await handleControlPlaneRequest(
+    {
+      method: "POST",
+      path: "/v2/mcp/events/poll",
+      host: "control.example.com",
+      remoteIp: "127.0.0.1",
+      authorization: null,
+      tailnetDevice: "phone-1",
+      body: JSON.stringify({ name: "approval.requested", cursor: null, limit: 20 }),
+    },
+    deps,
+  );
+  assert.equal(pollGlobal.status, 200);
+  assert.ok(!JSON.stringify(pollGlobal.body).includes(zwCode), "approval.requested event must never broadcast verifyCode");
+
+  const pollScoped = await handleControlPlaneRequest(
+    {
+      method: "POST",
+      path: "/v2/mcp/events/poll",
+      host: "control.example.com",
+      remoteIp: "203.0.113.10",
+      authorization: `Bearer ${wsAToken}`,
+      tailnetDevice: null,
+      body: JSON.stringify({ name: "approval.requested", cursor: null, limit: 20 }),
+    },
+    deps,
+  );
+  assert.equal(pollScoped.status, 200);
+  assert.ok(isJsonRecord(pollScoped.body) && Array.isArray(pollScoped.body.events) && pollScoped.body.events.length === 0);
+
+  // P1 #8: Inbox renders verifyCode input (without leaking code); confirm with requireVerifyCode enforces exact match
+  const inboxHtml = await handleControlPlaneRequest(
+    {
+      method: "GET",
+      path: "/v2/ui/approve",
+      host: "control.example.com",
+      remoteIp: "127.0.0.1",
+      authorization: null,
+      tailnetDevice: "phone-1",
+      body: "",
+    },
+    deps,
+  );
+  assert.equal(inboxHtml.status, 200);
+  assert.ok(inboxHtml.rawBody?.includes(`data-require-verify="1"`));
+  assert.ok(!inboxHtml.rawBody?.includes(zwCode), "generic inbox must not reveal verifyCode");
+
+  const badCodeConfirm = await handleControlPlaneRequest(
+    {
+      method: "POST",
+      path: `/v2/handoffs/${zwId}/confirm`,
+      host: "control.example.com",
+      remoteIp: "127.0.0.1",
+      authorization: null,
+      tailnetDevice: "phone-1",
+      body: JSON.stringify({ decision: "approved", requireVerifyCode: true, verifyCode: "WRONG1" }),
+    },
+    deps,
+  );
+  assert.equal(badCodeConfirm.status, 403);
+  assert.ok(isJsonRecord(badCodeConfirm.body) && badCodeConfirm.body.code === "invalid_verify_code");
+
+  // Confirm with valid code (lowercase without dash works!)
+  const okZwConfirm = await handleControlPlaneRequest(
+    {
+      method: "POST",
+      path: `/v2/handoffs/${zwId}/confirm`,
+      host: "control.example.com",
+      remoteIp: "127.0.0.1",
+      authorization: null,
+      tailnetDevice: "phone-1",
+      body: JSON.stringify({
+        decision: "approved",
+        requireVerifyCode: true,
+        verifyCode: zwCode.replace("-", "").toLowerCase(),
+      }),
+    },
+    deps,
+  );
+  assert.equal(okZwConfirm.status, 200);
+  assert.ok(isJsonRecord(okZwConfirm.body));
+  const issuedTokenId = String(okZwConfirm.body.tokenId);
+  assert.ok(store.listGlobalAudits().some((a) => a.ruling === "handoff_pair_device_approved"));
+
+  // Zero-wire claim returns tokenActivated: true (no raw token on wire)
+  const zwClaim = await handleControlPlaneRequest(
+    {
+      method: "POST",
+      path: `/v2/handoffs/${zwId}/claim`,
+      host: "control.example.com",
+      remoteIp: "127.0.0.1",
+      authorization: null,
+      tailnetDevice: "laptop-1",
+      body: JSON.stringify({ claimSecret: claimSec }),
+    },
+    deps,
+  );
+  assert.equal(zwClaim.status, 200);
+  assert.ok(isJsonRecord(zwClaim.body) && zwClaim.body.tokenActivated === true);
+  assert.equal(zwClaim.body.token, undefined);
+
+  // Client-generated token authenticates immediately
+  const okWithZwToken = await handleControlPlaneRequest(
+    {
+      method: "GET",
+      path: "/v2/tokens",
+      host: "control.example.com",
+      remoteIp: "203.0.113.10",
+      authorization: `Bearer ${clientToken}`,
+      tailnetDevice: null,
+      body: "",
+    },
+    deps,
+  );
+  assert.equal(okWithZwToken.status, 200);
+  assert.ok(!JSON.stringify(okWithZwToken.body).includes(clientTokenHash), "GET /v2/tokens must never leak tokenHash");
+
+  // Models & Keys page lists the Paired Device Tokens panel with Revoke button
+  const modelsHtml = await handleControlPlaneRequest(
+    {
+      method: "GET",
+      path: "/v2/ui/settings/models",
+      host: "control.example.com",
+      remoteIp: "127.0.0.1",
+      authorization: null,
+      tailnetDevice: "phone-1",
+      body: "",
+    },
+    deps,
+  );
+  assert.equal(modelsHtml.status, 200);
+  assert.ok(modelsHtml.rawBody?.includes(`data-revoke-token="${issuedTokenId}"`));
+
+  // Non-approver cannot revoke token
+  const nonApproverRevoke = await handleControlPlaneRequest(
+    {
+      method: "DELETE",
+      path: `/v2/tokens/${issuedTokenId}`,
+      host: "control.example.com",
+      remoteIp: "127.0.0.1",
+      authorization: null,
+      tailnetDevice: "laptop-1",
+      body: "",
+    },
+    deps,
+  );
+  assert.equal(nonApproverRevoke.status, 403);
+
+  // Approver revokes token -> immediately rejected with 401 + recorded in global audit log
+  const revokeRes = await handleControlPlaneRequest(
+    {
+      method: "DELETE",
+      path: `/v2/tokens/${issuedTokenId}`,
+      host: "control.example.com",
+      remoteIp: "127.0.0.1",
+      authorization: null,
+      tailnetDevice: "phone-1",
+      body: "",
+    },
+    deps,
+  );
+  assert.equal(revokeRes.status, 200);
+  assert.ok(store.listGlobalAudits().some((a) => a.ruling === "api_token_revoked"));
+
+  const rejectedAfterRevoke = await handleControlPlaneRequest(
+    {
+      method: "GET",
+      path: "/v2/dashboard",
+      host: "control.example.com",
+      remoteIp: "203.0.113.10",
+      authorization: `Bearer ${clientToken}`,
+      tailnetDevice: null,
+      body: "",
+    },
+    deps,
+  );
+  assert.equal(rejectedAfterRevoke.status, 401);
+
+  // Expired API token is rejected with 401
+  const expiredRaw = "dar_expired_token_123456";
+  store.addApiToken({
+    id: "tok_expired",
+    label: "expired-laptop",
+    tokenHash: hashApiToken(expiredRaw),
+    scope: "read",
+    isHuman: false,
+    workspaceId: null,
+    expiresAt: new Date(Date.now() - 10_000).toISOString(),
+    revokedAt: null,
+  });
+  const expiredAuth = await handleControlPlaneRequest(
+    {
+      method: "GET",
+      path: "/v2/dashboard",
+      host: "control.example.com",
+      remoteIp: "203.0.113.10",
+      authorization: `Bearer ${expiredRaw}`,
+      tailnetDevice: null,
+      body: "",
+    },
+    deps,
+  );
+  assert.equal(expiredAuth.status, 401);
+
+  // Cancel route wipes staged ciphertext immediately
+  const cancelSecret = "cancel-claim-secret";
+  const stageCancel = await handleControlPlaneRequest(
+    {
+      method: "POST",
+      path: "/v2/handoffs",
+      host: "control.example.com",
+      remoteIp: "127.0.0.1",
+      authorization: null,
+      tailnetDevice: "laptop-1",
+      body: JSON.stringify({
+        kind: "store_key",
+        workspace: "demo",
+        label: "to-cancel",
+        secret: "secret_to_cancel",
+        claimSecretSha256: sha256Hex(cancelSecret),
+      }),
+    },
+    deps,
+  );
+  assert.equal(stageCancel.status, 201);
+  assert.ok(isJsonRecord(stageCancel.body));
+  const cancelId = String(stageCancel.body.id);
+
+  const cancelRes = await handleControlPlaneRequest(
+    {
+      method: "POST",
+      path: `/v2/handoffs/${cancelId}/cancel`,
+      host: "control.example.com",
+      remoteIp: "127.0.0.1",
+      authorization: null,
+      tailnetDevice: "laptop-1",
+      body: JSON.stringify({ claimSecret: cancelSecret }),
+    },
+    deps,
+  );
+  assert.equal(cancelRes.status, 200);
+  assert.equal(store.getHandoff(cancelId)?.status, "expired");
+  assert.equal(store.getHandoff(cancelId)?.stagedCiphertextHex, null);
 });

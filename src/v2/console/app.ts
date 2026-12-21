@@ -5,6 +5,7 @@
  * without a real TTY; `runConsole` owns terminal raw-mode prompts and cleanup.
  */
 
+import { hostname } from "node:os";
 import { createInterface, type Interface as ReadlineInterface } from "node:readline";
 
 import type { DashboardSnapshot } from "../contracts/api.ts";
@@ -16,11 +17,22 @@ import {
   type ConsoleConfig,
 } from "../contracts/console.ts";
 import { parseModelProvider } from "../control-plane/model-routing.ts";
+import {
+  HandoffHttpError,
+  readHandoffMetaNumber,
+  readHandoffMetaString,
+  stagePairDeviceHandoff,
+  stageStoreKeyHandoff,
+  waitForHandoffResult,
+} from "../handoff-client.ts";
+import { tryNormalizeOrigin } from "../mcp/origin.ts";
+import { tryRenderQrTerminal } from "../qr.ts";
 import { VERSION } from "../../version.ts";
 import { summarizeSkillState, type SkillSummary } from "../../cli/skill.ts";
 import {
   consoleConfigPath,
   loadConsoleConfig,
+  readConsoleSecret,
   removeConsoleSecret,
   saveConsoleConfig,
   saveConsoleSecret,
@@ -100,6 +112,9 @@ export interface ConsoleSessionContext {
   readonly removeSecret: (slot: string) => boolean;
   readonly backend: ConsoleBackend;
   readonly skillSummary?: () => SkillSummary | null;
+  readonly handoffFetch?: typeof fetch;
+  readonly handoffPollIntervalMs?: number;
+  readonly writeLine?: (line: string) => void;
 }
 
 export interface ConsoleCommandResult {
@@ -385,15 +400,33 @@ async function handleDbCommand(args: readonly string[], ctx: ConsoleSessionConte
   if (sub === "remote") {
     const url = args[1];
     if (url === undefined || url.trim().length === 0) return ["usage: /db remote <https://control-plane-url>"];
+    const trimmed = url.trim();
+    const prevOrigin = tryNormalizeOrigin(ctx.config.db.remoteUrl);
+    const nextOrigin = tryNormalizeOrigin(trimmed);
+    const originChanged = prevOrigin !== null && nextOrigin !== null && prevOrigin !== nextOrigin;
+    const nextAuth =
+      originChanged && ctx.config.auth.mode === "token"
+        ? { ...ctx.config.auth, mode: "tailnet" as const, tokenLabel: null }
+        : ctx.config.auth;
     const next: ConsoleConfig = {
       ...ctx.config,
       mode: "remote",
-      db: { ...ctx.config.db, remoteUrl: url.trim() },
+      db: { ...ctx.config.db, remoteUrl: trimmed },
+      auth: nextAuth,
     };
     const saved = ctx.saveConfig(next);
     if (!saved.ok) return [`error: ${saved.error ?? "invalid config"}`];
+    if (originChanged && ctx.config.auth.mode === "token") {
+      ctx.removeSecret("control_plane_token");
+    }
     ctx.config = next;
-    return [`Switched to remote mode: ${url.trim()}`];
+    if (originChanged && nextAuth.mode !== "token") {
+      return [
+        `Switched to remote mode: ${trimmed}`,
+        "Cleared previous server token to prevent cross-origin leakage (run /auth login qr to pair this server).",
+      ];
+    }
+    return [`Switched to remote mode: ${trimmed}`];
   }
   if (sub === "local") {
     const target = args[1] ?? ctx.config.db.localPostgresUrl ?? "postgres://127.0.0.1:5432/darius";
@@ -553,6 +586,123 @@ function parseAuthKeyArgs(args: readonly string[], activeWorkspace: string | nul
   return { ok: true, provider, label, workspaceId, monthlyBudgetUsd, localOnly };
 }
 
+function consoleRemoteOrigin(cfg: ConsoleConfig): string | null {
+  if (cfg.mode !== "remote" || cfg.db.remoteUrl === null) return null;
+  return tryNormalizeOrigin(cfg.db.remoteUrl);
+}
+
+function consoleBearerForOrigin(cfg: ConsoleConfig, origin: string): string | null {
+  if (cfg.auth.mode !== "token") return null;
+  const savedOrigin = tryNormalizeOrigin(loadConsoleConfig().db.remoteUrl);
+  if (savedOrigin !== null && savedOrigin !== origin) return null;
+  return readConsoleSecret("control_plane_token");
+}
+
+function isApproverGateError(code: string | undefined, errText: string | undefined): boolean {
+  if (code === "approver_device_required" || code === "passkey_required") return true;
+  if (errText === undefined) return false;
+  return errText.includes("approver_device_required") || errText.includes("passkey_required");
+}
+
+function buildQrLinkLines(label: string, approveUrl: string, interactive: boolean): string[] {
+  const lines: string[] = [];
+  if (interactive) {
+    const qr = tryRenderQrTerminal(approveUrl, { maxColumns: process.stdout.columns });
+    if (qr.ok) {
+      lines.push("", qr.rendered, "");
+    }
+  }
+  lines.push(`${label}: ${approveUrl}`);
+  return lines;
+}
+
+async function runConsoleQrPair(ctx: ConsoleSessionContext, customName?: string): Promise<readonly string[]> {
+  const origin = consoleRemoteOrigin(ctx.config);
+  if (origin === null) {
+    return ["QR pairing requires a remote Control Plane (/db remote https://<control-plane>)."];
+  }
+  if (ctx.interactive !== true) {
+    return [`Run 'darius pair --url ${origin}' in an interactive terminal to pair via QR code.`];
+  }
+  const write = ctx.writeLine ?? ((line: string) => console.log(line));
+  const rawName = (customName ?? hostname().trim() ?? "paired-device").trim().slice(0, 64) || "paired-device";
+  let bearer = consoleBearerForOrigin(ctx.config, origin);
+
+  let staged;
+  try {
+    staged = await stagePairDeviceHandoff({
+      controlPlaneUrl: origin,
+      bearerToken: bearer,
+      deviceName: rawName,
+      scope: "order",
+      workspace: null,
+      fetchFn: ctx.handoffFetch,
+    });
+  } catch (cause) {
+    if (cause instanceof HandoffHttpError && (cause.status === 401 || cause.status === 403) && bearer !== null) {
+      bearer = null;
+      try {
+        staged = await stagePairDeviceHandoff({
+          controlPlaneUrl: origin,
+          bearerToken: null,
+          deviceName: rawName,
+          scope: "order",
+          workspace: null,
+          fetchFn: ctx.handoffFetch,
+        });
+      } catch (retryErr) {
+        return [`QR pairing failed: ${retryErr instanceof Error ? retryErr.message : String(retryErr)}`];
+      }
+    } else {
+      return [`QR pairing failed: ${cause instanceof Error ? cause.message : String(cause)}`];
+    }
+  }
+
+  const qr = tryRenderQrTerminal(staged.approveUrl, { maxColumns: process.stdout.columns });
+  write("");
+  if (qr.ok) {
+    write(qr.rendered);
+    write("");
+  }
+  write(`  Pair device:  ${rawName} (scope: order, fleet-wide)`);
+  write(`  Verify code:  ${staged.verifyCode}`);
+  write(`  Approve URL:  ${staged.approveUrl}`);
+  write("Scan on your approver phone and hold 1 second to confirm (expires in 5 min)...");
+
+  try {
+    const claimed = await waitForHandoffResult({
+      controlPlaneUrl: origin,
+      bearerToken: bearer,
+      handoffId: staged.id,
+      claimSecret: staged.claimSecret,
+      expiresAt: staged.expiresAt,
+      pollIntervalMs: ctx.handoffPollIntervalMs,
+      fetchFn: ctx.handoffFetch,
+    });
+    if (claimed.status === "approved" && claimed.kind === "pair_device") {
+      const token = claimed.token ?? staged.clientToken;
+      if (token === undefined || token.length === 0) {
+        return ["QR pairing approved but no token was available."];
+      }
+      ctx.saveSecret("control_plane_token", token);
+      const next: ConsoleConfig = {
+        ...ctx.config,
+        mode: "remote",
+        auth: { ...ctx.config.auth, mode: "token", tokenLabel: claimed.deviceName },
+      };
+      const saved = ctx.saveConfig(next);
+      if (!saved.ok) return [`error: ${saved.error ?? "invalid auth config"}`];
+      ctx.config = next;
+      return [`Paired '${claimed.deviceName}' (scope: ${claimed.scope}) and stored token in 0o600 vault.`];
+    }
+    if (claimed.status === "denied") return ["Pairing request was denied on approver device."];
+    if (claimed.status === "expired") return ["Pairing handoff expired after 5 minutes."];
+    return ["Pairing cancelled; no token saved."];
+  } catch (cause) {
+    return [`QR pairing failed: ${cause instanceof Error ? cause.message : String(cause)}`];
+  }
+}
+
 async function saveAndUploadProviderKey(
   ctx: ConsoleSessionContext,
   opts: {
@@ -566,17 +716,6 @@ async function saveAndUploadProviderKey(
   const scopeLabel = opts.workspaceId ?? "global";
   const secret = await ctx.promptSecret(`Enter API key for ${opts.provider} (${scopeLabel}, input masked): `);
   if (secret === null || secret.trim().length === 0) return ["Cancelled. No key saved."];
-
-  ctx.saveSecret(`provider:${opts.provider}`, secret);
-  const providers = new Set(ctx.config.auth.providersConfigured);
-  providers.add(opts.provider);
-  const next: ConsoleConfig = {
-    ...ctx.config,
-    auth: { ...ctx.config.auth, providersConfigured: [...providers].toSorted() },
-  };
-  const saved = ctx.saveConfig(next);
-  if (!saved.ok) return [`error: ${saved.error ?? "invalid auth config"}`];
-  ctx.config = next;
 
   const lines: string[] = [];
   if (ctx.config.mode === "remote" && !opts.localOnly && ctx.backend.saveRemoteKey !== undefined) {
@@ -593,6 +732,101 @@ async function saveAndUploadProviderKey(
       ctx.withSpinner !== undefined
         ? await ctx.withSpinner(`Encrypting and storing ${opts.provider} key on Control Plane...`, runUpload)
         : await runUpload();
+    if (!uploaded.ok && isApproverGateError(uploaded.code, uploaded.error)) {
+      const origin = consoleRemoteOrigin(ctx.config);
+      if (origin !== null && ctx.interactive === true) {
+        const write = ctx.writeLine ?? ((line: string) => console.log(line));
+        const bearer = consoleBearerForOrigin(ctx.config, origin);
+        try {
+          const staged = await stageStoreKeyHandoff({
+            controlPlaneUrl: origin,
+            bearerToken: bearer,
+            workspace: opts.workspaceId,
+            provider: opts.provider,
+            label: opts.label,
+            secret: secret.trim(),
+            monthlyBudgetUsd: opts.monthlyBudgetUsd,
+            fetchFn: ctx.handoffFetch,
+          });
+          const qr = tryRenderQrTerminal(staged.approveUrl, { maxColumns: process.stdout.columns });
+          write("");
+          if (qr.ok) {
+            write(qr.rendered);
+            write("");
+          }
+          const fp = readHandoffMetaString(staged.meta, "secretSha256Prefix");
+          const len = readHandoffMetaNumber(staged.meta, "secretLength");
+          write("  Approver device required. Confirm via QR:");
+          write(`  Vault target: ${opts.provider}/${opts.label} (${scopeLabel})`);
+          write(`  Verify code:  ${staged.verifyCode}`);
+          write(`  Fingerprint:  hmac:${fp} (${String(len)} chars)`);
+          write(`  Approve URL:  ${staged.approveUrl}`);
+          write("Scan on your approver phone and hold 1 second to store (expires in 5 min)...");
+
+          const claimed = await waitForHandoffResult({
+            controlPlaneUrl: origin,
+            bearerToken: bearer,
+            handoffId: staged.id,
+            claimSecret: staged.claimSecret,
+            expiresAt: staged.expiresAt,
+            pollIntervalMs: ctx.handoffPollIntervalMs,
+            fetchFn: ctx.handoffFetch,
+          });
+          if (claimed.status !== "approved") {
+            return [
+              claimed.status === "denied"
+                ? "Credential handoff was denied on approver device. Nothing stored."
+                : "Credential handoff expired or cancelled. Nothing stored.",
+            ];
+          }
+          ctx.saveSecret(`provider:${opts.provider}`, secret);
+          const providers = new Set(ctx.config.auth.providersConfigured);
+          providers.add(opts.provider);
+          const next: ConsoleConfig = {
+            ...ctx.config,
+            auth: { ...ctx.config.auth, providersConfigured: [...providers].toSorted() },
+          };
+          const saved = ctx.saveConfig(next);
+          if (saved.ok) ctx.config = next;
+          lines.push(`Stored ${opts.provider}/${opts.label} (${scopeLabel}) in Control Plane vault via phone QR approval.`);
+          const flow = toInteractiveFlow(ctx);
+          if (flow !== null && ctx.backend.fetchAvailableModels !== undefined) {
+            const wizardLines = await runPostKeyModelWizard(flow, {
+              provider: opts.provider,
+              workspaceId: opts.workspaceId,
+            });
+            lines.push(...wizardLines);
+          }
+          return lines;
+        } catch (cause) {
+          return [
+            `Warning: QR vault handoff failed (${cause instanceof Error ? cause.message : String(cause)}).`,
+            `Run 'darius vault push --provider ${opts.provider} --label ${opts.label}${opts.workspaceId !== null ? ` --workspace ${opts.workspaceId}` : " --global"}' from your shell.`,
+          ];
+        }
+      }
+      const approveLink =
+        origin !== null
+          ? `${origin}/v2/ui/approve?action=store-key&provider=${encodeURIComponent(opts.provider)}&label=${encodeURIComponent(opts.label)}${opts.workspaceId !== null ? `&workspace=${encodeURIComponent(opts.workspaceId)}` : "&scope=global"}`
+          : "/v2/ui/approve";
+      return [
+        `Approver device required (${uploaded.error ?? "approver_device_required"}).`,
+        `Approve on your phone: ${approveLink}`,
+        `Or run: darius vault push --provider ${opts.provider} --label ${opts.label}${opts.workspaceId !== null ? ` --workspace ${opts.workspaceId}` : " --global"}`,
+      ];
+    }
+
+    ctx.saveSecret(`provider:${opts.provider}`, secret);
+    const providers = new Set(ctx.config.auth.providersConfigured);
+    providers.add(opts.provider);
+    const next: ConsoleConfig = {
+      ...ctx.config,
+      auth: { ...ctx.config.auth, providersConfigured: [...providers].toSorted() },
+    };
+    const saved = ctx.saveConfig(next);
+    if (!saved.ok) return [`error: ${saved.error ?? "invalid auth config"}`];
+    ctx.config = next;
+
     if (!uploaded.ok) {
       lines.push(`Saved ${opts.provider} API key in local 0o600 vault.`);
       lines.push(`Warning: failed to upload key to remote Control Plane (${uploaded.error ?? "unknown error"}).`);
@@ -619,6 +853,16 @@ async function saveAndUploadProviderKey(
     return lines;
   }
 
+  ctx.saveSecret(`provider:${opts.provider}`, secret);
+  const providers = new Set(ctx.config.auth.providersConfigured);
+  providers.add(opts.provider);
+  const next: ConsoleConfig = {
+    ...ctx.config,
+    auth: { ...ctx.config.auth, providersConfigured: [...providers].toSorted() },
+  };
+  const saved = ctx.saveConfig(next);
+  if (!saved.ok) return [`error: ${saved.error ?? "invalid auth config"}`];
+  ctx.config = next;
   return [`Saved ${opts.provider} API key in local 0o600 vault.`];
 }
 
@@ -651,10 +895,11 @@ async function handleAuthCommand(args: readonly string[], ctx: ConsoleSessionCon
     const action = await flow.promptSelect({
       title: "Authentication & provider API keys",
       options: [
-        { value: "key", label: "Add or update a provider API key", hint: "Store in Bay vault and pick live models" },
+        { value: "key", label: "Add or update a provider API key", hint: "Store in Bay vault (auto-QR on non-approver hosts)" },
+        { value: "login_qr", label: "Pair this device via QR code", hint: "Scan on approver phone to issue a scoped token" },
         { value: "status", label: "View vaulted keys and auth status" },
         { value: "login_tailnet", label: "Use Tailscale identity auth (tailnet)" },
-        { value: "login_token", label: "Save a scoped Bearer token (token)" },
+        { value: "login_token", label: "Save a scoped Bearer token manually (token)" },
       ],
       filterable: false,
     });
@@ -670,6 +915,7 @@ async function handleAuthCommand(args: readonly string[], ctx: ConsoleSessionCon
         localOnly: false,
       });
     }
+    if (action === "login_qr") return runConsoleQrPair(ctx);
     if (action === "status") return formatAuthStatus(ctx);
     if (action === "login_tailnet") return handleAuthCommand(["login", "tailnet"], ctx);
     if (action === "login_token") return handleAuthCommand(["login", "token"], ctx);
@@ -692,6 +938,9 @@ async function handleAuthCommand(args: readonly string[], ctx: ConsoleSessionCon
 
   if (sub === "login") {
     const mode = args[1]?.toLowerCase() ?? "tailnet";
+    if (mode === "qr") {
+      return runConsoleQrPair(ctx, args[2]);
+    }
     if (mode === "tailnet") {
       const next: ConsoleConfig = {
         ...ctx.config,
@@ -716,7 +965,7 @@ async function handleAuthCommand(args: readonly string[], ctx: ConsoleSessionCon
       ctx.config = next;
       return [`Saved token '${label}' in local 0o600 vault.`];
     }
-    return ["usage: /auth login <tailnet|token> [label]"];
+    return ["usage: /auth login <tailnet|qr|token> [label]"];
   }
 
   if (sub === "key") {
@@ -985,7 +1234,26 @@ async function handleModelCommand(args: readonly string[], ctx: ConsoleSessionCo
       toModel,
       scope: parsed.scope,
     });
-    if (!saved.ok) return [`error: ${saved.error ?? "failed to save model override"}`];
+    if (!saved.ok) {
+      if (isApproverGateError(saved.code, saved.error)) {
+        const origin = consoleRemoteOrigin(ctx.config);
+        if (origin !== null) {
+          const qs = new URLSearchParams({
+            action: "model-override",
+            from: fromModel,
+            to: toModel,
+            scope: parsed.scope,
+          });
+          if (parsed.scope === "workspace") qs.set("workspace", targetWs);
+          const approveUrl = `${origin}/v2/ui/approve?${qs.toString()}`;
+          return [
+            `Approver device required to confirm remap (${fromModel} -> ${toModel}).`,
+            ...buildQrLinkLines("Approve on phone", approveUrl, ctx.interactive === true),
+          ];
+        }
+      }
+      return [`error: ${saved.error ?? "failed to save model override"}`];
+    }
     const scopeText = parsed.scope === "global" ? "global" : targetWs;
     const eventText = saved.trustedEventId === undefined ? "" : ` (event: ${saved.trustedEventId})`;
     const lines = [`Approved trusted remap [${scopeText}]: ${fromModel} -> ${toModel}${eventText}`];
@@ -1014,7 +1282,25 @@ async function handleModelCommand(args: readonly string[], ctx: ConsoleSessionCo
       fromModel,
       scope: parsed.scope,
     });
-    if (!res.ok) return [`error: ${res.error ?? "failed to delete model override"}`];
+    if (!res.ok) {
+      if (isApproverGateError(res.code, res.error)) {
+        const origin = consoleRemoteOrigin(ctx.config);
+        if (origin !== null) {
+          const qs = new URLSearchParams({
+            action: "delete-model-override",
+            from: fromModel,
+            scope: parsed.scope,
+          });
+          if (parsed.scope === "workspace") qs.set("workspace", targetWs);
+          const approveUrl = `${origin}/v2/ui/approve?${qs.toString()}`;
+          return [
+            `Approver device required to remove override '${fromModel}'.`,
+            ...buildQrLinkLines("Approve on phone", approveUrl, ctx.interactive === true),
+          ];
+        }
+      }
+      return [`error: ${res.error ?? "failed to delete model override"}`];
+    }
     const scopeText = parsed.scope === "global" ? "global" : targetWs;
     if (!res.deleted) return [`No model override found for '${fromModel}' [${scopeText}].`];
     return [`Removed model override '${fromModel}' [${scopeText}].`];
@@ -1130,6 +1416,23 @@ async function handleCandlesCommand(args: readonly string[], ctx: ConsoleSession
       action: sub,
       note: note.length === 0 ? null : note,
     });
+    if (isApproverGateError(undefined, res)) {
+      const origin = consoleRemoteOrigin(ctx.config);
+      if (origin !== null) {
+        // Keep Candle ruling notes out of QR URLs so private or long notes never enter URLs.
+        const qs = new URLSearchParams({
+          action: "candle",
+          workspace: ws,
+          key,
+          decision: sub,
+        });
+        const approveUrl = `${origin}/v2/ui/approve?${qs.toString()}`;
+        return [
+          `Approver device required to ${sub} Candle '${key}' (${ws}).`,
+          ...buildQrLinkLines("Approve on phone", approveUrl, ctx.interactive === true),
+        ];
+      }
+    }
     return [res];
   }
   return ["usage: /candles [list | answer <ws> <key> <note> | accept <ws> <key> | out <ws> <key>]"];

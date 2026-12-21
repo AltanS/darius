@@ -7,7 +7,7 @@ This guide describes the generic deployment contract for running the darius v2 C
 - Declare `[needs.postgres]` in `bay.toml` to provision an isolated PostgreSQL 17 database and user with nightly backups. Bay injects `DATABASE_URL` into the container.
 - For point-in-time recovery on a dedicated database, Bay also supports `[services.postgres.backup] pitr = "7d"`.
 - Declare `release = "bun src/v2/migrate.ts"` in `bay.toml`. Bay runs the release command once in a one-shot container of the new image before swapping traffic. A non-zero exit keeps the previous container serving.
-- All schema migrations live under `sql/v2/` (`001_initial.sql` through `006_job_instructions.sql`). `applyMigrations` tracks SHA-256 digests in `schema_migrations` and refuses altered historical migrations. `src/v2/main.ts` also applies pending migrations idempotently on boot when `DATABASE_URL` is set.
+- All schema migrations live under `sql/v2/` (`001_initial.sql` through `008_handoff_hardening.sql`). `applyMigrations` tracks SHA-256 digests in `schema_migrations` and refuses altered historical migrations. `src/v2/main.ts` also applies pending migrations idempotently on boot when `DATABASE_URL` is set.
 
 ## 2. Environment variables and secrets
 
@@ -54,17 +54,24 @@ Worker environment variables (`src/v2/worker/main.ts`):
 
 Machine Workers execute Task Djinn turns through the Control Plane LLM proxy (`POST /v2/worker/llm-step`, zero raw provider keys on workers), advertise discovered local repositories for per-worker repo-affinity routing (`004_worker_repos.sql`), load job `skillPath` files safely from the checked-out worktree (including `.claude/skills/...`, blocking `.git` and `.env*`), bind `X-Tailnet-Device` WebSockets to the authenticated device name, and support sealed `http_fetch` (with optional `extractText` and full-body `contains` checks), `light_candle`, and human-approved `propose_external_write` intents executed single-use on Bay.
 
-## 5. Connecting `darius console`
+## 5. Connecting `darius console`, QR pairing, and vault uploads
 
-Keys, trusted model overrides, and workspaces live globally on the Control Plane. Point any operator machine at it once (saved in local `v2-console.json`):
+Keys, paired device tokens, trusted model overrides, and workspaces live globally on the Control Plane. Point any operator machine at it once, or pair via one-scan QR approval from your approver phone:
 
 ```bash
+# Option A: Pair a device and store a scoped read/order token automatically (0600 v2-secrets.json)
+darius pair --url https://darius.example.internal
+
+# Option B: Use Tailscale identity directly
 darius console --exec "/db remote https://darius.example.internal"
 darius console --exec "/auth login tailnet"
 darius console status
+
+# Stage an encrypted secret (API key or approved-write token) and confirm with one phone QR scan
+darius vault push --workspace acme-web --label cms-publish --file ~/.tool/config.json --json-path environments.prod.apiKey
 ```
 
-Then open interactive `darius console`, run `/auth` to store provider keys in the Control Plane vault and choose live models, and inspect `/workers` or `/model`.
+Paired tokens default to 90 days (`--ttl-days 1..365`), never hold `approve` scope, and can be inspected or revoked immediately from `/v2/ui/settings/models` (`GET /v2/tokens`, `DELETE /v2/tokens/:id`). Inside interactive `darius console`, `/auth login qr`, `/auth key`, `/model remap`, and `/candles` automatically present terminal QR handoffs or `/v2/ui/approve` links whenever run from a non-approver host.
 
 CLI environment variables for `darius mcp` and one-way tracker pushes (`darius v2 push-tracker`):
 

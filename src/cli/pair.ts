@@ -29,14 +29,15 @@ import {
   waitForHandoffResult,
 } from "../v2/handoff-client.ts";
 import { resolveControlPlaneConnection } from "../v2/mcp/origin.ts";
-import { renderQrTerminal } from "../v2/qr.ts";
+import { tryRenderQrTerminal } from "../v2/qr.ts";
 import { UsageError, type Command, type ParsedArgs } from "./registry.ts";
 
 const USAGE = [
-  "usage: darius pair [--url <url>] [--name <device>] [--scope read|order] [--workspace <slug>] [--no-wait] [--json]",
+  "usage: darius pair [--url <url>] [--name <device>] [--scope read|order] [--workspace <slug>] [--ttl-days <1..365>] [--json]",
   "",
   "Pair this device with your darius v2 Control Plane via a 1-scan phone QR approval.",
-  "Mints a scoped read/order API token (never approve) and writes v2-console.json + 0600 v2-secrets.json.",
+  "Generates a scoped read/order API token locally (never approve, raw token never crosses the wire),",
+  "activates its hash on confirmation, and writes v2-console.json + 0600 v2-secrets.json.",
 ].join("\n");
 
 export interface ExecutePairOptions {
@@ -44,12 +45,13 @@ export interface ExecutePairOptions {
   readonly name?: string;
   readonly scope?: string;
   readonly workspace?: string;
-  readonly noWait?: boolean;
+  readonly ttlDays?: number;
   readonly json?: boolean;
   readonly fetchFn?: typeof fetch;
   readonly pollIntervalMs?: number;
   readonly signal?: AbortSignal;
   readonly writeOut?: (text: string) => void;
+  readonly writeErr?: (text: string) => void;
 }
 
 export interface ExecutePairOutcome {
@@ -86,6 +88,7 @@ function defaultDeviceName(): string {
 
 export async function executePair(opts: ExecutePairOptions): Promise<ExecutePairOutcome> {
   const writeOut = opts.writeOut ?? ((text: string) => console.log(text));
+  const writeErr = opts.writeErr ?? ((text: string) => process.stderr.write(`${text}\n`));
   const rawScope = (opts.scope ?? "order").trim().toLowerCase();
   if (rawScope === "approve") {
     throw new UsageError("paired device tokens are strictly limited to 'read' or 'order' scope (never 'approve')");
@@ -100,6 +103,11 @@ export async function executePair(opts: ExecutePairOptions): Promise<ExecutePair
     throw new UsageError("--name must be 1 to 64 characters");
   }
 
+  const ttlDays = opts.ttlDays ?? 90;
+  if (!Number.isInteger(ttlDays) || ttlDays < 1 || ttlDays > 365) {
+    throw new UsageError("--ttl-days must be an integer between 1 and 365");
+  }
+
   const conn = resolveControlPlaneConnection({ urlOverride: opts.url ?? null });
   if (conn.controlPlaneUrl === null) {
     throw new UsageError(
@@ -108,39 +116,69 @@ export async function executePair(opts: ExecutePairOptions): Promise<ExecutePair
   }
   const controlPlaneUrl = conn.controlPlaneUrl;
 
+  // If a previously stored console token was revoked or downgraded to read-only,
+  // retry once without the Bearer header so Tailscale device identity can re-pair.
+  let activeBearerToken: string | null = conn.bearerToken;
   let staged;
   try {
     staged = await stagePairDeviceHandoff({
       controlPlaneUrl,
-      bearerToken: conn.bearerToken,
+      bearerToken: activeBearerToken,
       deviceName,
       scope,
       workspace: opts.workspace?.trim() || null,
+      ttlDays,
       fetchFn: opts.fetchFn,
     });
   } catch (cause) {
-    const msg = cause instanceof HandoffHttpError ? cause.message : errorMessage(cause);
-    return { exitCode: 1, status: "error", error: msg };
+    if (
+      cause instanceof HandoffHttpError &&
+      (cause.status === 401 || cause.status === 403) &&
+      conn.tokenSource === "console_secret" &&
+      activeBearerToken !== null
+    ) {
+      activeBearerToken = null;
+      try {
+        staged = await stagePairDeviceHandoff({
+          controlPlaneUrl,
+          bearerToken: null,
+          deviceName,
+          scope,
+          workspace: opts.workspace?.trim() || null,
+          ttlDays,
+          fetchFn: opts.fetchFn,
+        });
+      } catch (retryCause) {
+        const msg = retryCause instanceof HandoffHttpError ? retryCause.message : errorMessage(retryCause);
+        return { exitCode: 1, status: "error", error: msg };
+      }
+    } else {
+      const msg = cause instanceof HandoffHttpError ? cause.message : errorMessage(cause);
+      return { exitCode: 1, status: "error", error: msg };
+    }
   }
 
-  if (opts.noWait === true) {
-    return {
-      exitCode: 0,
-      status: "pending",
-      handoffId: staged.id,
-      verifyCode: staged.verifyCode,
-      approveUrl: staged.approveUrl,
-      deviceName,
-      scope,
-      workspaceId: staged.workspaceId,
-    };
-  }
-
-  if (opts.json !== true) {
+  if (opts.json === true) {
+    writeErr(
+      JSON.stringify({
+        event: "handoff_staged",
+        handoffId: staged.id,
+        verifyCode: staged.verifyCode,
+        approveUrl: staged.approveUrl,
+        expiresAt: staged.expiresAt,
+      }),
+    );
+  } else {
+    const qr = tryRenderQrTerminal(staged.approveUrl, { maxColumns: process.stdout.columns });
     writeOut("");
-    writeOut(renderQrTerminal(staged.approveUrl));
-    writeOut("");
-    writeOut(`  Pair device:  ${deviceName} (scope: ${scope}${staged.workspaceId !== null ? `, workspace: ${staged.workspaceId}` : ", fleet-wide"})`);
+    if (qr.ok) {
+      writeOut(qr.rendered);
+      writeOut("");
+    } else if (qr.reason === "terminal_too_narrow") {
+      writeOut(`  (Terminal is narrower than ${String(qr.requiredColumns ?? 45)} columns; open the URL below on your approver phone.)`);
+      writeOut("");
+    }
+    writeOut(`  Pair device:  ${deviceName} (scope: ${scope}, expires in ${String(ttlDays)}d${staged.workspaceId !== null ? `, workspace: ${staged.workspaceId}` : ", fleet-wide"})`);
     writeOut(`  Verify code:  ${staged.verifyCode}`);
     writeOut(`  Approve URL:  ${staged.approveUrl}`);
     writeOut("");
@@ -151,7 +189,7 @@ export async function executePair(opts: ExecutePairOptions): Promise<ExecutePair
   try {
     claimResult = await waitForHandoffResult({
       controlPlaneUrl,
-      bearerToken: conn.bearerToken,
+      bearerToken: activeBearerToken,
       handoffId: staged.id,
       claimSecret: staged.claimSecret,
       expiresAt: staged.expiresAt,
@@ -217,6 +255,16 @@ export async function executePair(opts: ExecutePairOptions): Promise<ExecutePair
     };
   }
 
+  const finalToken = claimResult.token ?? staged.clientToken;
+  if (finalToken === undefined || finalToken.length === 0) {
+    return {
+      exitCode: 1,
+      status: "error",
+      handoffId: staged.id,
+      error: "paired token missing from claim response",
+    };
+  }
+
   const existingCfg = loadConsoleConfig();
   const savedCfg = saveConsoleConfig({
     ...existingCfg,
@@ -235,7 +283,7 @@ export async function executePair(opts: ExecutePairOptions): Promise<ExecutePair
   if (!savedCfg.ok) {
     return { exitCode: 1, status: "error", handoffId: staged.id, error: savedCfg.error };
   }
-  saveConsoleSecret("control_plane_token", claimResult.token);
+  saveConsoleSecret("control_plane_token", finalToken);
 
   return {
     exitCode: 0,
@@ -251,12 +299,20 @@ export async function executePair(opts: ExecutePairOptions): Promise<ExecutePair
   };
 }
 
+function parseTtlDaysFlag(raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined;
+  if (!/^\d+$/u.test(raw.trim())) throw new UsageError("--ttl-days must be an integer between 1 and 365");
+  const n = Number(raw.trim());
+  if (!Number.isInteger(n) || n < 1 || n > 365) throw new UsageError("--ttl-days must be an integer between 1 and 365");
+  return n;
+}
+
 export const pairCommand: Command = {
   name: "pair",
   summary: "Pair this device with a darius v2 Control Plane via one-scan phone QR approval",
-  usage: "pair [--url <url>] [--name <device>] [--scope read|order] [--workspace <slug>] [--no-wait] [--json]",
+  usage: "pair [--url <url>] [--name <device>] [--scope read|order] [--workspace <slug>] [--ttl-days <1..365>] [--json]",
   help: USAGE,
-  flags: ["url", "name", "scope", "workspace", "no-wait"],
+  flags: ["url", "name", "scope", "workspace", "ttl-days"],
   async run(args: ParsedArgs): Promise<number> {
     if (isEnvSet("DARIUS_RUN") || isEnvSet("DARIUS_RUN_POLICY") || isInsideMask()) {
       const msg = "darius pair is disabled inside unattended runs and sandboxes";
@@ -278,7 +334,7 @@ export const pairCommand: Command = {
         name: stringFlag(args, "name"),
         scope: stringFlag(args, "scope"),
         workspace: stringFlag(args, "workspace"),
-        noWait: args.flags["no-wait"] === true,
+        ttlDays: parseTtlDaysFlag(stringFlag(args, "ttl-days")),
         json: args.json,
         signal: controller.signal,
       });
@@ -302,13 +358,6 @@ export const pairCommand: Command = {
         return outcome.exitCode;
       }
 
-      if (outcome.status === "pending" && outcome.approveUrl !== undefined && outcome.verifyCode !== undefined) {
-        console.log(renderQrTerminal(outcome.approveUrl));
-        console.log(`Verify code: ${outcome.verifyCode}`);
-        console.log(`Approve URL: ${outcome.approveUrl}`);
-        return 0;
-      }
-
       if (outcome.status === "approved") {
         console.log(
           `✓ Paired '${outcome.deviceName ?? "device"}' (scope: ${outcome.scope ?? "order"}). Saved token to ${outcome.secretsPath ?? "v2-secrets.json"} (0600) and config to ${outcome.configPath ?? "v2-console.json"}.`,
@@ -317,7 +366,7 @@ export const pairCommand: Command = {
       }
 
       if (outcome.status === "cancelled") {
-        console.log("! Cancelled; no local token was written.");
+        console.log("! Cancelled; pending pairing request cancelled and no local token was written.");
         return 130;
       }
 

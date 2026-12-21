@@ -10,15 +10,23 @@ export interface QrMatrix {
 }
 
 export interface RenderQrTerminalOptions {
-  /** Quiet zone width in modules on every side (default 2). */
+  /** Quiet zone width in modules on every side (default 2 for monochrome, 4 in tryRenderQrTerminal). */
   readonly quietZone?: number;
   /**
-   * When true (default), renders light modules with foreground blocks and dark
-   * modules with spaces so dark terminals display a bright white quiet zone
-   * with dark QR dots that phone cameras scan immediately.
+   * When true (default for monochrome mode), renders light modules with foreground
+   * blocks and dark modules with spaces for dark terminals. Ignored when `color: true`.
    */
   readonly invert?: boolean;
+  /**
+   * When true, wraps each row in explicit ANSI black-on-white (`\x1b[30;47m...\x1b[0m`)
+   * so both light and dark terminal themes display crisp black modules on a white quiet zone.
+   */
+  readonly color?: boolean;
 }
+
+export type TryRenderQrResult =
+  | { readonly ok: true; readonly rendered: string; readonly width: number; readonly quietZone: number }
+  | { readonly ok: false; readonly reason: "payload_too_long" | "terminal_too_narrow"; readonly requiredColumns?: number };
 
 interface VersionSpecM {
   readonly version: number;
@@ -506,35 +514,85 @@ export function encodeQrMatrix(text: string): QrMatrix {
   return { version: spec.version, size, modules: bestModules };
 }
 
-/** Render a UTF-8 string as a compact, camera-scannable Unicode half-block terminal QR code. */
-export function renderQrTerminal(text: string, opts?: RenderQrTerminalOptions): string {
-  const matrix = encodeQrMatrix(text);
-  const quiet = Math.max(1, opts?.quietZone ?? 2);
-  const invert = opts?.invert !== false;
-  const total = matrix.size + quiet * 2;
+const ANSI_BLACK_ON_WHITE = "\x1b[30;47m";
+const ANSI_RESET = "\x1b[0m";
 
-  const isForeground = (r: number, c: number): boolean => {
+function renderMatrixLines(matrix: QrMatrix, quiet: number, invert: boolean, color: boolean): string {
+  const total = matrix.size + quiet * 2;
+  const isFg = (r: number, c: number): boolean => {
     const mr = r - quiet;
     const mc = c - quiet;
     const dark =
       mr >= 0 && mr < matrix.size && mc >= 0 && mc < matrix.size
         ? matrix.modules[mr]?.[mc] === true
         : false;
+    if (color) return dark;
     return invert ? !dark : dark;
   };
+  const padFg = color ? false : invert;
 
   const lines: string[] = [];
   for (let r = 0; r < total; r += 2) {
-    let line = "";
+    let line = color ? ANSI_BLACK_ON_WHITE : "";
     for (let c = 0; c < total; c += 1) {
-      const top = isForeground(r, c);
-      const bottom = r + 1 < total ? isForeground(r + 1, c) : invert;
+      const top = isFg(r, c);
+      const bottom = r + 1 < total ? isFg(r + 1, c) : padFg;
       if (top && bottom) line += "█";
       else if (top && !bottom) line += "▀";
       else if (!top && bottom) line += "▄";
       else line += " ";
     }
+    if (color) line += ANSI_RESET;
     lines.push(line);
   }
   return lines.join("\n");
+}
+
+/** Render a UTF-8 string as a compact, camera-scannable Unicode half-block terminal QR code. */
+export function renderQrTerminal(text: string, opts?: RenderQrTerminalOptions): string {
+  const matrix = encodeQrMatrix(text);
+  const quiet = Math.max(1, opts?.quietZone ?? 2);
+  const invert = opts?.invert !== false;
+  const color = opts?.color === true;
+  return renderMatrixLines(matrix, quiet, invert, color);
+}
+
+/**
+ * Width-aware, light/dark-theme-safe terminal QR renderer.
+ * Uses a 4-module ISO/IEC 18004 quiet zone when terminal columns allow (falling back to 2),
+ * uses explicit ANSI black-on-white unless `NO_COLOR` is set or `color: false`, and returns
+ * a structured refusal instead of throwing when the pane is too narrow or URL exceeds 213 bytes.
+ */
+export function tryRenderQrTerminal(
+  text: string,
+  opts?: { readonly maxColumns?: number; readonly color?: boolean },
+): TryRenderQrResult {
+  let matrix: QrMatrix;
+  try {
+    matrix = encodeQrMatrix(text);
+  } catch {
+    return { ok: false, reason: "payload_too_long" };
+  }
+
+  const maxCols = opts?.maxColumns;
+  let quietZone = 4;
+  if (maxCols !== undefined && maxCols > 0) {
+    if (maxCols >= matrix.size + 8) {
+      quietZone = 4;
+    } else if (maxCols >= matrix.size + 4) {
+      quietZone = 2;
+    } else {
+      return { ok: false, reason: "terminal_too_narrow", requiredColumns: matrix.size + 4 };
+    }
+  }
+
+  const noColor = process.env.NO_COLOR !== undefined && process.env.NO_COLOR !== "";
+  const color = opts?.color ?? !noColor;
+  const rendered = renderMatrixLines(matrix, quietZone, true, color);
+  return {
+    ok: true,
+    rendered,
+    width: matrix.size + quietZone * 2,
+    quietZone,
+  };
 }

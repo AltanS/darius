@@ -19,15 +19,15 @@ import { isInsideMask } from "../core/sandbox.ts";
 import { errorMessage } from "../runtime.ts";
 import {
   extractJsonPathSecret,
-  extractJsonPrefixSecret,
   HandoffHttpError,
+  matchJsonPrefixSecret,
   readHandoffMetaNumber,
   readHandoffMetaString,
   stageStoreKeyHandoff,
   waitForHandoffResult,
 } from "../v2/handoff-client.ts";
 import { resolveControlPlaneConnection } from "../v2/mcp/origin.ts";
-import { renderQrTerminal } from "../v2/qr.ts";
+import { tryRenderQrTerminal } from "../v2/qr.ts";
 import { looksLikeKey, promptHidden } from "./key.ts";
 import { UsageError, type Command, type ParsedArgs } from "./registry.ts";
 
@@ -61,6 +61,7 @@ export interface ExecuteVaultPushOptions {
   readonly pollIntervalMs?: number;
   readonly signal?: AbortSignal;
   readonly writeOut?: (text: string) => void;
+  readonly writeErr?: (text: string) => void;
 }
 
 export interface ExecuteVaultPushOutcome {
@@ -155,11 +156,16 @@ function extractSecretFromContent(
   if (jsonPrefix !== undefined) {
     const prefix = jsonPrefix.trim();
     if (prefix.length === 0) throw new UsageError("--json-prefix must not be empty");
-    const found = extractJsonPrefixSecret(rawContent, prefix);
-    if (found === null) {
+    const matched = matchJsonPrefixSecret(rawContent, prefix);
+    if (matched.status === "ambiguous") {
+      throw new UsageError(
+        `found ${String(matched.count)} distinct JSON values starting with '${prefix}' in ${sourceName}; pass --json-path <a.b.c> to select the exact key`,
+      );
+    }
+    if (matched.status === "none") {
       throw new UsageError(`no JSON string starting with '${prefix}' was found in ${sourceName}`);
     }
-    return found;
+    return matched.value;
   }
 
   const lines = rawContent
@@ -208,6 +214,7 @@ async function resolveVaultSecret(opts: ExecuteVaultPushOptions): Promise<string
 
 export async function executeVaultPush(opts: ExecuteVaultPushOptions): Promise<ExecuteVaultPushOutcome> {
   const writeOut = opts.writeOut ?? ((text: string) => console.log(text));
+  const writeErr = opts.writeErr ?? ((text: string) => process.stderr.write(`${text}\n`));
   const label = opts.label.trim();
   if (label.length === 0) {
     throw new UsageError("--label <name> is required");
@@ -270,13 +277,29 @@ export async function executeVaultPush(opts: ExecuteVaultPushOptions): Promise<E
     };
   }
 
-  if (opts.json !== true) {
+  if (opts.json === true) {
+    writeErr(
+      JSON.stringify({
+        event: "handoff_staged",
+        handoffId: staged.id,
+        verifyCode: staged.verifyCode,
+        approveUrl: staged.approveUrl,
+        expiresAt: staged.expiresAt,
+      }),
+    );
+  } else {
+    const qr = tryRenderQrTerminal(staged.approveUrl, { maxColumns: process.stdout.columns });
     writeOut("");
-    writeOut(renderQrTerminal(staged.approveUrl));
-    writeOut("");
+    if (qr.ok) {
+      writeOut(qr.rendered);
+      writeOut("");
+    } else if (qr.reason === "terminal_too_narrow") {
+      writeOut(`  (Terminal is narrower than ${String(qr.requiredColumns ?? 45)} columns; open the URL below on your approver phone.)`);
+      writeOut("");
+    }
     writeOut(`  Vault target: ${provider}/${label} (${scopeText})`);
     writeOut(`  Verify code:  ${staged.verifyCode}`);
-    writeOut(`  Fingerprint:  sha256:${shaPrefix} (${String(secretLen)} chars)`);
+    writeOut(`  Fingerprint:  hmac:${shaPrefix} (${String(secretLen)} chars)`);
     writeOut(`  Approve URL:  ${staged.approveUrl}`);
     writeOut("");
     writeOut("Scan the QR code on your approver phone and hold 1 second to confirm (expires in 5 min)...");
@@ -437,7 +460,8 @@ export const vaultCommand: Command = {
       }
 
       if (outcome.status === "pending" && outcome.approveUrl !== undefined && outcome.verifyCode !== undefined) {
-        console.log(renderQrTerminal(outcome.approveUrl));
+        const qr = tryRenderQrTerminal(outcome.approveUrl, { maxColumns: process.stdout.columns });
+        if (qr.ok) console.log(qr.rendered);
         console.log(`Verify code: ${outcome.verifyCode}`);
         console.log(`Approve URL: ${outcome.approveUrl}`);
         return 0;

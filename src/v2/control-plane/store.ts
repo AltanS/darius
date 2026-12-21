@@ -236,7 +236,18 @@ export interface ApiTokenRecord {
   readonly scope: TokenScope;
   readonly isHuman: boolean;
   readonly workspaceId: string | null;
+  readonly expiresAt?: string | null;
   readonly revokedAt: string | null;
+  readonly createdAt?: string | null;
+}
+
+export interface OperatorAuditRecord {
+  readonly id: string;
+  readonly ruling: string;
+  readonly actorId: string;
+  readonly workspaceId: string | null;
+  readonly payload: JsonRecord;
+  readonly createdAt: string;
 }
 
 export interface EncryptedWorkspaceKeyRecord {
@@ -461,7 +472,9 @@ export interface ControlPlaneStore {
   listHandoffs(status?: HandoffStatus): readonly ApprovalHandoffRecord[];
   resolveHandoffOnce(id: string, patch: ResolveHandoffPatch): ApprovalHandoffRecord | null;
   claimHandoffOnce(id: string, claimedAt: string): ApprovalHandoffRecord | null;
+  cancelHandoffOnce(id: string, cancelledAt: string): ApprovalHandoffRecord | null;
   purgeExpiredHandoffs(nowIso: string): number;
+  pruneTerminalHandoffs(olderThanIso: string): number;
 
   appendJournalEntry(entry: RunJournalRecord): RunJournalRecord;
   listJournalEntries(runId: string, attempt?: number): readonly RunJournalRecord[];
@@ -476,6 +489,11 @@ export interface ControlPlaneStore {
 
   addApiToken(token: ApiTokenRecord): ApiTokenRecord;
   findApiTokenByHash(hash: string): ApiTokenRecord | null;
+  listApiTokens(): readonly ApiTokenRecord[];
+  revokeApiToken(id: string, revokedAt: string): ApiTokenRecord | null;
+
+  appendGlobalAudit(record: OperatorAuditRecord): OperatorAuditRecord;
+  listGlobalAudits(): readonly OperatorAuditRecord[];
 
   upsertWorkspaceKey(record: EncryptedWorkspaceKeyRecord): EncryptedWorkspaceKeyRecord;
   listWorkspaceKeys(workspaceId?: string | null): readonly EncryptedWorkspaceKeyRecord[];
@@ -543,6 +561,7 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
   private readonly approvals = new Map<string, ApprovalRecord>();
   private readonly handoffs = new Map<string, ApprovalHandoffRecord>();
   private readonly tokensByHash = new Map<string, ApiTokenRecord>();
+  private readonly globalAudits: OperatorAuditRecord[] = [];
   private readonly keys = new Map<string, EncryptedWorkspaceKeyRecord>();
   private readonly modelOverrides = new Map<string, ModelOverrideRecord>();
   private readonly mcpEdges = new Map<string, WorkspaceEventEdge>();
@@ -830,6 +849,21 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
     };
   }
 
+  cancelHandoffOnce(id: string, cancelledAt: string): ApprovalHandoffRecord | null {
+    const existing = this.handoffs.get(id);
+    if (existing === undefined || existing.status !== "pending") return null;
+    const cancelled: ApprovalHandoffRecord = {
+      ...existing,
+      status: "expired",
+      resolvedAt: cancelledAt,
+      stagedCiphertextHex: null,
+      stagedNonceHex: null,
+      stagedTagHex: null,
+    };
+    this.handoffs.set(id, cancelled);
+    return cancelled;
+  }
+
   purgeExpiredHandoffs(nowIso: string): number {
     const nowMs = Date.parse(nowIso);
     let count = 0;
@@ -847,6 +881,22 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
       }
     }
     return count;
+  }
+
+  pruneTerminalHandoffs(olderThanIso: string): number {
+    const cutoffMs = Date.parse(olderThanIso);
+    if (!Number.isFinite(cutoffMs)) return 0;
+    let deleted = 0;
+    for (const [id, rec] of this.handoffs.entries()) {
+      if (rec.status === "claimed" || rec.status === "denied" || rec.status === "expired") {
+        const createdMs = Date.parse(rec.createdAt);
+        if (Number.isFinite(createdMs) && createdMs < cutoffMs) {
+          this.handoffs.delete(id);
+          deleted += 1;
+        }
+      }
+    }
+    return deleted;
   }
 
   appendJournalEntry(entry: RunJournalRecord): RunJournalRecord {
@@ -900,12 +950,39 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
     if (token.scope === "approve" && !token.isHuman) {
       throw new Error("approve scope tokens must belong to a verified human operator");
     }
+    if (this.tokensByHash.has(token.tokenHash)) {
+      throw new Error("API token hash already exists");
+    }
     this.tokensByHash.set(token.tokenHash, token);
     return token;
   }
 
   findApiTokenByHash(hash: string): ApiTokenRecord | null {
     return this.tokensByHash.get(hash) ?? null;
+  }
+
+  listApiTokens(): readonly ApiTokenRecord[] {
+    return [...this.tokensByHash.values()];
+  }
+
+  revokeApiToken(id: string, revokedAt: string): ApiTokenRecord | null {
+    for (const [hash, rec] of this.tokensByHash.entries()) {
+      if (rec.id !== id) continue;
+      if (rec.revokedAt !== null) return null;
+      const updated: ApiTokenRecord = { ...rec, revokedAt };
+      this.tokensByHash.set(hash, updated);
+      return updated;
+    }
+    return null;
+  }
+
+  appendGlobalAudit(record: OperatorAuditRecord): OperatorAuditRecord {
+    this.globalAudits.push(record);
+    return record;
+  }
+
+  listGlobalAudits(): readonly OperatorAuditRecord[] {
+    return [...this.globalAudits];
   }
 
   upsertWorkspaceKey(record: EncryptedWorkspaceKeyRecord): EncryptedWorkspaceKeyRecord {

@@ -36,6 +36,7 @@ import { workspaceSlugProblem } from "../v2/contracts/api.ts";
 import { isFiniteNumber, isJsonRecord, isString, parseJsonRecord } from "../v2/contracts/json.ts";
 import type { TrackerBatchResult } from "../v2/control-plane/store.ts";
 import { resolveControlPlaneConnection } from "../v2/mcp/origin.ts";
+import { tryRenderQrTerminal } from "../v2/qr.ts";
 import {
   ApproverDeviceRequiredError,
   collectTrackerTreePayload,
@@ -446,11 +447,12 @@ export async function executeV2PushTracker(
 async function runPushTracker(args: ParsedArgs): Promise<number> {
   if (args.positional.length > 1) throw new UsageError(USAGE);
 
+  const allProjects = args.flags["all-projects"] === true;
   const outcome = await executeV2PushTracker({
     cwd: process.cwd(),
     project: stringFlag(args, "project"),
     asSlug: stringFlag(args, "as"),
-    allProjects: args.flags["all-projects"] === true,
+    allProjects,
     dryRun: args.flags["dry-run"] === true,
     url: stringFlag(args, "url"),
   });
@@ -467,14 +469,39 @@ async function runPushTracker(args: ParsedArgs): Promise<number> {
   for (const item of outcome.output.results) {
     console.log(formatResultLine(item));
   }
+  const singleAdopt = !allProjects && outcome.passkeyNotes.length + outcome.approverNotes.length === 1;
   for (const details of outcome.passkeyNotes) {
     for (const line of formatPasskeyGuidance(details)) {
       console.error(line);
+    }
+    if (singleAdopt && process.stderr.isTTY === true) {
+      const approveAdoptUrl = details.adoptUrl.replace(
+        /\/v2\/ui\?adopt=/u,
+        "/v2/ui/approve?action=adopt-workspace&slug=",
+      );
+      const qr = tryRenderQrTerminal(approveAdoptUrl, { maxColumns: process.stderr.columns });
+      if (qr.ok) {
+        console.error("");
+        console.error(qr.rendered);
+        console.error(`  Phone approve link: ${approveAdoptUrl}`);
+      }
     }
   }
   for (const details of outcome.approverNotes) {
     for (const line of formatApproverGuidance(details)) {
       console.error(line);
+    }
+    if (singleAdopt && process.stderr.isTTY === true) {
+      const approveAdoptUrl = details.adoptUrl.replace(
+        /\/v2\/ui\?adopt=/u,
+        "/v2/ui/approve?action=adopt-workspace&slug=",
+      );
+      const qr = tryRenderQrTerminal(approveAdoptUrl, { maxColumns: process.stderr.columns });
+      if (qr.ok) {
+        console.error("");
+        console.error(qr.rendered);
+        console.error(`  Phone approve link: ${approveAdoptUrl}`);
+      }
     }
   }
   for (const failure of outcome.output.errors) {

@@ -81,6 +81,12 @@ export function authenticateRequest(
     if (record === null || record.revokedAt !== null) {
       return { ok: false, status: 401, error: "invalid or revoked token" };
     }
+    if (record.expiresAt !== undefined && record.expiresAt !== null) {
+      const expMs = Date.parse(record.expiresAt);
+      if (Number.isFinite(expMs) && expMs <= Date.now()) {
+        return { ok: false, status: 401, error: "token expired" };
+      }
+    }
     if (record.scope === "approve" && !record.isHuman) {
       return { ok: false, status: 403, error: "approve scope is human-only" };
     }

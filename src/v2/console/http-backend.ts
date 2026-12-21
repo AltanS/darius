@@ -15,7 +15,8 @@ import {
   readStringArray,
 } from "../contracts/json.ts";
 import { errorMessage } from "../../runtime.ts";
-import { readConsoleSecret } from "./config-store.ts";
+import { tryNormalizeOrigin } from "../mcp/origin.ts";
+import { loadConsoleConfig, readConsoleSecret } from "./config-store.ts";
 
 export interface RemoteWorkspaceSummary {
   readonly id: string;
@@ -69,6 +70,7 @@ export interface SaveRemoteKeyOutput {
   readonly provider?: string;
   readonly label?: string;
   readonly closedCandles?: readonly string[];
+  readonly code?: string;
   readonly error?: string;
 }
 
@@ -154,6 +156,7 @@ export interface SaveRemoteModelOverrideOutput {
   readonly override?: RemoteModelOverrideSummary;
   readonly trustedEventId?: string;
   readonly closedCandleKey?: string | null;
+  readonly code?: string;
   readonly error?: string;
 }
 
@@ -166,6 +169,7 @@ export interface DeleteRemoteModelOverrideInput {
 export interface DeleteRemoteModelOverrideOutput {
   readonly ok: boolean;
   readonly deleted: boolean;
+  readonly code?: string;
   readonly error?: string;
 }
 
@@ -246,10 +250,22 @@ function remoteBase(cfg: ConsoleConfig): string | null {
 function buildHeaders(cfg: ConsoleConfig): Headers {
   const headers = new Headers({ "content-type": "application/json" });
   if (cfg.auth.mode === "token") {
-    const token = readConsoleSecret("control_plane_token");
-    if (token !== null) headers.set("authorization", `Bearer ${token}`);
+    const targetOrigin = tryNormalizeOrigin(cfg.db.remoteUrl);
+    const savedOrigin = tryNormalizeOrigin(loadConsoleConfig().db.remoteUrl);
+    if (targetOrigin !== null && (savedOrigin === null || savedOrigin === targetOrigin)) {
+      const token = readConsoleSecret("control_plane_token");
+      if (token !== null) headers.set("authorization", `Bearer ${token}`);
+    }
   }
   return headers;
+}
+
+function extractApiErrorCode(text: string): string | undefined {
+  const parsed = parseJsonRecord(text);
+  if (parsed.ok && isString(parsed.value.code) && parsed.value.code.trim().length > 0) {
+    return parsed.value.code.trim();
+  }
+  return undefined;
 }
 
 function extractApiError(text: string, status: number, baseUrl?: string | null): string {
@@ -576,7 +592,13 @@ export function createHttpConsoleBackend(opts?: { readonly fetchFn?: typeof fetc
           }),
         });
         const text = await res.text();
-        if (!res.ok) return { ok: false, error: extractApiError(text, res.status, base) };
+        if (!res.ok) {
+          return {
+            ok: false,
+            code: extractApiErrorCode(text),
+            error: extractApiError(text, res.status, base),
+          };
+        }
         const parsed = parseJsonRecord(text);
         if (!parsed.ok) return { ok: false, error: "invalid JSON from Control Plane" };
         const closed = readStringArray(parsed.value.closedCandles) ?? [];
@@ -750,7 +772,13 @@ export function createHttpConsoleBackend(opts?: { readonly fetchFn?: typeof fetc
           }),
         });
         const text = await res.text();
-        if (!res.ok) return { ok: false, error: extractApiError(text, res.status, base) };
+        if (!res.ok) {
+          return {
+            ok: false,
+            code: extractApiErrorCode(text),
+            error: extractApiError(text, res.status, base),
+          };
+        }
         const parsed = parseJsonRecord(text);
         if (!parsed.ok) return { ok: false, error: "invalid JSON from Control Plane" };
         const override = parseOverrideSummary(parsed.value.override ?? null) ?? undefined;
@@ -774,7 +802,14 @@ export function createHttpConsoleBackend(opts?: { readonly fetchFn?: typeof fetc
         const res = await doFetch(url, { method: "DELETE", headers: buildHeaders(cfg) });
         const text = await res.text();
         if (res.status === 404) return { ok: true, deleted: false };
-        if (!res.ok) return { ok: false, deleted: false, error: extractApiError(text, res.status, base) };
+        if (!res.ok) {
+          return {
+            ok: false,
+            deleted: false,
+            code: extractApiErrorCode(text),
+            error: extractApiError(text, res.status, base),
+          };
+        }
         const parsed = parseJsonRecord(text);
         const deleted = parsed.ok && isBoolean(parsed.value.deleted) ? parsed.value.deleted : true;
         return { ok: true, deleted };

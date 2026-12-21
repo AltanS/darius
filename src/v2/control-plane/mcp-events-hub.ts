@@ -28,7 +28,14 @@ export type StreamListener = (envelope: McpEventEnvelope) => void;
 export class McpEventsHub {
   private readonly maxRetained: number;
   private readonly retained: RetainedEntry[] = [];
-  private readonly listeners = new Map<string, { readonly name: string | null; readonly listener: StreamListener }>();
+  private readonly listeners = new Map<
+    string,
+    {
+      readonly name: string | null;
+      readonly workspaceId: string | null;
+      readonly listener: StreamListener;
+    }
+  >();
   private seq = 0;
 
   constructor(maxRetained: number = 1_000) {
@@ -61,9 +68,9 @@ export class McpEventsHub {
     }
 
     for (const entry of this.listeners.values()) {
-      if (entry.name === null || entry.name === envelope.name) {
-        entry.listener(envelope);
-      }
+      if (entry.name !== null && entry.name !== envelope.name) continue;
+      if (entry.workspaceId !== null && entry.workspaceId !== opts.workspaceId) continue;
+      entry.listener(envelope);
     }
     return envelope;
   }
@@ -98,7 +105,7 @@ export class McpEventsHub {
   }
 
   /** Poll events after an opaque cursor (`cur_<seq>`), flagging `truncated: true` if fallen behind. */
-  poll(req: McpPollRequest): McpPollResponse {
+  poll(req: McpPollRequest, scopeWorkspaceId: string | null = null): McpPollResponse {
     const requestedSeq = parseCursorSeq(req.cursor);
     const oldestSeq = this.retained[0]?.seq ?? this.seq + 1;
     const truncated = requestedSeq !== null && requestedSeq > 0 && requestedSeq < oldestSeq - 1;
@@ -106,6 +113,7 @@ export class McpEventsHub {
     const matching = this.retained.filter((entry) => {
       if (requestedSeq !== null && entry.seq <= requestedSeq) return false;
       if (req.name !== "*" && entry.envelope.name !== req.name) return false;
+      if (scopeWorkspaceId !== null && entry.workspaceId !== scopeWorkspaceId) return false;
       return true;
     });
 
@@ -120,9 +128,13 @@ export class McpEventsHub {
   }
 
   /** Register a live stream subscriber and return an unsubscribe callback. */
-  subscribeStream(name: string | null, listener: StreamListener): () => void {
+  subscribeStream(
+    name: string | null,
+    listener: StreamListener,
+    scopeWorkspaceId: string | null = null,
+  ): () => void {
     const id = randomUUID();
-    this.listeners.set(id, { name, listener });
+    this.listeners.set(id, { name, workspaceId: scopeWorkspaceId, listener });
     return () => {
       this.listeners.delete(id);
     };

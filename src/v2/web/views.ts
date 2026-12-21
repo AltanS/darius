@@ -18,6 +18,7 @@ import {
 } from "../contracts/api.ts";
 import { isFiniteNumber, isString } from "../contracts/json.ts";
 import type {
+  ApiTokenRecord,
   ApprovalHandoffRecord,
   ApprovalRecord,
   CandleRecord,
@@ -181,6 +182,7 @@ export interface ModelsKeysPageRenderOptions extends UiPrefs {
   readonly workspaces: readonly WorkspaceRecord[];
   readonly keys: readonly EncryptedWorkspaceKeyRecord[];
   readonly overrides: readonly ModelOverrideRecord[];
+  readonly tokens?: readonly ApiTokenRecord[];
   readonly finder: ShellFinderPayload;
   readonly passkeyState?: PasskeyUiState;
   readonly prefillOverride?: ModelOverridePrefill;
@@ -1665,6 +1667,12 @@ export function renderModelsKeysPageHtml(opts: ModelsKeysPageRenderOptions): str
         </section>
 
         <section class="panel">
+          <div class="panel-head"><h2 class="panel-title">${renderIcon("lock", 15, "ico")}Paired Device Tokens</h2></div>
+          ${renderPairedTokensTable(opts.tokens ?? [], wsSlugMap, approveDisabled === "")}
+          <div class="status-msg" id="tok-msg"></div>
+        </section>
+
+        <section class="panel">
           <div class="panel-head"><h2 class="panel-title">${renderIcon("search", 15, "ico")}Test Model Resolution</h2></div>
           <form id="resolve-form" class="form-grid">
             <div class="field"><label for="res-requested">Requested model or tier</label><input id="res-requested" type="text" value="sonnet" placeholder="sonnet, balanced, fast"></div>
@@ -1756,6 +1764,43 @@ export function renderMemoryPageHtml(opts: MemoryPageRenderOptions): string {
   });
 }
 
+function renderPairedTokensTable(
+  tokens: readonly ApiTokenRecord[],
+  wsSlugMap: ReadonlyMap<string, string>,
+  canRevoke: boolean,
+): string {
+  if (tokens.length === 0) {
+    return renderEmptyState("lock", "No paired device tokens issued yet. Run darius pair on a workstation to pair via QR.");
+  }
+  const nowMs = Date.now();
+  const rows = tokens
+    .map((t) => {
+      const scopeWs = t.workspaceId === null ? "fleet-wide" : (wsSlugMap.get(t.workspaceId) ?? t.workspaceId);
+      const isRevoked = t.revokedAt !== null;
+      const isExpired = !isRevoked && t.expiresAt !== undefined && t.expiresAt !== null && Date.parse(t.expiresAt) <= nowMs;
+      const statusHtml = isRevoked
+        ? `<span class="muted small">Revoked</span>`
+        : isExpired
+          ? `<span class="muted small">Expired</span>`
+          : `<span class="badge-tag badge-tag-ok">Active</span>`;
+      const expiryHtml =
+        t.expiresAt !== undefined && t.expiresAt !== null ? renderRelTime(t.expiresAt) : `<span class="muted small">never</span>`;
+      const actionHtml =
+        !isRevoked && !isExpired
+          ? `<button type="button" class="act-btn-danger" data-revoke-token="${escapeHtml(t.id)}" data-token-label="${escapeHtml(t.label)}" data-token-ws="${escapeHtml(t.workspaceId ?? "")}" data-hold-confirm="1000"${canRevoke ? "" : " disabled"}><span class="hold-label"><span>Hold 1s to Revoke</span></span></button>`
+          : `<span class="muted small">-</span>`;
+      return `<tr>
+        <td class="cell-primary"><div class="mono">${escapeHtml(t.label)}</div><div class="muted small mono">${escapeHtml(t.id)}</div></td>
+        <td data-label="Scope" class="mono small">${escapeHtml(t.scope)} (${escapeHtml(scopeWs)})</td>
+        <td data-label="Status">${statusHtml}</td>
+        <td data-label="Expires">${expiryHtml}</td>
+        <td class="cell-actions">${actionHtml}</td>
+      </tr>`;
+    })
+    .join("");
+  return `<div class="tbl-wrap"><table class="tbl tbl-cards"><thead><tr><th>Device</th><th>Scope</th><th>Status</th><th>Expires</th><th>Action</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
 function renderHandoffCard(
   handoff: ApprovalHandoffRecord,
   opts: ApprovePageRenderOptions,
@@ -1763,6 +1808,7 @@ function renderHandoffCard(
   canApprove: boolean,
   requirePasskey: boolean,
   blockedNoPasskey: boolean,
+  fromDirectLink: boolean,
 ): string {
   const actionDisabled = !canApprove || blockedNoPasskey ? " disabled" : "";
   const passkeySuffix = requirePasskey ? " with Passkey" : "";
@@ -1793,11 +1839,19 @@ function renderHandoffCard(
         k.provider.toLowerCase() === provider.toLowerCase() &&
         k.label === label,
     );
+  const shadowsGlobalKey =
+    isStoreKey &&
+    !existingCollision &&
+    handoff.workspaceId !== null &&
+    (opts.keys ?? []).some(
+      (k) => k.workspaceId === null && k.provider.toLowerCase() === provider.toLowerCase(),
+    );
 
-  const facts: Array<{ readonly label: string; readonly valueHtml: string }> = [
-    { label: "Verify code", valueHtml: `<strong class="handoff-code">${escapeHtml(handoff.verifyCode)}</strong>` },
-    { label: "Requested by", valueHtml: `<span class="mono">${escapeHtml(handoff.requestedBy)}</span>` },
-  ];
+  const facts: Array<{ readonly label: string; readonly valueHtml: string }> = [];
+  if (fromDirectLink || !isPending) {
+    facts.push({ label: "Verify code", valueHtml: `<strong class="handoff-code">${escapeHtml(handoff.verifyCode)}</strong>` });
+  }
+  facts.push({ label: "Requested by", valueHtml: `<span class="mono">${escapeHtml(handoff.requestedBy)}</span>` });
 
   if (isStoreKey) {
     facts.push(
@@ -1806,7 +1860,7 @@ function renderHandoffCard(
       { label: "Scope", valueHtml: `<span class="mono">${escapeHtml(scopeLabel)}</span>` },
       {
         label: "Fingerprint",
-        valueHtml: `<span class="mono">sha256:${escapeHtml(secretShaPrefix)} (${String(secretLen)} chars)</span>`,
+        valueHtml: `<span class="mono">hmac:${escapeHtml(secretShaPrefix)} (${String(secretLen)} chars)</span>`,
       },
     );
   } else {
@@ -1850,13 +1904,23 @@ function renderHandoffCard(
   const replaceWarn =
     isPending && isStoreKey && existingCollision
       ? `<div class="ws-banner-warn mb-14">A credential for <code>${escapeHtml(provider)}/${escapeHtml(label)}</code> already exists in this scope. Approving replaces its secret.</div>`
-      : "";
+      : isPending && isStoreKey && shadowsGlobalKey
+        ? `<div class="ws-banner-warn mb-14">A global key for <code>${escapeHtml(provider)}</code> already exists. This workspace key will shadow it for <code>${escapeHtml(scopeLabel)}</code>.</div>`
+        : "";
   const confirmLabel = isStoreKey
     ? `Hold 1s to Approve & Store${passkeySuffix}`
     : `Hold 1s to Pair Device${passkeySuffix}`;
+  const inboxVerifyInput =
+    isPending && !fromDirectLink
+      ? `<div class="field mb-14"><label for="hv-${escapeHtml(handoff.id)}">Enter 6-character terminal verify code</label><input id="hv-${escapeHtml(handoff.id)}" type="text" name="verifyCode" autocomplete="off" maxlength="10" placeholder="e.g. K7M-4P2"${actionDisabled}></div>`
+      : "";
+  const boxVerifyAttr = fromDirectLink
+    ? ` data-code="${escapeHtml(handoff.verifyCode)}"`
+    : ` data-require-verify="1"`;
 
   const controlsHtml = isPending
-    ? `<div class="mt-14" data-handoff-box data-id="${escapeHtml(handoff.id)}" data-kind="${escapeHtml(handoff.kind)}" data-ws="${escapeHtml(handoff.workspaceId ?? "")}" data-code="${escapeHtml(handoff.verifyCode)}">
+    ? `<div class="mt-14" data-handoff-box data-id="${escapeHtml(handoff.id)}" data-kind="${escapeHtml(handoff.kind)}" data-ws="${escapeHtml(handoff.workspaceId ?? "")}"${boxVerifyAttr}>
+        ${inboxVerifyInput}
         <div class="approve-actions">
           <button type="button" class="act-btn-confirm approve-btn-primary" data-handoff-decision="approved" data-hold-confirm="1000"${actionDisabled}><span class="hold-label">${renderIcon("ok", 16, "ico")}<span>${confirmLabel}</span></span></button>
           <button type="button" class="act-btn-danger" data-handoff-decision="denied"${actionDisabled}>Deny${passkeySuffix}</button>
@@ -2304,7 +2368,7 @@ function renderApprovePrefillCard(
         <p class="small muted mt-0 mb-0">No QR handoff matched ID <code class="mono">${escapeHtml(prefill.handoffId)}</code>. It may have expired; re-run your CLI command for a fresh code.</p>
       </section>`;
     }
-    return renderHandoffCard(matchedHandoff, opts, wsSlugMap, canApprove, requirePasskey, blockedNoPasskey);
+    return renderHandoffCard(matchedHandoff, opts, wsSlugMap, canApprove, requirePasskey, blockedNoPasskey, true);
   }
 
   // prefill.kind === "approval"
@@ -2382,7 +2446,7 @@ export function renderApprovePageHtml(opts: ApprovePageRenderOptions): string {
   const pendingApprovals = opts.approvals.filter((a) => a.status === "pending");
   const litCandles = opts.snapshot.litCandles;
   const queueCards: string[] = [
-    ...pendingHandoffs.map((h) => renderHandoffCard(h, opts, wsSlugMap, canApprove, requirePasskey, blockedNoPasskey)),
+    ...pendingHandoffs.map((h) => renderHandoffCard(h, opts, wsSlugMap, canApprove, requirePasskey, blockedNoPasskey, false)),
     ...pendingApprovals.map((a) => renderApprovalAttention(a, wsSlugMap, requirePasskey, canApprove)),
     ...litCandles.map((c) => renderCandleAttention(c, wsSlugMap, canApprove)),
   ];

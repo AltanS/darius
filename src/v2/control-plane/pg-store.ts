@@ -62,6 +62,7 @@ import {
   type MilestoneRecord,
   type MilestoneStatus,
   type ModelOverrideRecord,
+  type OperatorAuditRecord,
   type ResolveHandoffPatch,
   type RunBlobKind,
   type RunBlobRecord,
@@ -181,7 +182,7 @@ SELECT json_build_object(
     FROM approvals ORDER BY created_at ASC
   ) t), '[]'::json),
   'api_tokens', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
-    SELECT id, label, token_hash, scope, is_human, workspace_id, revoked_at
+    SELECT id, label, token_hash, scope, is_human, workspace_id, expires_at, revoked_at, created_at
     FROM api_tokens ORDER BY created_at ASC
   ) t), '[]'::json),
   'workspace_keys', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
@@ -251,7 +252,13 @@ SELECT json_build_object(
            meta_json, staged_ciphertext_hex, staged_nonce_hex, staged_tag_hex,
            result_ciphertext_hex, result_nonce_hex, result_tag_hex,
            resolved_by, trusted_event_id, expires_at, created_at, resolved_at, claimed_at
-    FROM approval_handoffs ORDER BY created_at ASC
+    FROM approval_handoffs
+    WHERE status IN ('pending', 'approved') OR created_at > NOW() - INTERVAL '24 hours'
+    ORDER BY created_at ASC
+  ) t), '[]'::json),
+  'operator_audit_log', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, ruling, actor_id, workspace_id, payload_json, created_at
+    FROM operator_audit_log ORDER BY created_at DESC LIMIT 500
   ) t), '[]'::json)
 )::text;
 `;
@@ -696,7 +703,9 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
         scope: asTokenScope(row.scope),
         isHuman: boolOr(row.is_human),
         workspaceId: nullableStr(row.workspace_id),
+        expiresAt: nullableStr(row.expires_at),
         revokedAt: nullableStr(row.revoked_at),
+        createdAt: nullableStr(row.created_at),
       });
     }
 
@@ -921,6 +930,18 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
         createdAt: strOr(row.created_at),
         resolvedAt: nullableStr(row.resolved_at),
         claimedAt: nullableStr(row.claimed_at),
+      });
+    }
+
+    const globalAudits = asRecords(snap.operator_audit_log);
+    for (const row of globalAudits) {
+      this.cache.appendGlobalAudit({
+        id: strOr(row.id),
+        ruling: strOr(row.ruling),
+        actorId: strOr(row.actor_id),
+        workspaceId: nullableStr(row.workspace_id),
+        payload: isJsonRecord(row.payload_json) ? row.payload_json : {},
+        createdAt: strOr(row.created_at),
       });
     }
 
@@ -1413,6 +1434,23 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
     return this.cache.claimHandoffOnce(id, claimedAt);
   }
 
+  cancelHandoffOnce(id: string, cancelledAt: string): ApprovalHandoffRecord | null {
+    const existing = this.cache.getHandoff(id);
+    if (existing === null || existing.status !== "pending") return null;
+    const row = this.driver.queryJsonValue(`
+      UPDATE approval_handoffs
+      SET status = 'expired',
+          resolved_at = ${sqlLiteral(cancelledAt)}::TIMESTAMPTZ,
+          staged_ciphertext_hex = NULL,
+          staged_nonce_hex = NULL,
+          staged_tag_hex = NULL
+      WHERE id = ${sqlLiteral(id)} AND status = 'pending'
+      RETURNING json_build_object('id', id)::text;
+    `);
+    if (!isJsonRecord(row) || !isString(row.id)) return null;
+    return this.cache.cancelHandoffOnce(id, cancelledAt);
+  }
+
   purgeExpiredHandoffs(nowIso: string): number {
     this.driver.exec(`
       UPDATE approval_handoffs
@@ -1423,6 +1461,15 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
       WHERE status = 'pending' AND expires_at <= ${sqlLiteral(nowIso)}::TIMESTAMPTZ;
     `);
     return this.cache.purgeExpiredHandoffs(nowIso);
+  }
+
+  pruneTerminalHandoffs(olderThanIso: string): number {
+    this.driver.exec(`
+      DELETE FROM approval_handoffs
+      WHERE status IN ('claimed', 'denied', 'expired')
+        AND created_at < ${sqlLiteral(olderThanIso)}::TIMESTAMPTZ;
+    `);
+    return this.cache.pruneTerminalHandoffs(olderThanIso);
   }
 
   appendJournalEntry(entry: RunJournalRecord): RunJournalRecord {
@@ -1508,20 +1555,44 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
       throw new Error("approve scope tokens must belong to a verified human operator");
     }
     this.driver.exec(`
-      INSERT INTO api_tokens (id, label, token_hash, scope, is_human, workspace_id, revoked_at)
+      INSERT INTO api_tokens (id, label, token_hash, scope, is_human, workspace_id, expires_at, revoked_at)
       VALUES (${sqlLiteral(token.id)}, ${sqlLiteral(token.label)}, ${sqlLiteral(token.tokenHash)},
               ${sqlLiteral(token.scope)}, ${sqlLiteral(token.isHuman)}, ${sqlLiteral(token.workspaceId)},
-              ${sqlLiteral(token.revokedAt)}::TIMESTAMPTZ)
-      ON CONFLICT (token_hash) DO UPDATE SET
-        label = EXCLUDED.label,
-        scope = EXCLUDED.scope,
-        revoked_at = EXCLUDED.revoked_at;
+              ${sqlLiteral(token.expiresAt ?? null)}::TIMESTAMPTZ, ${sqlLiteral(token.revokedAt)}::TIMESTAMPTZ);
     `);
     return this.cache.addApiToken(token);
   }
 
   findApiTokenByHash(hash: string): ApiTokenRecord | null {
     return this.cache.findApiTokenByHash(hash);
+  }
+
+  listApiTokens(): readonly ApiTokenRecord[] {
+    return this.cache.listApiTokens();
+  }
+
+  revokeApiToken(id: string, revokedAt: string): ApiTokenRecord | null {
+    const row = this.driver.queryJsonValue(`
+      UPDATE api_tokens
+      SET revoked_at = ${sqlLiteral(revokedAt)}::TIMESTAMPTZ
+      WHERE id = ${sqlLiteral(id)} AND revoked_at IS NULL
+      RETURNING json_build_object('id', id)::text;
+    `);
+    if (!isJsonRecord(row) || !isString(row.id)) return null;
+    return this.cache.revokeApiToken(id, revokedAt);
+  }
+
+  appendGlobalAudit(record: OperatorAuditRecord): OperatorAuditRecord {
+    this.driver.exec(`
+      INSERT INTO operator_audit_log (id, ruling, actor_id, workspace_id, payload_json, created_at)
+      VALUES (${sqlLiteral(record.id)}, ${sqlLiteral(record.ruling)}, ${sqlLiteral(record.actorId)},
+              ${sqlLiteral(record.workspaceId)}, ${sqlJsonb(record.payload)}, ${sqlLiteral(record.createdAt)}::TIMESTAMPTZ);
+    `);
+    return this.cache.appendGlobalAudit(record);
+  }
+
+  listGlobalAudits(): readonly OperatorAuditRecord[] {
+    return this.cache.listGlobalAudits();
   }
 
   upsertWorkspaceKey(record: EncryptedWorkspaceKeyRecord): EncryptedWorkspaceKeyRecord {

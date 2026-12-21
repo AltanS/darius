@@ -28,6 +28,8 @@ export interface StagedHandoffResponse {
   readonly meta: JsonRecord;
   readonly expiresAt: string;
   readonly claimSecret: string;
+  /** Client-generated `dar_...` token held only in local RAM for zero-wire pairing. */
+  readonly clientToken?: string;
 }
 
 export type ClaimHandoffResult =
@@ -35,7 +37,8 @@ export type ClaimHandoffResult =
   | {
       readonly status: "approved";
       readonly kind: "pair_device";
-      readonly token: string;
+      readonly token?: string;
+      readonly tokenActivated?: boolean;
       readonly deviceName: string;
       readonly scope: "read" | "order";
       readonly workspaceId: string | null;
@@ -99,6 +102,7 @@ async function postHandoffJson(opts: {
       method: "POST",
       headers: buildHeaders(opts.bearerToken),
       body: JSON.stringify(opts.body),
+      redirect: "error",
     });
   } catch (cause) {
     throw new HandoffHttpError(0, `failed to reach Control Plane at ${opts.url}: ${errorMessage(cause)}`, "network_error");
@@ -151,16 +155,23 @@ export async function stagePairDeviceHandoff(opts: {
   readonly deviceName: string;
   readonly scope: "read" | "order";
   readonly workspace: string | null;
+  readonly ttlDays?: number;
   readonly fetchFn?: typeof fetch;
 }): Promise<StagedHandoffResponse> {
   const fetchFn = opts.fetchFn ?? fetch;
   const { claimSecret, claimSecretSha256 } = generateClaimSecret();
+  // Generate the raw API token locally and send ONLY its SHA-256 hash so the raw
+  // bearer token never crosses the wire in either direction.
+  const clientToken = `dar_${randomBytes(24).toString("base64url")}`;
+  const tokenHash = createHash("sha256").update(clientToken, "utf8").digest("hex");
   const payload: JsonRecord = {
     kind: "pair_device",
     deviceName: opts.deviceName,
     scope: opts.scope,
     workspace: opts.workspace,
     claimSecretSha256,
+    tokenHash,
+    ttlDays: opts.ttlDays ?? 90,
   };
   const res = await postHandoffJson({
     url: `${opts.controlPlaneUrl}/v2/handoffs`,
@@ -168,7 +179,30 @@ export async function stagePairDeviceHandoff(opts: {
     body: payload,
     fetchFn,
   });
-  return parseStagedResponse(opts.controlPlaneUrl, claimSecret, res.status, res.record);
+  return {
+    ...parseStagedResponse(opts.controlPlaneUrl, claimSecret, res.status, res.record),
+    clientToken,
+  };
+}
+
+export async function cancelHandoffClient(opts: {
+  readonly controlPlaneUrl: string;
+  readonly bearerToken: string | null;
+  readonly handoffId: string;
+  readonly claimSecret: string;
+  readonly fetchFn?: typeof fetch;
+}): Promise<void> {
+  const fetchFn = opts.fetchFn ?? fetch;
+  try {
+    await postHandoffJson({
+      url: `${opts.controlPlaneUrl}/v2/handoffs/${encodeURIComponent(opts.handoffId)}/cancel`,
+      bearerToken: opts.bearerToken,
+      body: { claimSecret: opts.claimSecret },
+      fetchFn,
+    });
+  } catch {
+    // Best-effort cancellation on Ctrl-C.
+  }
 }
 
 function parseStagedResponse(
@@ -244,11 +278,22 @@ export async function claimHandoffOnceClient(opts: {
     const workspaceId = isString(res.record.workspaceId) ? res.record.workspaceId : null;
     const resolvedBy = isString(res.record.resolvedBy) ? res.record.resolvedBy : null;
     if (res.record.kind === "pair_device") {
-      if (!isNonEmptyString(res.record.token)) {
-        throw new HandoffHttpError(500, "Control Plane approved pairing without returning a token", null);
-      }
       const deviceName = isString(res.record.deviceName) ? res.record.deviceName : "paired-device";
       const scope = res.record.scope === "read" ? "read" : "order";
+      if (res.record.tokenActivated === true) {
+        return {
+          status: "approved",
+          kind: "pair_device",
+          tokenActivated: true,
+          deviceName,
+          scope,
+          workspaceId,
+          resolvedBy,
+        };
+      }
+      if (!isNonEmptyString(res.record.token)) {
+        throw new HandoffHttpError(500, "Control Plane approved pairing without activating or returning a token", null);
+      }
       return {
         status: "approved",
         kind: "pair_device",
@@ -286,23 +331,51 @@ export async function waitForHandoffResult(opts: {
   const intervalMs = opts.pollIntervalMs ?? 1_500;
   const deadlineMs = Date.parse(opts.expiresAt);
   const hardLimitMs = Number.isFinite(deadlineMs) ? deadlineMs + 5_000 : Date.now() + 310_000;
+  let consecutiveErrors = 0;
 
   while (Date.now() <= hardLimitMs) {
-    if (opts.signal?.aborted === true) return { status: "cancelled" };
-    const result = await claimHandoffOnceClient({
-      controlPlaneUrl: opts.controlPlaneUrl,
-      bearerToken: opts.bearerToken,
-      handoffId: opts.handoffId,
-      claimSecret: opts.claimSecret,
-      fetchFn: opts.fetchFn,
-    });
-    if (result.status !== "pending") return result;
+    if (opts.signal?.aborted === true) {
+      await cancelHandoffClient({
+        controlPlaneUrl: opts.controlPlaneUrl,
+        bearerToken: opts.bearerToken,
+        handoffId: opts.handoffId,
+        claimSecret: opts.claimSecret,
+        fetchFn: opts.fetchFn,
+      });
+      return { status: "cancelled" };
+    }
+    try {
+      const result = await claimHandoffOnceClient({
+        controlPlaneUrl: opts.controlPlaneUrl,
+        bearerToken: opts.bearerToken,
+        handoffId: opts.handoffId,
+        claimSecret: opts.claimSecret,
+        fetchFn: opts.fetchFn,
+      });
+      consecutiveErrors = 0;
+      if (result.status !== "pending") return result;
+    } catch (cause) {
+      const transient =
+        cause instanceof HandoffHttpError && (cause.status === 0 || cause.status >= 500 || cause.status === 429);
+      consecutiveErrors += 1;
+      if (!transient || consecutiveErrors >= 4) throw cause;
+    }
 
     const remainingMs = hardLimitMs - Date.now();
     if (remainingMs <= 0) break;
-    const waitMs = Math.min(intervalMs, remainingMs);
+    const backoffMs = consecutiveErrors > 0 ? intervalMs * (consecutiveErrors + 1) : intervalMs;
+    const waitMs = Math.min(backoffMs, remainingMs);
     const cancelled = await sleepAbortable(waitMs, opts.signal);
-    if (cancelled) return { status: "cancelled" };
+    if (cancelled) {
+      await cancelHandoffClient({
+        controlPlaneUrl: opts.controlPlaneUrl,
+        bearerToken: opts.bearerToken,
+        handoffId: opts.handoffId,
+        claimSecret: opts.claimSecret,
+        fetchFn: opts.fetchFn,
+      });
+      return { status: "cancelled" };
+    }
   }
   return { status: "expired" };
 }
@@ -325,38 +398,59 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
   });
 }
 
-function walkJsonForPrefix(value: JsonValue, prefix: string, depth: number): string | null {
-  if (depth > 16) return null;
+function collectJsonPrefixMatches(value: JsonValue, prefix: string, depth: number, out: Set<string>): void {
+  if (depth > 16 || out.size > 16) return;
   if (isString(value)) {
     const trimmed = value.trim();
-    return trimmed.startsWith(prefix) && trimmed.length > prefix.length ? trimmed : null;
+    if (trimmed.startsWith(prefix) && trimmed.length > prefix.length) {
+      out.add(trimmed);
+    }
+    return;
   }
   if (Array.isArray(value)) {
     for (const item of value) {
-      const hit = walkJsonForPrefix(item, prefix, depth + 1);
-      if (hit !== null) return hit;
+      collectJsonPrefixMatches(item, prefix, depth + 1, out);
     }
-    return null;
+    return;
   }
   if (isJsonRecord(value)) {
     for (const key of Object.keys(value)) {
       const child = value[key];
-      if (child === undefined) continue;
-      const hit = walkJsonForPrefix(child, prefix, depth + 1);
-      if (hit !== null) return hit;
+      if (child !== undefined) {
+        collectJsonPrefixMatches(child, prefix, depth + 1, out);
+      }
     }
   }
-  return null;
+}
+
+export type JsonPrefixMatchResult =
+  | { readonly status: "matched"; readonly value: string }
+  | { readonly status: "none" }
+  | { readonly status: "ambiguous"; readonly count: number };
+
+/**
+ * Extract a unique string value starting with `prefix` from a JSON document.
+ * Refuses ambiguous matches (2+ distinct strings) so a staging key can never be
+ * silently uploaded in place of a production key. Never quotes file contents.
+ */
+export function matchJsonPrefixSecret(jsonText: string, prefix: string): JsonPrefixMatchResult {
+  const parsed = parseJsonRecord(jsonText);
+  if (!parsed.ok) return { status: "none" };
+  const matches = new Set<string>();
+  collectJsonPrefixMatches(parsed.value, prefix, 0, matches);
+  if (matches.size === 0) return { status: "none" };
+  if (matches.size > 1) return { status: "ambiguous", count: matches.size };
+  const first = matches.values().next().value;
+  return isString(first) ? { status: "matched", value: first } : { status: "none" };
 }
 
 /**
- * Extract the first string value starting with `prefix` from a JSON document.
- * Errors never quote file contents so secrets never leak to stdout or logs.
+ * Extract a unique string value starting with `prefix` from a JSON document,
+ * returning null when missing or ambiguous.
  */
 export function extractJsonPrefixSecret(jsonText: string, prefix: string): string | null {
-  const parsed = parseJsonRecord(jsonText);
-  if (!parsed.ok) return null;
-  return walkJsonForPrefix(parsed.value, prefix, 0);
+  const res = matchJsonPrefixSecret(jsonText, prefix);
+  return res.status === "matched" ? res.value : null;
 }
 
 /**

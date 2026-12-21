@@ -14,17 +14,18 @@ A workflow scheduler, speakable durable Djinn platform, and project tracker for 
 It tracks milestones, specs, recurring rituals, one-shot vigils, and keyed Candles, and keeps a
 human operator in control of decisions and spend.
 
-## Two coexisting generations (v0.176.0)
+## Two coexisting generations (v0.178.0)
 
 **darius v2 (Control Plane, Djinns, MCP Server, and `darius console`)** is the central PostgreSQL 17
 platform under `src/v2/` and `sql/v2/`:
 
-- **Control Plane and central scheduler:** one PostgreSQL 17 database (`001` through `006`
-  migrations) owns shared workspaces, vaulted provider keys, trusted model overrides, Djinns, runs,
-  encrypted Run Journals, WebAuthn passkeys, Candles, and tracker tables. One central
-  single-dispatch scheduler queues idempotent runs (`job:<id>:<nextDueAt>`), preventing double-runs
-  across connected Machine Workers (`GET /v2/workers`), and flushes immutable events to S3 as ZSTD
-  Parquet (`POST /v2/memory/flush`).
+- **Control Plane and central scheduler:** one PostgreSQL 17 database (`001` through `008`
+  migrations) owns shared workspaces, vaulted provider keys, paired API tokens (with expiry and
+  one-tap revocation), trusted model overrides, Djinns, runs, encrypted Run Journals, WebAuthn
+  passkeys, short-lived QR approval handoffs, global operator audits, Candles, and tracker tables.
+  One central single-dispatch scheduler queues idempotent runs (`job:<id>:<nextDueAt>`), preventing
+  double-runs across connected Machine Workers (`GET /v2/workers`), and flushes immutable events to
+  S3 as ZSTD Parquet (`POST /v2/memory/flush`).
 - **Fail-closed model routing and live discovery:** neutral tiers (`fast`, `balanced`, `deep`,
   `default`) auto-route across configured keys, while concrete pins fail closed and light a
   `missing-key:<provider>` Candle until you add a key or approve a trusted override. `GET /v2/models`
@@ -39,13 +40,16 @@ platform under `src/v2/` and `sql/v2/`:
   MCP Resources (`darius://skills/<slug>`), and MCP Prompts (`migrate-v1-to-v2`, `work-loop`,
   `triage-candles`, `umbrella-discovery`, `crystal-compile`, and `darius-<slug>`). Human-only
   `approve` actions are never exposed over MCP.
-- **Interactive `darius console` and `/v2/ui`:** run `darius console` for a terminal UI with slash
-  commands (`/`, `/status`, `/auth`, `/model`, `/ws`, `/candles`, `/workers`, `/memory`, `/djinn`),
-  masked key paste, live model pickers, and plain-text Master Djinn chat, or use `darius console
-  --exec` for ANSI-free scripting. The zero-CDN Lut Gholein Automation Dashboard (`/v2/ui`) serves
-  fleet status, Djinns, WebAuthn passkey enrollment and approval step-up
-  (`/v2/ui/settings/models#passkeys`), Adopt/Create workspace registration (`?adopt=<slug>`),
-  and Milestone Finder.
+- **Interactive `darius console`, QR handoffs, and `/v2/ui`:** run `darius pair` or `darius vault
+  push` for one-scan phone QR device pairing (zero-wire hash activation, `read`/`order` only,
+  revocable from `/v2/ui/settings/models`) and encrypted credential staging. Run `darius console`
+  for a terminal UI with slash commands (`/`, `/status`, `/auth`, `/model`, `/ws`, `/candles`,
+  `/workers`, `/memory`, `/djinn`), automatic QR handoff fallback on non-approver hosts, live model
+  pickers, and plain-text Master Djinn chat, or use `darius console --exec` for ANSI-free scripting.
+  The zero-CDN Lut Gholein Automation Dashboard (`/v2/ui`) serves fleet status, phone-first
+  Approvals (`/v2/ui/approve` with 1-second hold-to-confirm and header bar pending counts), Djinns,
+  Paired Device Tokens & WebAuthn passkeys (`/v2/ui/settings/models`), Adopt/Create workspace
+  registration (`?adopt=<slug>`), and Milestone Finder.
 - **Zero-secret Machine Workers and World Continuum:** Machine Workers (`bun src/v2/worker/main.ts`)
   connect over `/v2/ws/worker` with 25-second heartbeats, repo-affinity routing, fail-closed
   rootless OCI (`container`) or `microvm` sandboxes, Control Plane LLM proxy turns

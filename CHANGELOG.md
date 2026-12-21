@@ -2,6 +2,21 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.178.0] - 2026-12-21
+
+Security hardening for QR approval handoffs and API tokens (revocation, expiry, zero-wire workstation token hashing, handler error safety, workspace-scoped SSE streams, inbox verify-code enforcement, global audit logging), plus QR approval flows across `darius console` and `darius v2 push-tracker`.
+
+### Added
+
+- **Paired device token lifecycle (`GET /v2/tokens`, `DELETE /v2/tokens/:id`, `/v2/ui/settings/models`).** Added metadata-only token inventory, immediate human-only token revocation with 1-second hold confirmation in `/v2/ui/settings/models`, `expires_at` enforcement in `authenticateRequest` (default 90 days, configurable `--ttl-days 1..365`), and durable global audit logging (`sql/v2/008_handoff_hardening.sql`, `operator_audit_log`).
+- **Zero-wire pairing & cancel (`src/v2/control-plane/http.ts`, `src/v2/handoff-client.ts`, `src/cli/pair.ts`).** `darius pair` now generates `dar_...` tokens locally in RAM, sends only the SHA-256 hash to Bay so raw tokens never cross the wire in either direction, retries once without a stale saved Bearer token on `401`/`403`, cancels pending handoffs on Ctrl-C (`POST /v2/handoffs/:id/cancel`), tolerates transient poll drops, and removes `--no-wait` from `pair`.
+- **QR approval flows in `darius console` and `darius v2 push-tracker` (`src/v2/console/app.ts`, `http-backend.ts`, `src/cli/v2.ts`).** Added `/auth login qr`, automatic `store_key` QR handoff fallback on `/auth key` when a workstation hits `approver_device_required`, terminal QR links to `/v2/ui/approve` on `/model remap`, `/model clear`, `/candles` (omitting notes from URLs), and single-project `darius v2 push-tracker` adoption.
+- **Light/dark-safe, width-aware terminal QR renderer (`src/v2/qr.ts`).** Added `tryRenderQrTerminal` with explicit ANSI black-on-white contrast (respecting `NO_COLOR`), 4-module ISO/IEC 18004 quiet zones when terminal width allows, and URL-only fallback when narrow or above 213 bytes.
+
+### Fixed
+
+- **Control Plane hardening (`src/v2/control-plane/http.ts`, `pg-store.ts`, `mcp-events-hub.ts`, `src/v2/web/views.ts`, `client.ts`, `src/v2/handoff-client.ts`, `src/v2/console/app.ts`).** Caught malformed percent-encoding (`URIError` -> 400) and unexpected handler exceptions (500) so bad URLs cannot crash the server; rejected unpaired UTF-16 surrogates; persisted keys and tokens before marking handoffs approved; removed `verifyCode` from SSE broadcasts and scoped `/v2/mcp/events/stream` and `/poll` by `principal.workspaceId`; required typing the terminal verify code on generic Approvals Inbox cards (preserving 1-second hold on scanned QR links); switched stored key fingerprints to keyed HMAC-SHA256; added per-requester pending cap (5), `redirect: "error"`, ambiguous `--json-prefix` refusal, global-key shadowing warning, terminal handoff pruning (>24h), and cross-origin token clearing on `/db remote <other>`.
+
 ## [0.177.0] - 2026-12-21
 
 One-scan terminal QR approval handoffs for device pairing (`darius pair`) and workstation-to-vault credential uploads (`darius vault push`), backed by zero-dependency ISO/IEC 18004 QR encoding and Postgres 17 `approval_handoffs`.

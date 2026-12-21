@@ -602,14 +602,26 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
       const kind = box.getAttribute("data-kind") || "";
       const wsRaw = (box.getAttribute("data-ws") || "").trim();
       const wsId = wsRaw.length > 0 ? wsRaw : null;
-      const verifyCode = box.getAttribute("data-code") || "";
+      const requireVerify = box.getAttribute("data-require-verify") === "1";
+      const codeInput = box.querySelector("input[name=verifyCode]");
+      const verifyCode = requireVerify
+        ? (codeInput ? codeInput.value.trim() : "")
+        : (box.getAttribute("data-code") || "");
       const decision = btn.getAttribute("data-handoff-decision") || "denied";
       const msg = box.querySelector("[data-msg]");
+      if (requireVerify && decision === "approved" && !verifyCode) {
+        setMsg(msg, "Enter the 6-character verify code shown in your terminal first.", "err");
+        return;
+      }
       btn.disabled = true;
       try {
+        const baseBody =
+          requireVerify && decision === "approved"
+            ? { decision, verifyCode, requireVerifyCode: true }
+            : { decision };
         const reqBody = await withPasskeyStepUp(
           { operation: "handoff.confirm", handoffId: id, decision, kind, workspaceId: wsId, verifyCode },
-          { decision },
+          baseBody,
           msg,
         );
         const out = await apiJson("/v2/handoffs/" + encodeURIComponent(id) + "/confirm", "POST", reqBody);
@@ -619,6 +631,37 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
           return;
         }
         setMsg(msg, decision === "approved" ? "Confirmed! Your terminal will finish automatically." : "Request denied.", "ok");
+        setTimeout(() => window.location.reload(), 450);
+      } catch (err) {
+        btn.disabled = false;
+        setMsg(msg, err instanceof Error ? err.message : String(err), "err");
+      }
+    });
+  });
+
+  // Paired device token revocation ([data-revoke-token])
+  document.querySelectorAll("[data-revoke-token]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const tokenId = (btn.getAttribute("data-revoke-token") || "").trim();
+      const label = (btn.getAttribute("data-token-label") || "").trim();
+      const wsRaw = (btn.getAttribute("data-token-ws") || "").trim();
+      const wsId = wsRaw.length > 0 ? wsRaw : null;
+      const msg = document.getElementById("tok-msg");
+      if (!tokenId) return;
+      btn.disabled = true;
+      try {
+        const reqBody = await withPasskeyStepUp(
+          { operation: "token.revoke", tokenId, label, workspaceId: wsId },
+          {},
+          msg,
+        );
+        const out = await apiJson("/v2/tokens/" + encodeURIComponent(tokenId), "DELETE", reqBody);
+        if (!out.ok) {
+          btn.disabled = false;
+          setMsg(msg, out.json.error || ("HTTP " + out.status), "err");
+          return;
+        }
+        setMsg(msg, "Token '" + label + "' revoked immediately. Reloading...", "ok");
         setTimeout(() => window.location.reload(), 450);
       } catch (err) {
         btn.disabled = false;

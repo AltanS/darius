@@ -85,11 +85,12 @@ function seedWorkspaceAndRun(store: MemoryControlPlaneStore): RunRecord {
 
 test("005_m4_autonomous_membrane.sql loads in numeric order after 004 and applies idempotently", async () => {
   const files = loadMigrationFiles(join(ROOT, "sql/v2"));
-  assert.equal(files.length, 7);
+  assert.equal(files.length, 8);
   assert.equal(files[3]?.name, "004_worker_repos.sql");
   assert.equal(files[4]?.name, "005_m4_autonomous_membrane.sql");
   assert.equal(files[5]?.name, "006_job_instructions.sql");
   assert.equal(files[6]?.name, "007_handoffs.sql");
+  assert.equal(files[7]?.name, "008_handoff_hardening.sql");
 
   const sql005 = files[4]?.sql ?? "";
   for (const snippet of [
