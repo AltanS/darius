@@ -2,6 +2,14 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.176.3] - 2026-12-21
+
+External-HTTP approved-write credential support in `/v2/ui/settings/models` and `/v2/ui/approve?action=store-key`.
+
+### Added
+
+- **External HTTP vault credentials (`src/v2/web/views.ts`, `src/v2/web/client.ts`, `src/v2/control-plane/http.ts`).** Added `external-http` (non-LLM approved-write credential) to the Vaulted Keys provider dropdown on `/v2/ui/settings/models`, and added `action=store-key` (`provider`, `label`, `workspace`, `scope`, `budget`) on `/v2/ui/approve` with a write-only password field, 1-second hold-to-confirm save, strict refusal to read secrets from URL parameters, and a green **Credential Vaulted & Active** completion card once stored.
+
 ## [0.176.2] - 2026-12-21
 
 Lut Gholein green 1-second hold-to-confirm buttons, persistent post-confirmation completion cards on `/v2/ui/approve`, and dedicated outstanding Approvals header bar item.

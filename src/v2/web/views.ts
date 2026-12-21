@@ -219,6 +219,14 @@ export type ApprovePrefillAction =
       readonly note: string;
     }
   | {
+      readonly kind: "store-key";
+      readonly provider: string;
+      readonly label: string;
+      readonly scope: "global" | "workspace";
+      readonly workspaceSlug: string | null;
+      readonly monthlyBudgetUsd: number | null;
+    }
+  | {
       readonly kind: "invalid";
       readonly rawAction: string;
       readonly reason: string;
@@ -231,6 +239,7 @@ export interface ApprovePageRenderOptions extends UiPrefs {
   readonly approvals: readonly ApprovalRecord[];
   readonly overrides: readonly ModelOverrideRecord[];
   readonly candles: readonly CandleRecord[];
+  readonly keys?: readonly EncryptedWorkspaceKeyRecord[];
   readonly finder: ShellFinderPayload;
   readonly passkeyState?: PasskeyUiState;
   readonly prefill?: ApprovePrefillAction;
@@ -1636,12 +1645,13 @@ export function renderModelsKeysPageHtml(opts: ModelsKeysPageRenderOptions): str
                 <option value="anthropic">anthropic</option>
                 <option value="openai">openai</option>
                 <option value="openrouter">openrouter</option>
+                <option value="external-http">external-http (approved writes)</option>
               </select>
             </div>
-            <div class="field"><label for="key-label">Label</label><input id="key-label" type="text" placeholder="default-gemini"></div>
+            <div class="field"><label for="key-label">Label</label><input id="key-label" type="text" placeholder="default-gemini or cms-publish"></div>
             <div class="field"><label for="key-ws">Scope</label><select id="key-ws">${wsOptions}</select></div>
             <div class="field"><label for="key-budget">Monthly USD cap</label><input id="key-budget" type="number" min="1" step="1" placeholder="optional"></div>
-            <div class="field"><label for="key-secret">API key (write-only)</label><input id="key-secret" type="password" autocomplete="off" placeholder="Paste key (cleared on save)"></div>
+            <div class="field"><label for="key-secret">API key or token (write-only)</label><input id="key-secret" type="password" autocomplete="off" placeholder="Paste key or Bearer/Basic token (cleared on save)"></div>
             <button type="button" class="act-btn" id="save-key-btn"${approveDisabled}>Store Encrypted Key</button>
           </div>
           <div class="status-msg" id="key-msg"></div>
@@ -2043,6 +2053,115 @@ function renderApprovePrefillCard(
         </div>
         <div class="approve-hint">Press and hold for 1 second to confirm ruling.</div>
         <div class="status-msg" data-msg></div>
+      </form>
+    </section>`;
+  }
+
+  if (prefill.kind === "store-key") {
+    const matchedWs =
+      prefill.scope === "workspace" && prefill.workspaceSlug !== null
+        ? sortedWs.find((w) => w.slug.toLowerCase() === prefill.workspaceSlug?.toLowerCase() || w.id === prefill.workspaceSlug) ?? null
+        : null;
+    const effectiveTargetWs = prefill.scope === "global" ? null : matchedWs;
+    const targetWsId = effectiveTargetWs === null ? null : effectiveTargetWs.id;
+    const providerClean = prefill.provider.trim().toLowerCase() || "external-http";
+    const labelClean = prefill.label.trim();
+    const existingKey = (opts.keys ?? []).find(
+      (k) =>
+        k.workspaceId === targetWsId &&
+        k.provider.trim().toLowerCase() === providerClean &&
+        k.label.trim() === labelClean,
+    );
+    const missingWsWarn =
+      prefill.scope === "workspace" && prefill.workspaceSlug !== null && effectiveTargetWs === null
+        ? `<div class="ws-banner-warn mb-14">Workspace <code>${escapeHtml(prefill.workspaceSlug)}</code> is not registered yet. Pick an existing scope below or adopt the workspace first.</div>`
+        : "";
+    const scopeOptions =
+      `<option value="__global__" data-ws-id=""${effectiveTargetWs === null ? " selected" : ""}>Global (all workspaces)</option>` +
+      sortedWs
+        .map((w) => {
+          const sel = effectiveTargetWs !== null && effectiveTargetWs.id === w.id ? " selected" : "";
+          return `<option value="${escapeHtml(w.slug)}" data-ws-id="${escapeHtml(w.id)}"${sel}>${escapeHtml(w.displayName)} (${escapeHtml(w.slug)})</option>`;
+        })
+        .join("");
+    const knownProviders = ["external-http", "gemini", "anthropic", "openai", "openrouter"];
+    const providerChoices = knownProviders.includes(providerClean)
+      ? knownProviders
+      : [providerClean, ...knownProviders];
+    const providerOptions = providerChoices
+      .map((p) => {
+        const sel = p === providerClean ? " selected" : "";
+        const text = p === "external-http" ? "external-http (approved writes)" : p;
+        return `<option value="${escapeHtml(p)}"${sel}>${escapeHtml(text)}</option>`;
+      })
+      .join("");
+    const scopeLabel =
+      effectiveTargetWs === null
+        ? "Global (all workspaces)"
+        : `${effectiveTargetWs.displayName} (${effectiveTargetWs.slug})`;
+    const budgetVal = prefill.monthlyBudgetUsd === null ? "" : String(prefill.monthlyBudgetUsd);
+
+    if (existingKey !== undefined) {
+      const doneFactsHtml = renderFactsTable([
+        { label: "Provider", valueHtml: `<span class="mono">${escapeHtml(existingKey.provider)}</span>` },
+        { label: "Label", valueHtml: `<strong class="mono">${escapeHtml(existingKey.label)}</strong>` },
+        { label: "Scope", valueHtml: `<span class="mono">${escapeHtml(scopeLabel)}</span>` },
+        { label: "Updated", valueHtml: renderRelTime(existingKey.updatedAt) },
+      ]);
+      return `<section class="approve-card approve-card-done" data-approve-prefill="store-key" data-approve-state="active">
+        <div class="approve-card-head"><span class="badge-tag badge-tag-ok">Vaulted &amp; Active</span><span class="muted small">Encrypted at rest on Bay. Secrets never enter sandboxes.</span></div>
+        <h2 class="approve-card-title">${renderIcon("ok", 18, "ico")}Credential Vaulted &amp; Active</h2>
+        ${doneFactsHtml}
+        <div class="approve-actions">
+          <a class="act-btn-quiet" href="/v2/ui/settings/models">Open Models &amp; Keys</a>
+          <a class="act-btn-quiet" href="/v2/ui/approve">Approvals Inbox</a>
+        </div>
+        <details class="fold mt-14">
+          <summary>Rotate or replace secret</summary>
+          <form class="fold-body form-grid" data-approve-key-form>
+            <div class="field"><label for="ap-key-provider">Provider</label><select id="ap-key-provider" name="provider">${providerOptions}</select></div>
+            <div class="field"><label for="ap-key-label">Label</label><input id="ap-key-label" name="label" type="text" required value="${escapeHtml(labelClean)}"></div>
+            <div class="field"><label for="ap-key-scope">Scope</label><select id="ap-key-scope" name="scope">${scopeOptions}</select></div>
+            <div class="field"><label for="ap-key-budget">Monthly USD cap (optional)</label><input id="ap-key-budget" name="monthlyBudgetUsd" type="number" min="1" step="1" value="${escapeHtml(budgetVal)}" placeholder="optional"></div>
+            <div class="field"><label for="ap-key-secret">New secret (write-only)</label><input id="ap-key-secret" name="secret" type="password" autocomplete="off" required placeholder="Paste new token (cleared on save)"></div>
+            <button type="submit" class="act-btn-confirm approve-btn-primary" data-hold-confirm="1000"${actionDisabled}><span class="hold-label">${renderIcon("ok", 16, "ico")}<span>Hold 1s to Rotate Credential${passkeySuffix}</span></span></button>
+            <div class="status-msg" data-msg></div>
+          </form>
+        </details>
+      </section>`;
+    }
+
+    const factsHtml = renderFactsTable([
+      { label: "Provider", valueHtml: `<span class="mono">${escapeHtml(providerClean)}</span>` },
+      { label: "Label", valueHtml: `<strong class="mono">${escapeHtml(labelClean || "(required)")}</strong>` },
+      { label: "Scope", valueHtml: `<span class="mono">${escapeHtml(scopeLabel)}</span>` },
+    ]);
+    const editOpen = labelClean.length === 0 ? " open" : "";
+    return `<section class="approve-card" data-approve-prefill="store-key" data-approve-state="pending">
+      ${prefillTag}
+      <h2 class="approve-card-title">${renderIcon("key", 18, "ico")}Store Encrypted Credential</h2>
+      ${missingWsWarn}
+      ${factsHtml}
+      <form class="form-grid mt-14" data-approve-key-form>
+        <div class="field">
+          <label for="ap-key-secret">Secret token (write-only, never put in URL)</label>
+          <input id="ap-key-secret" name="secret" type="password" autocomplete="off" required placeholder="Paste token (bare tokens send as Bearer; prefix Basic ... if needed)"${actionDisabled}>
+        </div>
+        <div class="approve-actions">
+          <button type="submit" class="act-btn-confirm approve-btn-primary" data-hold-confirm="1000"${actionDisabled}><span class="hold-label">${renderIcon("ok", 16, "ico")}<span>Hold 1s to Store Credential${passkeySuffix}</span></span></button>
+          <a class="act-btn-quiet" href="/v2/ui/settings/models">Open Models &amp; Keys</a>
+        </div>
+        <div class="approve-hint">Encrypted with AES-256-GCM on Bay. Press and hold for 1 second to save.</div>
+        <div class="status-msg" data-msg></div>
+        <details class="fold mt-14"${editOpen}>
+          <summary>Edit provider, label, or scope</summary>
+          <div class="fold-body form-grid">
+            <div class="field"><label for="ap-key-provider">Provider</label><select id="ap-key-provider" name="provider">${providerOptions}</select></div>
+            <div class="field"><label for="ap-key-label">Label</label><input id="ap-key-label" name="label" type="text" required value="${escapeHtml(labelClean)}" placeholder="cms-publish"></div>
+            <div class="field"><label for="ap-key-scope">Scope</label><select id="ap-key-scope" name="scope">${scopeOptions}</select></div>
+            <div class="field"><label for="ap-key-budget">Monthly USD cap (optional)</label><input id="ap-key-budget" name="monthlyBudgetUsd" type="number" min="1" step="1" value="${escapeHtml(budgetVal)}" placeholder="optional"></div>
+          </div>
+        </details>
       </form>
     </section>`;
   }

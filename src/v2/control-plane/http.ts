@@ -729,10 +729,32 @@ function parseApprovePrefill(reqPath: string): ApprovePrefillAction | undefined 
     return { kind: "approval", approvalId, note };
   }
 
+  if (rawAction === "store-key" || rawAction === "store_key") {
+    // Strictly never read any `secret` query parameter from URLs.
+    const provider = capQueryValue(getQueryParam(reqPath, "provider"), 64).toLowerCase() || "external-http";
+    const label = capQueryValue(getQueryParam(reqPath, "label"), 128);
+    const rawScope = capQueryValue(getQueryParam(reqPath, "scope"), 32).toLowerCase();
+    const workspaceSlug = capQueryValue(getQueryParam(reqPath, "workspace"), 128);
+    const scope: "global" | "workspace" =
+      rawScope === "workspace" || (rawScope.length === 0 && workspaceSlug.length > 0) ? "workspace" : "global";
+    const rawBudget = capQueryValue(getQueryParam(reqPath, "budget"), 32);
+    const parsedBudget = rawBudget.length > 0 ? Number(rawBudget) : null;
+    const monthlyBudgetUsd =
+      parsedBudget !== null && Number.isFinite(parsedBudget) && parsedBudget > 0 ? parsedBudget : null;
+    return {
+      kind: "store-key",
+      provider,
+      label,
+      scope,
+      workspaceSlug: workspaceSlug.length > 0 ? workspaceSlug : null,
+      monthlyBudgetUsd,
+    };
+  }
+
   return {
     kind: "invalid",
     rawAction,
-    reason: `Unsupported approval action '${rawAction}'. Supported actions: model-override, delete-model-override, adopt-workspace, candle, approval.`,
+    reason: `Unsupported approval action '${rawAction}'. Supported actions: model-override, delete-model-override, adopt-workspace, candle, approval, store-key.`,
   };
 }
 
@@ -3547,6 +3569,7 @@ export async function handleControlPlaneRequest(
       approvals: deps.store.listApprovals(),
       overrides: deps.store.listModelOverrides(),
       candles: deps.store.listCandles(),
+      keys: deps.store.listWorkspaceKeys(),
       finder: buildFleetFinderPayload(workspaces, deps.store.listMilestones()),
       passkeyState: buildPasskeyUiState(req, principal, deps),
       prefill: parseApprovePrefill(req.path),

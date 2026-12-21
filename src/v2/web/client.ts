@@ -1115,53 +1115,80 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
   });
 
   // Write-only API Key Vault upload (never inside a GET form; clears secret immediately)
+  const submitVaultKey = async (opts) => {
+    const { provider, label, wsSelect, budgetRaw, secretEl, msg, submitBtn } = opts;
+    const wsVal = (wsSelect?.value || "").trim();
+    const wsId = wsVal === "__global__" || !wsVal ? null : (selectedWsId(wsSelect) || wsVal);
+    const budget = budgetRaw ? Number(budgetRaw) : null;
+    const secret = secretEl ? secretEl.value.trim() : "";
+    if (!provider || !secret) { setMsg(msg, "Provider and secret token are required.", "err"); return; }
+    if (!label) { setMsg(msg, "Credential label is required.", "err"); return; }
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const reqBody = await withPasskeyStepUp(
+        {
+          operation: "policy.write",
+          resource: "workspace_key",
+          workspaceId: wsId,
+          provider,
+          label,
+          monthlyBudgetUsd: budget,
+        },
+        {
+          provider,
+          label,
+          workspaceId: wsId,
+          secret,
+          monthlyBudgetUsd: budget,
+        },
+        msg,
+      );
+      const out = await apiJson("/v2/keys", "POST", reqBody);
+      if (secretEl) secretEl.value = "";
+      if (submitBtn) submitBtn.disabled = false;
+      if (!out.ok) { setMsg(msg, out.json.error || ("HTTP " + out.status), "err"); return; }
+      setMsg(msg, "Encrypted credential saved (" + provider + "/" + label + "). Reloading...", "ok");
+      setTimeout(() => window.location.reload(), 500);
+    } catch (err) {
+      if (secretEl) secretEl.value = "";
+      if (submitBtn) submitBtn.disabled = false;
+      setMsg(msg, err instanceof Error ? err.message : String(err), "err");
+    }
+  };
+
   const keyBtn = document.getElementById("save-key-btn");
   if (keyBtn) {
     keyBtn.addEventListener("click", async () => {
       const provider = (document.getElementById("key-provider")?.value || "").trim().toLowerCase();
       const label = (document.getElementById("key-label")?.value || "").trim() || ("default-" + provider);
-      const wsSelect = document.getElementById("key-ws");
-      const wsVal = (wsSelect?.value || "").trim();
-      const wsId = wsVal === "__global__" || !wsVal ? null : (selectedWsId(wsSelect) || wsVal);
-      const budgetRaw = (document.getElementById("key-budget")?.value || "").trim();
-      const budget = budgetRaw ? Number(budgetRaw) : null;
-      const secretEl = document.getElementById("key-secret");
-      const secret = secretEl ? secretEl.value.trim() : "";
-      const msg = document.getElementById("key-msg");
-      if (!provider || !secret) { setMsg(msg, "Provider and API key are required.", "err"); return; }
-      keyBtn.disabled = true;
-      try {
-        const reqBody = await withPasskeyStepUp(
-          {
-            operation: "policy.write",
-            resource: "workspace_key",
-            workspaceId: wsId,
-            provider,
-            label,
-            monthlyBudgetUsd: budget,
-          },
-          {
-            provider,
-            label,
-            workspaceId: wsId,
-            secret,
-            monthlyBudgetUsd: budget,
-          },
-          msg,
-        );
-        const out = await apiJson("/v2/keys", "POST", reqBody);
-        if (secretEl) secretEl.value = "";
-        keyBtn.disabled = false;
-        if (!out.ok) { setMsg(msg, out.json.error || ("HTTP " + out.status), "err"); return; }
-        setMsg(msg, "Encrypted key saved (" + provider + "/" + label + "). Reloading...", "ok");
-        setTimeout(() => window.location.reload(), 600);
-      } catch (err) {
-        if (secretEl) secretEl.value = "";
-        keyBtn.disabled = false;
-        setMsg(msg, err instanceof Error ? err.message : String(err), "err");
-      }
+      await submitVaultKey({
+        provider,
+        label,
+        wsSelect: document.getElementById("key-ws"),
+        budgetRaw: (document.getElementById("key-budget")?.value || "").trim(),
+        secretEl: document.getElementById("key-secret"),
+        msg: document.getElementById("key-msg"),
+        submitBtn: keyBtn,
+      });
     });
   }
+
+  document.querySelectorAll("[data-approve-key-form]").forEach((form) => {
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const provider = (form.querySelector("[name=provider]")?.value || "external-http").trim().toLowerCase();
+      const label = (form.querySelector("[name=label]")?.value || "").trim();
+      await submitVaultKey({
+        provider,
+        label,
+        wsSelect: form.querySelector("[name=scope]"),
+        budgetRaw: (form.querySelector("[name=monthlyBudgetUsd]")?.value || "").trim(),
+        secretEl: form.querySelector("[name=secret]"),
+        msg: form.querySelector("[data-msg]"),
+        submitBtn: form.querySelector("button[type=submit]"),
+      });
+    });
+  });
 
   // Model override approve / remove / resolve / live catalog
   const submitModelOverride = async (fromModel, toModel, scopeSelect, msg, submitBtn) => {

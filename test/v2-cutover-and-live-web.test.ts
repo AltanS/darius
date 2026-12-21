@@ -1600,7 +1600,7 @@ test("0.176.1: phone-first /v2/ui/approve pre-fill route, /v2/ui/approvals redir
   assert.match(candleApprove.rawBody, /data-approve-candle-form/u);
   assert.match(candleApprove.rawBody, /value="Checked page"/u);
 
-  // 7. /v2/ui/settings/models also honors query pre-fill.
+  // 7. /v2/ui/settings/models also honors query pre-fill and exposes external-http provider option.
   const modelsPrefill = await handleControlPlaneRequest(
     reqFor("phone-1", "GET", "/v2/ui/settings/models?from=balanced&to=gemini-4-helium&scope=global"),
     deps,
@@ -1609,6 +1609,45 @@ test("0.176.1: phone-first /v2/ui/approve pre-fill route, /v2/ui/approvals redir
   assert.ok(modelsPrefill.rawBody !== undefined);
   assert.match(modelsPrefill.rawBody, /id="ov-from" type="text" value="balanced"/u);
   assert.match(modelsPrefill.rawBody, /id="ov-to" type="text" value="gemini-4-helium"/u);
+  assert.match(modelsPrefill.rawBody, /<option value="external-http">external-http \(approved writes\)<\/option>/u);
+
+  // 8. /v2/ui/approve?action=store-key pre-fills provider/label/workspace, ignores any URL secret, and flips to Vaulted & Active once saved.
+  const storeKeyPending = await handleControlPlaneRequest(
+    reqFor(
+      "phone-1",
+      "GET",
+      "/v2/ui/approve?action=store-key&provider=external-http&label=partner-publish&workspace=acme&secret=NEVER_ECHO_THIS",
+    ),
+    deps,
+  );
+  assert.equal(storeKeyPending.status, 200);
+  assert.ok(storeKeyPending.rawBody !== undefined);
+  assert.match(storeKeyPending.rawBody, /Store Encrypted Credential/u);
+  assert.match(storeKeyPending.rawBody, /data-approve-key-form/u);
+  assert.match(storeKeyPending.rawBody, /partner-publish/u);
+  assert.match(storeKeyPending.rawBody, /data-hold-confirm="1000"/u);
+  assert.doesNotMatch(storeKeyPending.rawBody, /NEVER_ECHO_THIS/u);
+
+  deps.store.upsertWorkspaceKey({
+    id: "key_ext_1",
+    workspaceId: ws.id,
+    provider: "external-http",
+    label: "partner-publish",
+    ciphertextHex: "aa",
+    nonceHex: "bb",
+    tagHex: "cc",
+    monthlyBudgetUsd: null,
+    updatedAt: "2026-12-21T20:00:00Z",
+  });
+  const storeKeyActive = await handleControlPlaneRequest(
+    reqFor("phone-1", "GET", "/v2/ui/approve?action=store-key&provider=external-http&label=partner-publish&workspace=acme"),
+    deps,
+  );
+  assert.equal(storeKeyActive.status, 200);
+  assert.ok(storeKeyActive.rawBody !== undefined);
+  assert.match(storeKeyActive.rawBody, /approve-card-done/u);
+  assert.match(storeKeyActive.rawBody, /Credential Vaulted &amp; Active/u);
+  assert.match(storeKeyActive.rawBody, /data-approve-state="active"/u);
 });
 
 test("0.176.1: leading-dot repo skillPath allowed (.claude/skills/...) while .git/.env blocked, and partial job updates preserve scheduleCron/checkCommand", async () => {
