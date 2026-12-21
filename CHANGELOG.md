@@ -2,6 +2,19 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.176.1] - 2026-12-21
+
+Phone-first Approvals confirmation screen (`/v2/ui/approve`) with URL query-param pre-fill, plus four live-web vigil worker and scheduled-job fixes from canary testing.
+
+### Added
+
+- **Phone-first Approvals screen with URL param pre-fill (`src/v2/web/views.ts`, `src/v2/web/client.ts`, `src/v2/web/shell.ts`, `src/v2/web/styles.ts`, `src/v2/control-plane/http.ts`).** Added `GET /v2/ui/approve` (and `GET /v2/ui/approvals` redirect) supporting GET-only pre-filled confirmation cards (`action=model-override`, `delete-model-override`, `adopt-workspace`, `candle`, `approval`) with live current-vs-proposed summaries, HTML-escaped values, non-approver device guards, collapsible editable fields, one-tap full-width confirm buttons firing same-origin `POST`/`DELETE`, and the live pending capability approvals and lit Candles queue below. Also wired query pre-fill (`from`, `to`, `scope`, `workspace`) into `GET /v2/ui/settings/models`.
+- **Worker `http_fetch` HTML text extraction, full-body `contains`, and `light_candle` tool (`src/v2/worker/daemon.ts`, `src/v2/worker/main.ts`).** Added optional `extractText: true` (strips `<head>`, `<script>`, `<style>`, `<noscript>`, `<svg>`, comments, and HTML tags and decodes common entities before the 64 KiB cap) and `contains: string[]` (scans up to 20 substrings case-insensitively against the full fetched response up to 2 MiB before truncation) to `http_fetch`. Added the `light_candle` tool calling `POST /v2/candles/light` so sandboxed Task Djinns and vigils can raise keyed Candles directly on the Control Plane.
+
+### Fixed
+
+- **Leading-dot repo `skillPath` support and partial job updates (`src/v2/control-plane/http.ts`, `src/v2/mcp/remote-adapter.ts`, `src/v2/worker/daemon.ts`).** Allowed leading-dot repository skill paths such as `.claude/skills/<name>/SKILL.md` while continuing to block `.`, `..`, `.git`, `.env`, and `.env.*` segments on both Control Plane validation and worker file reads. Preserved existing `scheduleCron`, `checkCommand`, `triggerKind`, and `nextDueAt` when omitted on partial `POST /v2/workspaces/:ws/jobs` upserts (clearing only on explicit `null`).
+
 ## [0.176.0] - 2026-12-21
 
 Device-split approver UX (Architecture 2), scheduled job skills and live-web `http_fetch` / `propose_external_write` worker tools, server-side S3 Parquet EventSink with DuckDB CLI in the production Docker image, `darius mcp --remote-only`, and `darius v2 export-markdown`.

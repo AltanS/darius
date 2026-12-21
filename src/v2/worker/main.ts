@@ -16,6 +16,8 @@ import {
   WorkerDaemon,
   type ExecuteApprovedWriteInput,
   type ExecuteApprovedWriteResult,
+  type LightCandleInput,
+  type LightCandleResult,
   type WorkerJobPlan,
 } from "./daemon.ts";
 import { createHttpFetchExecutor } from "./http-fetch.ts";
@@ -187,6 +189,41 @@ async function executeApprovedWriteViaControlPlane(
   }
 }
 
+async function lightCandleViaControlPlane(
+  httpBaseUrl: string,
+  authToken: string | null,
+  input: LightCandleInput,
+): Promise<LightCandleResult> {
+  const headers = new Headers({ "content-type": "application/json" });
+  if (authToken !== null && authToken.length > 0) {
+    headers.set("authorization", `Bearer ${authToken}`);
+  }
+  try {
+    const res = await fetch(`${httpBaseUrl}/v2/candles/light`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        workspaceId: input.workspaceId,
+        key: input.key,
+        title: input.title,
+        body: input.body,
+        severity: input.severity,
+      }),
+    });
+    const text = await res.text();
+    const parsed = parseJsonRecord(text);
+    if (!res.ok) {
+      const errMsg = parsed.ok && isString(parsed.value.error) ? parsed.value.error : text.slice(0, 300);
+      return { ok: false, status: res.status, error: errMsg };
+    }
+    const candleId = parsed.ok && isString(parsed.value.candleId) ? parsed.value.candleId : undefined;
+    const state = parsed.ok && isString(parsed.value.state) ? parsed.value.state : undefined;
+    return { ok: true, status: res.status, candleId, state };
+  } catch (cause) {
+    return { ok: false, status: 502, error: errorMessage(cause) };
+  }
+}
+
 async function sleep(ms: number): Promise<void> {
   await new Promise<void>((resolve) => {
     const timer = setTimeout(resolve, ms);
@@ -244,6 +281,7 @@ async function runWorkerMain(): Promise<void> {
       });
     },
     executeApprovedWrite: (input) => executeApprovedWriteViaControlPlane(httpBaseUrl, cfg.authToken, input),
+    lightCandle: (input) => lightCandleViaControlPlane(httpBaseUrl, cfg.authToken, input),
     resolveJobPlan: (opts): WorkerJobPlan => {
       const slugCandidate = opts.repoSlug ?? opts.workspaceId;
       const directPath = discoveredRepos.bySlug.get(slugCandidate) ?? discoveredRepos.bySlug.get(opts.workspaceId);
@@ -267,9 +305,10 @@ async function runWorkerMain(): Promise<void> {
         "You have sandbox tools: sandbox_read_file, sandbox_write_file, and sandbox_exec.",
         ...(hasHttpRead
           ? [
-              "You also have read-only http_fetch (GET/HEAD only, outside the sandbox, recorded to cassette, SSRF-protected) for allowed external URLs.",
+              "You also have read-only http_fetch (GET/HEAD only, outside the sandbox, recorded to cassette, SSRF-protected) for allowed external URLs. Pass extractText: true to strip HTML boilerplate or contains: [...] to check substrings across the full fetched body before truncation.",
             ]
           : []),
+        "Use light_candle to alert the human operator with a keyed Candle whenever a vigil check fails, drifts, or needs a ruling.",
         "If an external HTTP write is needed, use propose_external_write so the human operator approves the exact hashed payload and Bay executes it once using vaulted credentials.",
       ];
       return {
@@ -286,6 +325,7 @@ async function runWorkerMain(): Promise<void> {
         readsUntrustedExternal,
         capabilityPolicy: {
           http_fetch: hasHttpRead ? "allow" : "deny",
+          light_candle: "allow",
           propose_external_write: "allow",
         },
       };

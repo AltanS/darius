@@ -1613,6 +1613,60 @@ dialog.finder-dlg::backdrop { background: var(--scrim); }
   flex-wrap: wrap;
 }
 
+/* Phone-first Approvals & pre-filled confirmation screen (/v2/ui/approve) */
+.approve-card {
+  padding: 16px;
+  border: 1px solid var(--color-gold);
+  background: var(--color-surface);
+  margin-bottom: 18px;
+}
+.approve-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.approve-card-title {
+  margin: 0 0 10px;
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--color-parchment);
+}
+.approve-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+.approve-btn-primary {
+  width: 100%;
+  min-height: 48px;
+  justify-content: center;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+@media (min-width: 640px) {
+  .approve-btn-primary {
+    width: auto;
+    min-width: 240px;
+    padding: 0 22px;
+  }
+}
+.approve-body-box {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  background: var(--color-night);
+  font-size: 13px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 /* Responsive chrome visibility (placed last to win cascade over base flex/inline-flex rules) */
 @media (min-width: 1024px) {
   .tabbar,

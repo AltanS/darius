@@ -52,7 +52,7 @@ Worker environment variables (`src/v2/worker/main.ts`):
 - `DARIUS_WORKER_HTTP_ALLOW_DOMAINS`: optional comma-separated public domains allowed for read-only `http_fetch` (`GET`/`HEAD` only, zero credentials, SSRF-blocked) in addition to per-job `fixedAllowedUrls`.
 - `DARIUS_WORKER_EXIT_AFTER_WELCOME`: set to `1` for one-shot connectivity smoke tests.
 
-Machine Workers execute Task Djinn turns through the Control Plane LLM proxy (`POST /v2/worker/llm-step`, zero raw provider keys on workers), advertise discovered local repositories for per-worker repo-affinity routing (`004_worker_repos.sql`), load job `skillPath` files safely from the checked-out worktree, bind `X-Tailnet-Device` WebSockets to the authenticated device name, and support sealed `http_fetch` plus human-approved `propose_external_write` intents executed single-use on Bay.
+Machine Workers execute Task Djinn turns through the Control Plane LLM proxy (`POST /v2/worker/llm-step`, zero raw provider keys on workers), advertise discovered local repositories for per-worker repo-affinity routing (`004_worker_repos.sql`), load job `skillPath` files safely from the checked-out worktree (including `.claude/skills/...`, blocking `.git` and `.env*`), bind `X-Tailnet-Device` WebSockets to the authenticated device name, and support sealed `http_fetch` (with optional `extractText` and full-body `contains` checks), `light_candle`, and human-approved `propose_external_write` intents executed single-use on Bay.
 
 ## 5. Connecting `darius console`
 

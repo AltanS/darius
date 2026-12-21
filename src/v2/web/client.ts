@@ -1042,6 +1042,30 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
   }
 
   // Model override approve / remove / resolve / live catalog
+  const submitModelOverride = async (fromModel, toModel, scopeSelect, msg, submitBtn) => {
+    const scopeVal = (scopeSelect?.value || "__global__").trim();
+    if (!fromModel || !toModel) { setMsg(msg, "From model and target model are required.", "err"); return; }
+    const isGlobal = scopeVal === "__global__";
+    const ws = isGlobal ? "_global" : scopeVal;
+    const targetWs = isGlobal ? null : (selectedWsId(scopeSelect) || scopeVal);
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const reqBody = await withPasskeyStepUp(
+        { operation: "policy.write", workspaceId: targetWs, fromModel, toModel },
+        { fromModel, toModel, scope: isGlobal ? "global" : "workspace" },
+        msg,
+      );
+      const out = await apiJson("/v2/workspaces/" + encodeURIComponent(ws) + "/model-overrides", "POST", reqBody);
+      if (submitBtn) submitBtn.disabled = false;
+      if (!out.ok) { setMsg(msg, out.json.error || ("HTTP " + out.status), "err"); return; }
+      setMsg(msg, "Trusted override saved: " + fromModel + " -> " + toModel + ". Reloading...", "ok");
+      setTimeout(() => window.location.reload(), 500);
+    } catch (err) {
+      if (submitBtn) submitBtn.disabled = false;
+      setMsg(msg, err instanceof Error ? err.message : String(err), "err");
+    }
+  };
+
   const overrideForm = document.getElementById("override-form");
   if (overrideForm) {
     overrideForm.addEventListener("submit", async (e) => {
@@ -1049,27 +1073,133 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
       const fromModel = (document.getElementById("ov-from")?.value || "").trim();
       const toModel = (document.getElementById("ov-to")?.value || "").trim();
       const scopeSelect = document.getElementById("ov-scope");
-      const scopeVal = (scopeSelect?.value || "__global__").trim();
       const msg = document.getElementById("ov-msg");
-      if (!fromModel || !toModel) { setMsg(msg, "From model and target model are required.", "err"); return; }
-      const isGlobal = scopeVal === "__global__";
-      const ws = isGlobal ? "_global" : scopeVal;
-      const targetWs = isGlobal ? null : (selectedWsId(scopeSelect) || scopeVal);
+      const btn = overrideForm.querySelector("button[type=submit]");
+      await submitModelOverride(fromModel, toModel, scopeSelect, msg, btn);
+    });
+  }
+
+  // Dedicated /v2/ui/approve pre-filled confirmation forms
+  document.querySelectorAll("[data-approve-override-form]").forEach((form) => {
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fromModel = (form.querySelector("[name=fromModel]")?.value || "").trim();
+      const toModel = (form.querySelector("[name=toModel]")?.value || "").trim();
+      const scopeSelect = form.querySelector("[name=scope]");
+      const msg = form.querySelector("[data-msg]");
+      const btn = form.querySelector("button[type=submit]");
+      await submitModelOverride(fromModel, toModel, scopeSelect, msg, btn);
+    });
+  });
+
+  document.querySelectorAll("[data-approve-delete-override-form]").forEach((form) => {
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fromModel = (form.getAttribute("data-from") || "").trim().toLowerCase();
+      const ws = form.getAttribute("data-ws") || "_global";
+      const isGlobal = form.getAttribute("data-scope") === "global";
+      const wsIdAttr = (form.getAttribute("data-ws-id") || "").trim();
+      const targetWs = isGlobal ? null : (wsIdAttr || ws);
+      const msg = form.querySelector("[data-msg]");
+      const btn = form.querySelector("button[type=submit]");
+      if (!fromModel) { setMsg(msg, "From model is required.", "err"); return; }
+      if (btn) btn.disabled = true;
       try {
         const reqBody = await withPasskeyStepUp(
-          { operation: "policy.write", workspaceId: targetWs, fromModel, toModel },
-          { fromModel, toModel, scope: isGlobal ? "global" : "workspace" },
+          { operation: "policy.write", action: "delete_model_override", workspaceId: targetWs, fromModel },
+          {},
           msg,
         );
-        const out = await apiJson("/v2/workspaces/" + encodeURIComponent(ws) + "/model-overrides", "POST", reqBody);
+        const qs = isGlobal ? "?scope=global" : "";
+        const out = await apiJson("/v2/workspaces/" + encodeURIComponent(ws) + "/model-overrides/" + encodeURIComponent(fromModel) + qs, "DELETE", reqBody);
+        if (btn) btn.disabled = false;
         if (!out.ok) { setMsg(msg, out.json.error || ("HTTP " + out.status), "err"); return; }
-        setMsg(msg, "Trusted override saved: " + fromModel + " -> " + toModel + ". Reloading...", "ok");
+        setMsg(msg, "Model override removed (" + fromModel + "). Reloading...", "ok");
         setTimeout(() => window.location.reload(), 500);
       } catch (err) {
+        if (btn) btn.disabled = false;
         setMsg(msg, err instanceof Error ? err.message : String(err), "err");
       }
     });
-  }
+  });
+
+  document.querySelectorAll("[data-approve-adopt-form]").forEach((form) => {
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const msg = form.querySelector("[data-msg]");
+      const btn = form.querySelector("button[type=submit]");
+      const slug = (form.querySelector("[name=slug]")?.value || "").trim();
+      const displayName = (form.querySelector("[name=displayName]")?.value || slug).trim();
+      const isoVal = form.querySelector("[name=defaultIsolation]")?.value || "container";
+      const defaultIsolation = isoVal === "microvm" ? "microvm" : "container";
+      const rawIcon = (form.querySelector("[name=iconValue]")?.value || "").trim();
+      const iconKind = rawIcon.length > 0 ? "emoji" : null;
+      const iconValue = rawIcon.length > 0 ? rawIcon : null;
+      const rawCap = (form.querySelector("[name=dailySpendCap]")?.value || "").trim();
+      let dailySpendCap = 10;
+      if (rawCap.length > 0) {
+        const parsedCap = Number(rawCap);
+        if (!Number.isFinite(parsedCap) || parsedCap < 0) {
+          setMsg(msg, "Daily spend cap must be a non-negative number.", "err");
+          return;
+        }
+        dailySpendCap = parsedCap;
+      }
+      if (!slug || !displayName) {
+        setMsg(msg, "Slug and display name are required.", "err");
+        return;
+      }
+      if (btn) btn.disabled = true;
+      try {
+        setMsg(msg, "Adopting workspace " + slug + "...", "");
+        const out = await createWorkspaceViaApi(
+          { slug, displayName, defaultIsolation, iconKind, iconValue, dailySpendCap },
+          msg,
+        );
+        if (btn) btn.disabled = false;
+        if (!out.ok) { setMsg(msg, out.json.error || ("HTTP " + out.status), "err"); return; }
+        setMsg(msg, "Workspace " + slug + " adopted. Opening...", "ok");
+        setTimeout(() => { window.location.assign("/v2/ui/w/" + encodeURIComponent(slug)); }, 350);
+      } catch (err) {
+        if (btn) btn.disabled = false;
+        setMsg(msg, err instanceof Error ? err.message : String(err), "err");
+      }
+    });
+  });
+
+  document.querySelectorAll("[data-approve-candle-form]").forEach((form) => {
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const ws = form.getAttribute("data-ws") || "";
+      const key = form.getAttribute("data-key") || "";
+      const decision = (form.querySelector("[name=decision]")?.value || "accept").trim();
+      const note = (form.querySelector("[name=note]")?.value || "").trim();
+      const msg = form.querySelector("[data-msg]");
+      const btn = form.querySelector("button[type=submit]");
+      if (decision === "answer" && !note) {
+        setMsg(msg, "Enter a ruling note before confirming Answer.", "err");
+        return;
+      }
+      const op = decision === "answer" ? "candle.answer" : decision === "accept" ? "candle.accept" : "candle.out";
+      if (btn) btn.disabled = true;
+      try {
+        const baseBody = { workspaceId: ws, key, action: decision, note: note || null };
+        const reqBody = await withPasskeyStepUp(
+          { operation: op, workspaceId: ws, key, action: decision, note: note || null },
+          baseBody,
+          msg,
+        );
+        const out = await apiJson("/v2/candles/action", "POST", reqBody);
+        if (btn) btn.disabled = false;
+        if (!out.ok) { setMsg(msg, out.json.error || ("HTTP " + out.status), "err"); return; }
+        setMsg(msg, "Candle updated (" + decision + "). Reloading...", "ok");
+        setTimeout(() => window.location.reload(), 450);
+      } catch (err) {
+        if (btn) btn.disabled = false;
+        setMsg(msg, err instanceof Error ? err.message : String(err), "err");
+      }
+    });
+  });
 
   document.querySelectorAll("[data-delete-override]").forEach((btn) => {
     btn.addEventListener("click", async () => {

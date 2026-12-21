@@ -19,7 +19,7 @@ import { renderGem, renderIcon, type GlyphName } from "./glyphs.ts";
 export type UiTheme = "dark" | "light" | "system";
 export type UiDensity = "normal" | "compact";
 
-export type ActiveNavSection = "overview" | "djinns" | "workers" | "models" | "memory" | "workspace";
+export type ActiveNavSection = "overview" | "approve" | "djinns" | "workers" | "models" | "memory" | "workspace";
 export type ActiveWorkspaceTab = "overview" | "milestones" | "djinns" | "candles" | "memory";
 
 export interface FinderPayloadEntry {
@@ -129,7 +129,13 @@ export function renderShell(opts: ShellRenderOptions): string {
     }
   }
 
-  const navLink = (href: string, section: ActiveNavSection, icon: "overview" | "djinn" | "machine" | "model" | "memory", label: string, badgeHtml = ""): string => {
+  const navLink = (
+    href: string,
+    section: ActiveNavSection,
+    icon: "overview" | "approval" | "djinn" | "machine" | "model" | "memory",
+    label: string,
+    badgeHtml = "",
+  ): string => {
     const on = opts.activeSection === section ? " on" : "";
     const cur = opts.activeSection === section ? ` aria-current="page"` : "";
     return `<a class="rail-item${on}" href="${href}"${cur}><span class="rail-item-l">${renderIcon(icon, 16, "rail-ico")}<span class="rail-label">${escapeHtml(label)}</span></span>${badgeHtml}</a>`;
@@ -244,6 +250,13 @@ export function renderShell(opts: ShellRenderOptions): string {
     <div class="rail-sect">Control Plane</div>
     <nav class="rail-nav">
       ${navLink("/v2/ui", "overview", "overview", "Overview", renderStateBadge("lit", urgentCount))}
+      ${navLink(
+        "/v2/ui/approve",
+        "approve",
+        "approval",
+        "Approvals",
+        renderStateBadge("pending", opts.snapshot.pendingApprovals + opts.snapshot.litCandles.length),
+      )}
       ${navLink("/v2/ui/djinns", "djinns", "djinn", "Djinns", renderStateBadge("running", activeDjinns))}
       ${navLink("/v2/ui/workers", "workers", "machine", "Workers & Jobs", opts.snapshot.onlineWorkers > 0 ? renderStateBadge("online", opts.snapshot.onlineWorkers) : "")}
       ${navLink("/v2/ui/settings/models", "models", "model", "Models & Keys")}

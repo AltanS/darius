@@ -18,6 +18,7 @@ import {
 } from "../contracts/api.ts";
 import type {
   ApprovalRecord,
+  CandleRecord,
   EncryptedWorkspaceKeyRecord,
   JobRecord,
   MilestoneRecord,
@@ -166,6 +167,13 @@ export interface WorkersPageRenderOptions extends UiPrefs {
   readonly finder: ShellFinderPayload;
 }
 
+export interface ModelOverridePrefill {
+  readonly fromModel?: string;
+  readonly toModel?: string;
+  readonly scope?: "global" | "workspace";
+  readonly workspaceSlug?: string | null;
+}
+
 export interface ModelsKeysPageRenderOptions extends UiPrefs {
   readonly snapshot: DashboardSnapshot;
   readonly workspaces: readonly WorkspaceRecord[];
@@ -173,6 +181,59 @@ export interface ModelsKeysPageRenderOptions extends UiPrefs {
   readonly overrides: readonly ModelOverrideRecord[];
   readonly finder: ShellFinderPayload;
   readonly passkeyState?: PasskeyUiState;
+  readonly prefillOverride?: ModelOverridePrefill;
+}
+
+export type ApprovePrefillAction =
+  | {
+      readonly kind: "model-override";
+      readonly fromModel: string;
+      readonly toModel: string;
+      readonly scope: "global" | "workspace";
+      readonly workspaceSlug: string | null;
+    }
+  | {
+      readonly kind: "delete-model-override";
+      readonly fromModel: string;
+      readonly scope: "global" | "workspace";
+      readonly workspaceSlug: string | null;
+    }
+  | {
+      readonly kind: "adopt-workspace";
+      readonly slug: string;
+      readonly displayName: string;
+      readonly defaultIsolation: "container" | "microvm";
+      readonly dailySpendCap: number;
+      readonly iconValue: string | null;
+    }
+  | {
+      readonly kind: "candle";
+      readonly workspace: string;
+      readonly key: string;
+      readonly decision: "answer" | "accept" | "out";
+      readonly note: string;
+    }
+  | {
+      readonly kind: "approval";
+      readonly approvalId: string;
+      readonly note: string;
+    }
+  | {
+      readonly kind: "invalid";
+      readonly rawAction: string;
+      readonly reason: string;
+    };
+
+export interface ApprovePageRenderOptions extends UiPrefs {
+  readonly snapshot: DashboardSnapshot;
+  readonly workspaces: readonly WorkspaceRecord[];
+  readonly workers: readonly WorkerRecord[];
+  readonly approvals: readonly ApprovalRecord[];
+  readonly overrides: readonly ModelOverrideRecord[];
+  readonly candles: readonly CandleRecord[];
+  readonly finder: ShellFinderPayload;
+  readonly passkeyState?: PasskeyUiState;
+  readonly prefill?: ApprovePrefillAction;
 }
 
 export interface MemoryPageRenderOptions extends UiPrefs {
@@ -1472,11 +1533,25 @@ export function renderModelsKeysPageHtml(opts: ModelsKeysPageRenderOptions): str
     ? ""
     : `<div class="ws-banner-warn mb-14">Read/order-only device (not in <code>APPROVER_DEVICES</code>). Open this page on an approver device to store keys, approve model overrides, or manage passkeys.</div>`;
   const wsSlugMap = buildWorkspaceSlugMap(opts.workspaces);
+  const sortedWs = opts.workspaces.toSorted((a, b) => a.slug.localeCompare(b.slug));
+  const prefillFrom = opts.prefillOverride?.fromModel ?? "";
+  const prefillTo = opts.prefillOverride?.toModel ?? "";
+  const prefillScopeWs =
+    opts.prefillOverride?.scope === "workspace" && opts.prefillOverride.workspaceSlug !== undefined && opts.prefillOverride.workspaceSlug !== null
+      ? opts.prefillOverride.workspaceSlug.toLowerCase()
+      : "";
   const wsOptions =
     `<option value="__global__" data-ws-id="">Global (all workspaces)</option>` +
-    opts.workspaces
-      .toSorted((a, b) => a.slug.localeCompare(b.slug))
+    sortedWs
       .map((w) => `<option value="${escapeHtml(w.slug)}" data-ws-id="${escapeHtml(w.id)}">${escapeHtml(w.displayName)} (${escapeHtml(w.slug)})</option>`)
+      .join("");
+  const ovScopeOptions =
+    `<option value="__global__" data-ws-id=""${prefillScopeWs.length === 0 ? " selected" : ""}>Global (all workspaces)</option>` +
+    sortedWs
+      .map((w) => {
+        const sel = prefillScopeWs.length > 0 && (w.slug.toLowerCase() === prefillScopeWs || w.id.toLowerCase() === prefillScopeWs) ? " selected" : "";
+        return `<option value="${escapeHtml(w.slug)}" data-ws-id="${escapeHtml(w.id)}"${sel}>${escapeHtml(w.displayName)} (${escapeHtml(w.slug)})</option>`;
+      })
       .join("");
 
   const keysTable =
@@ -1530,9 +1605,9 @@ export function renderModelsKeysPageHtml(opts: ModelsKeysPageRenderOptions): str
           <div class="panel-head"><h2 class="panel-title">${renderIcon("model", 15, "ico")}Trusted Model Overrides</h2></div>
           ${overridesTable}
           <form id="override-form" class="form-grid mt-14">
-            <div class="field"><label for="ov-from">From model or tier</label><input id="ov-from" type="text" placeholder="balanced, fast, deep, sonnet"></div>
-            <div class="field"><label for="ov-to">Target live model</label><input id="ov-to" type="text" placeholder="gemini-4-helium"></div>
-            <div class="field"><label for="ov-scope">Scope</label><select id="ov-scope">${wsOptions}</select></div>
+            <div class="field"><label for="ov-from">From model or tier</label><input id="ov-from" type="text" value="${escapeHtml(prefillFrom)}" placeholder="balanced, fast, deep, sonnet"></div>
+            <div class="field"><label for="ov-to">Target live model</label><input id="ov-to" type="text" value="${escapeHtml(prefillTo)}" placeholder="gemini-4-helium"></div>
+            <div class="field"><label for="ov-scope">Scope</label><select id="ov-scope">${ovScopeOptions}</select></div>
             <button type="submit" class="act-btn"${approveDisabled}>Approve Override</button>
           </form>
           <div class="status-msg" id="ov-msg"></div>
@@ -1658,6 +1733,353 @@ export function renderMemoryPageHtml(opts: MemoryPageRenderOptions): string {
     workspaces: opts.workspaces,
     snapshot: opts.snapshot,
     finder: opts.finder,
+    theme: opts.theme,
+    density: opts.density,
+    mainHtml,
+  });
+}
+
+function renderApprovePrefillCard(
+  opts: ApprovePageRenderOptions,
+  wsSlugMap: ReadonlyMap<string, string>,
+  canApprove: boolean,
+  requirePasskey: boolean,
+  blockedNoPasskey: boolean,
+): string {
+  const prefill = opts.prefill;
+  if (prefill === undefined) return "";
+
+  const actionDisabled = !canApprove || blockedNoPasskey ? " disabled" : "";
+  const passkeySuffix = requirePasskey ? " with Passkey" : "";
+  const prefillTag = `<div class="approve-card-head"><span class="badge-tag">Pre-filled from link</span><span class="muted small">Review before confirming. Nothing changes until you tap confirm.</span></div>`;
+  const sortedWs = opts.workspaces.toSorted((a, b) => a.slug.localeCompare(b.slug));
+
+  if (prefill.kind === "invalid") {
+    return `<section class="approve-card" data-approve-prefill="invalid">
+      ${prefillTag}
+      <h2 class="approve-card-title">Invalid approval link</h2>
+      <p class="small muted mt-0 mb-0">${escapeHtml(prefill.reason)}</p>
+    </section>`;
+  }
+
+  if (prefill.kind === "model-override") {
+    const matchedWs =
+      prefill.scope === "workspace" && prefill.workspaceSlug !== null
+        ? sortedWs.find((w) => w.slug.toLowerCase() === prefill.workspaceSlug?.toLowerCase() || w.id === prefill.workspaceSlug) ?? null
+        : null;
+    const effectiveTargetWs = prefill.scope === "global" ? null : matchedWs;
+    const targetWsId = effectiveTargetWs === null ? null : effectiveTargetWs.id;
+    const fromLower = prefill.fromModel.trim().toLowerCase();
+    const existing = opts.overrides.find(
+      (o) => o.workspaceId === targetWsId && o.fromModel.trim().toLowerCase() === fromLower,
+    );
+    const alreadyActive =
+      existing !== undefined && existing.toModel.trim().toLowerCase() === prefill.toModel.trim().toLowerCase();
+    const missingWsWarn =
+      prefill.scope === "workspace" && prefill.workspaceSlug !== null && effectiveTargetWs === null
+        ? `<div class="ws-banner-warn mb-14">Workspace <code>${escapeHtml(prefill.workspaceSlug)}</code> is not registered yet. Pick an existing scope below or adopt the workspace first.</div>`
+        : "";
+    const scopeOptions =
+      `<option value="__global__" data-ws-id=""${effectiveTargetWs === null ? " selected" : ""}>Global (all workspaces)</option>` +
+      sortedWs
+        .map((w) => {
+          const sel = effectiveTargetWs !== null && effectiveTargetWs.id === w.id ? " selected" : "";
+          return `<option value="${escapeHtml(w.slug)}" data-ws-id="${escapeHtml(w.id)}"${sel}>${escapeHtml(w.displayName)} (${escapeHtml(w.slug)})</option>`;
+        })
+        .join("");
+    const factsHtml = renderFactsTable([
+      {
+        label: "Scope",
+        valueHtml:
+          effectiveTargetWs === null
+            ? `<span class="mono">Global (all workspaces)</span>`
+            : `<span class="mono">${escapeHtml(effectiveTargetWs.displayName)} (${escapeHtml(effectiveTargetWs.slug)})</span>`,
+      },
+      { label: "From model / tier", valueHtml: `<span class="mono">${escapeHtml(prefill.fromModel || "(required)")}</span>` },
+      {
+        label: "Current mapping",
+        valueHtml:
+          existing === undefined
+            ? `<span class="muted">none (auto-route)</span>`
+            : `<span class="mono">${escapeHtml(existing.toModel)}</span> <span class="muted small">(by ${escapeHtml(existing.approvedBy)})</span>`,
+      },
+      {
+        label: "New target model",
+        valueHtml: `<strong class="mono">${escapeHtml(prefill.toModel || "(required)")}</strong>${alreadyActive ? ` <span class="muted small">(already active)</span>` : ""}`,
+      },
+    ]);
+    const editOpen = prefill.fromModel.length === 0 || prefill.toModel.length === 0 ? " open" : "";
+    return `<section class="approve-card" data-approve-prefill="model-override">
+      ${prefillTag}
+      <h2 class="approve-card-title">Confirm Model Override</h2>
+      ${missingWsWarn}
+      ${factsHtml}
+      <form class="mt-14" data-approve-override-form>
+        <div class="approve-actions">
+          <button type="submit" class="act-btn approve-btn-primary"${actionDisabled}>Confirm Model Override${passkeySuffix}</button>
+          <a class="act-btn-quiet" href="/v2/ui/settings/models">Open Models &amp; Keys</a>
+        </div>
+        <div class="status-msg" data-msg></div>
+        <details class="fold mt-14"${editOpen}>
+          <summary>Edit values before confirming</summary>
+          <div class="fold-body form-grid">
+            <div class="field"><label for="ap-ov-from">From model or tier</label><input id="ap-ov-from" name="fromModel" type="text" required value="${escapeHtml(prefill.fromModel)}" placeholder="balanced, fast, deep, sonnet"></div>
+            <div class="field"><label for="ap-ov-to">Target live model</label><input id="ap-ov-to" name="toModel" type="text" required value="${escapeHtml(prefill.toModel)}" placeholder="gemini-4-helium"></div>
+            <div class="field"><label for="ap-ov-scope">Scope</label><select id="ap-ov-scope" name="scope">${scopeOptions}</select></div>
+          </div>
+        </details>
+      </form>
+    </section>`;
+  }
+
+  if (prefill.kind === "delete-model-override") {
+    const matchedWs =
+      prefill.scope === "workspace" && prefill.workspaceSlug !== null
+        ? sortedWs.find((w) => w.slug.toLowerCase() === prefill.workspaceSlug?.toLowerCase() || w.id === prefill.workspaceSlug) ?? null
+        : null;
+    const effectiveTargetWs = prefill.scope === "global" ? null : matchedWs;
+    const targetWsId = effectiveTargetWs === null ? null : effectiveTargetWs.id;
+    const fromLower = prefill.fromModel.trim().toLowerCase();
+    const existing = opts.overrides.find(
+      (o) => o.workspaceId === targetWsId && o.fromModel.trim().toLowerCase() === fromLower,
+    );
+    const factsHtml = renderFactsTable([
+      {
+        label: "Scope",
+        valueHtml:
+          effectiveTargetWs === null
+            ? `<span class="mono">Global (all workspaces)</span>`
+            : `<span class="mono">${escapeHtml(effectiveTargetWs.displayName)} (${escapeHtml(effectiveTargetWs.slug)})</span>`,
+      },
+      { label: "From model / tier", valueHtml: `<span class="mono">${escapeHtml(prefill.fromModel)}</span>` },
+      {
+        label: "Current mapping",
+        valueHtml: existing === undefined ? `<span class="muted">Not currently set</span>` : `<span class="mono">${escapeHtml(existing.toModel)}</span>`,
+      },
+    ]);
+    const deleteWsSlug = effectiveTargetWs === null ? "_global" : effectiveTargetWs.slug;
+    const deleteScope = effectiveTargetWs === null ? "global" : "workspace";
+    return `<section class="approve-card" data-approve-prefill="delete-model-override">
+      ${prefillTag}
+      <h2 class="approve-card-title">Remove Model Override</h2>
+      ${factsHtml}
+      <form class="mt-14" data-approve-delete-override-form data-from="${escapeHtml(fromLower)}" data-ws="${escapeHtml(deleteWsSlug)}" data-ws-id="${escapeHtml(targetWsId ?? "")}" data-scope="${deleteScope}">
+        <div class="approve-actions">
+          <button type="submit" class="act-btn-danger approve-btn-primary"${actionDisabled || existing === undefined ? " disabled" : ""}>Remove Model Override${passkeySuffix}</button>
+          <a class="act-btn-quiet" href="/v2/ui/settings/models">Open Models &amp; Keys</a>
+        </div>
+        <div class="status-msg" data-msg></div>
+      </form>
+    </section>`;
+  }
+
+  if (prefill.kind === "adopt-workspace") {
+    const existingWs = opts.workspaces.find((w) => w.slug.toLowerCase() === prefill.slug.toLowerCase()) ?? null;
+    if (existingWs !== null) {
+      return `<section class="approve-card" data-approve-prefill="adopt-workspace">
+        ${prefillTag}
+        <h2 class="approve-card-title">Workspace Already Registered</h2>
+        <p class="small mt-0">Workspace <strong class="mono">${escapeHtml(existingWs.slug)}</strong> (${escapeHtml(existingWs.displayName)}) is already active on the Control Plane.</p>
+        <div class="approve-actions">
+          <a class="act-btn approve-btn-primary" href="/v2/ui/w/${encodeURIComponent(existingWs.slug)}">Open ${escapeHtml(existingWs.displayName)}</a>
+        </div>
+      </section>`;
+    }
+    const slugErr = prefill.slug.length > 0 ? workspaceSlugProblem(prefill.slug) : "Slug is required.";
+    const matchingWorkers = opts.workers
+      .filter((w) => (w.repos ?? []).some((r) => r.trim().toLowerCase() === prefill.slug.toLowerCase()))
+      .map((w) => w.name);
+    const factsHtml = renderFactsTable([
+      { label: "Slug", valueHtml: `<strong class="mono">${escapeHtml(prefill.slug || "(required)")}</strong>` },
+      { label: "Display name", valueHtml: escapeHtml(prefill.displayName || prefill.slug || "(required)") },
+      { label: "Isolation", valueHtml: `<span class="mono">${escapeHtml(prefill.defaultIsolation)}</span>` },
+      { label: "Daily spend cap", valueHtml: `<span class="mono">$${String(prefill.dailySpendCap)}/day</span>` },
+      {
+        label: "Worker discovery",
+        valueHtml:
+          matchingWorkers.length > 0
+            ? `<span class="mono">${escapeHtml(matchingWorkers.join(", "))}</span>`
+            : `<span class="muted">Manual adoption (not advertised by an online worker yet)</span>`,
+      },
+    ]);
+    const editOpen = slugErr !== null ? " open" : "";
+    return `<section class="approve-card" data-approve-prefill="adopt-workspace">
+      ${prefillTag}
+      <h2 class="approve-card-title">Confirm &amp; Adopt Workspace</h2>
+      ${slugErr !== null ? `<div class="ws-banner-warn mb-14">${escapeHtml(slugErr)}</div>` : ""}
+      ${factsHtml}
+      <form class="mt-14" data-approve-adopt-form>
+        <div class="approve-actions">
+          <button type="submit" class="act-btn approve-btn-primary"${actionDisabled}>Confirm &amp; Adopt Workspace${passkeySuffix}</button>
+          <a class="act-btn-quiet" href="/v2/ui">Fleet Overview</a>
+        </div>
+        <div class="status-msg" data-msg></div>
+        <details class="fold mt-14"${editOpen}>
+          <summary>Edit values before confirming</summary>
+          <div class="fold-body ws-create-grid">
+            <label class="ws-field"><span class="muted small">Slug</span><input type="text" name="slug" required maxlength="64" pattern="[a-z0-9][a-z0-9._-]*" value="${escapeHtml(prefill.slug)}" placeholder="my-project" /></label>
+            <label class="ws-field"><span class="muted small">Display name</span><input type="text" name="displayName" required maxlength="120" value="${escapeHtml(prefill.displayName)}" placeholder="My Project" /></label>
+            <label class="ws-field"><span class="muted small">Isolation</span><select name="defaultIsolation"><option value="container"${prefill.defaultIsolation === "container" ? " selected" : ""}>container</option><option value="microvm"${prefill.defaultIsolation === "microvm" ? " selected" : ""}>microvm</option></select></label>
+            <label class="ws-field"><span class="muted small">Daily spend cap USD</span><input type="number" name="dailySpendCap" min="0" step="0.5" value="${escapeHtml(String(prefill.dailySpendCap))}" /></label>
+            <label class="ws-field"><span class="muted small">Emoji icon (optional)</span><input type="text" name="iconValue" maxlength="16" value="${escapeHtml(prefill.iconValue ?? "")}" /></label>
+          </div>
+        </details>
+      </form>
+    </section>`;
+  }
+
+  if (prefill.kind === "candle") {
+    const matchedWs =
+      opts.workspaces.find((w) => w.slug.toLowerCase() === prefill.workspace.toLowerCase() || w.id === prefill.workspace) ?? null;
+    const candle =
+      opts.candles.find(
+        (c) =>
+          c.key === prefill.key &&
+          (c.workspaceId === prefill.workspace ||
+            (matchedWs !== null && (c.workspaceId === matchedWs.id || c.workspaceId === matchedWs.slug))),
+      ) ?? null;
+    if (candle === null) {
+      return `<section class="approve-card" data-approve-prefill="candle">
+        ${prefillTag}
+        <h2 class="approve-card-title">Candle Not Found</h2>
+        <p class="small muted mt-0 mb-0">No Candle matched key <code class="mono">${escapeHtml(prefill.key)}</code> in workspace <code class="mono">${escapeHtml(prefill.workspace)}</code>.</p>
+      </section>`;
+    }
+    const slug = wsSlugMap.get(candle.workspaceId) ?? candle.workspaceId;
+    const factsHtml = renderFactsTable([
+      { label: "Workspace", valueHtml: `<span class="mono">${escapeHtml(slug)}</span>` },
+      { label: "Key", valueHtml: `<span class="mono">${escapeHtml(candle.key)}</span>` },
+      { label: "State", valueHtml: renderStateMark(candle.state) },
+      { label: "Severity", valueHtml: `<span class="mono">${escapeHtml(candle.severity)}</span>` },
+    ]);
+    const decisionLabels = {
+      answer: "Confirm Answer",
+      accept: "Confirm Accept",
+      out: "Put Candle Out",
+    };
+    return `<section class="approve-card" data-approve-prefill="candle">
+      ${prefillTag}
+      <h2 class="approve-card-title">${escapeHtml(candle.title)}</h2>
+      ${factsHtml}
+      <div class="approve-body-box">${escapeHtml(candle.body)}</div>
+      <form class="form-grid mt-14" data-approve-candle-form data-ws="${escapeHtml(candle.workspaceId)}" data-key="${escapeHtml(candle.key)}">
+        <div class="field">
+          <label for="ap-candle-decision">Ruling</label>
+          <select id="ap-candle-decision" name="decision"${actionDisabled}>
+            <option value="answer"${prefill.decision === "answer" ? " selected" : ""}>Answer (record ruling note)</option>
+            <option value="accept"${prefill.decision === "accept" ? " selected" : ""}>Accept (acknowledge)</option>
+            <option value="out"${prefill.decision === "out" ? " selected" : ""}>Put out (close)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="ap-candle-note">Ruling note</label>
+          <input id="ap-candle-note" name="note" type="text" value="${escapeHtml(prefill.note)}" placeholder="Write a trusted operator ruling..."${actionDisabled}>
+        </div>
+        <div class="approve-actions">
+          <button type="submit" class="act-btn approve-btn-primary"${actionDisabled}>${decisionLabels[prefill.decision]}${passkeySuffix}</button>
+          <a class="act-btn-quiet" href="/v2/ui/w/${encodeURIComponent(slug)}?tab=candles">Workspace Candles</a>
+        </div>
+        <div class="status-msg" data-msg></div>
+      </form>
+    </section>`;
+  }
+
+  // prefill.kind === "approval"
+  const matchedApproval = opts.approvals.find((a) => a.id === prefill.approvalId) ?? null;
+  if (matchedApproval === null) {
+    return `<section class="approve-card" data-approve-prefill="approval">
+      ${prefillTag}
+      <h2 class="approve-card-title">Approval Not Found</h2>
+      <p class="small muted mt-0 mb-0">No capability approval matched ID <code class="mono">${escapeHtml(prefill.approvalId)}</code>.</p>
+    </section>`;
+  }
+  const slug = wsSlugMap.get(matchedApproval.workspaceId) ?? matchedApproval.workspaceId;
+  const payloadSha = matchedApproval.payloadSha256 ?? "";
+  const factsHtml = renderFactsTable([
+    { label: "Workspace", valueHtml: `<span class="mono">${escapeHtml(slug)}</span>` },
+    { label: "Capability", valueHtml: `<span class="mono">${escapeHtml(matchedApproval.capability)}</span>` },
+    { label: "Status", valueHtml: renderStateMark(matchedApproval.status) },
+    ...(matchedApproval.method !== undefined && matchedApproval.method !== null && matchedApproval.targetUrl !== undefined && matchedApproval.targetUrl !== null
+      ? [{ label: "Target", valueHtml: `<span class="mono">${escapeHtml(matchedApproval.method)} ${escapeHtml(matchedApproval.targetUrl)}</span>` }]
+      : []),
+    ...(payloadSha.length > 0 ? [{ label: "Payload SHA-256", valueHtml: `<span class="mono small">${escapeHtml(payloadSha.slice(0, 24))}...</span>` }] : []),
+  ]);
+  const isPending = matchedApproval.status === "pending";
+  return `<section class="approve-card" data-approve-prefill="approval">
+    ${prefillTag}
+    <h2 class="approve-card-title">Capability Approval</h2>
+    ${factsHtml}
+    <div class="approve-body-box">${escapeHtml(matchedApproval.summary)}</div>
+    ${
+      isPending
+        ? `<div class="form-grid mt-14" data-approval-box data-id="${escapeHtml(matchedApproval.id)}" data-ws="${escapeHtml(matchedApproval.workspaceId)}" data-payload-sha="${escapeHtml(payloadSha)}">
+            <div class="field"><label for="ap-cap-note">Optional decision note</label><input id="ap-cap-note" type="text" name="note" value="${escapeHtml(prefill.note)}" placeholder="Optional note for this decision..."${actionDisabled}></div>
+            <div class="approve-actions">
+              <button type="button" class="act-btn approve-btn-primary" data-approval-decision="approved"${actionDisabled}>Approve${passkeySuffix}</button>
+              <button type="button" class="act-btn-danger" data-approval-decision="denied"${actionDisabled}>Deny${passkeySuffix}</button>
+            </div>
+            <div class="status-msg" data-msg></div>
+          </div>`
+        : `<p class="small muted mt-14 mb-0">Resolved (${escapeHtml(matchedApproval.status)})${matchedApproval.resolutionNote !== null ? `: ${escapeHtml(matchedApproval.resolutionNote)}` : "."}</p>`
+    }
+  </section>`;
+}
+
+/** 8. Phone-first Approvals & Pre-filled Confirmation (`/v2/ui/approve`). */
+export function renderApprovePageHtml(opts: ApprovePageRenderOptions): string {
+  const wsSlugMap = buildWorkspaceSlugMap(opts.workspaces);
+  const requirePasskey = opts.passkeyState?.requirePasskeyForApprove === true;
+  const credCount = opts.passkeyState?.credentials.length ?? 0;
+  const canApprove = opts.passkeyState?.canStepUp !== false;
+  const blockedNoPasskey = requirePasskey && credCount === 0;
+
+  let deviceBanner = "";
+  if (blockedNoPasskey) {
+    deviceBanner = `<div class="ws-banner-warn mb-14">Passkey step-up is enabled with 0 enrolled passkeys. <a href="/v2/ui/settings/models#passkeys">Enroll your first passkey</a> before approving actions.</div>`;
+  } else if (!canApprove) {
+    deviceBanner = `<div class="ws-banner-warn mb-14">Read/order-only device (not in <code>APPROVER_DEVICES</code>). Open this exact link on your approver device to confirm.</div>`;
+  }
+
+  const prefillCard = renderApprovePrefillCard(opts, wsSlugMap, canApprove, requirePasskey, blockedNoPasskey);
+  const pendingApprovals = opts.approvals.filter((a) => a.status === "pending");
+  const litCandles = opts.snapshot.litCandles;
+  const queueCards: string[] = [
+    ...pendingApprovals.map((a) => renderApprovalAttention(a, wsSlugMap, requirePasskey, canApprove)),
+    ...litCandles.map((c) => renderCandleAttention(c, wsSlugMap, canApprove)),
+  ];
+
+  const queueHtml =
+    queueCards.length > 0
+      ? `${renderSectHead(`Pending queue (${String(queueCards.length)})`, "approval")}<div class="att-list">${queueCards.join("")}</div>`
+      : prefillCard.length > 0
+        ? ""
+        : `<section class="panel">${renderEmptyState("approval", "All clear. Zero pending capability approvals and zero lit Candles.")}</section>`;
+
+  const headlineHtml =
+    opts.prefill !== undefined
+      ? `Review the pre-filled request below and confirm with one tap. <span class="quiet-tail">URL links never apply changes until you press confirm.</span>`
+      : queueCards.length === 0
+        ? `Nothing waiting for approval. <span class="quiet-tail">Pre-filled approval links and pending Candles or capability writes appear here.</span>`
+        : `${plural(pendingApprovals.length, "pending approval", "pending approvals")} and ${plural(litCandles.length, "lit candle", "lit candles")} waiting for your confirmation.`;
+
+  const mainHtml = `
+    ${renderPageHead({
+      title: "Approvals",
+      iconHtml: renderIcon("approval", 24, "page-title-ico"),
+      headlineHtml,
+    })}
+    ${deviceBanner}
+    ${prefillCard}
+    ${queueHtml}
+  `;
+
+  return renderShell({
+    title: "Approvals",
+    activeSection: "approve",
+    workspaces: opts.workspaces,
+    snapshot: opts.snapshot,
+    finder: opts.finder,
+    passkeyConfig: toShellPasskeyConfig(opts.passkeyState),
     theme: opts.theme,
     density: opts.density,
     mainHtml,

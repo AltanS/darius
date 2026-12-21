@@ -17,7 +17,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { executeV2ExportMarkdown, executeV2PushTracker } from "../src/cli/v2.ts";
-import { isJsonRecord, isString } from "../src/v2/contracts/json.ts";
+import { isFiniteNumber, isJsonRecord, isString, parseJsonRecord } from "../src/v2/contracts/json.ts";
 import { defaultConsoleConfig } from "../src/v2/contracts/console.ts";
 import { parseControlPlaneEnv } from "../src/v2/main.ts";
 import { createHttpConsoleBackend } from "../src/v2/console/http-backend.ts";
@@ -1464,4 +1464,529 @@ test("Fable hardening: cross-workspace job/djinn isolation, worker takeover/hear
   assert.ok(isJsonRecord(llmBlocked.body) && llmBlocked.body.code === "llm_provider_key_forbidden");
   // Approval was NOT burned before policy check.
   assert.equal(deps.store.getApproval("apr_llm_block")?.consumedAt, null);
+});
+
+test("0.176.1: phone-first /v2/ui/approve pre-fill route, /v2/ui/approvals redirect, and /v2/ui/settings/models pre-fill", async () => {
+  const deps = makeDeps();
+  const ws = deps.store.upsertWorkspace({
+    id: "ws_acme",
+    slug: "acme",
+    displayName: "Acme",
+    defaultIsolation: "container",
+    dailySpendCap: 10,
+  });
+  deps.store.upsertModelOverride({
+    id: "mo_1",
+    workspaceId: null,
+    fromModel: "balanced",
+    toModel: "gemini-4-hydrogen",
+    approvedBy: "device:phone-1",
+    trustedEventId: "ev_mo_1",
+    updatedAt: "2026-12-21T00:00:00Z",
+  });
+  deps.store.upsertCandle({
+    id: "cnd_vigil_1",
+    workspaceId: ws.id,
+    key: "vigil-drift",
+    title: "Vigil drift detected",
+    body: "Expected landing page banner missing.",
+    severity: "high",
+    state: "lit",
+    resolutionNote: null,
+    resolvedBy: null,
+    trustedEventId: null,
+    updatedAt: "2026-12-21T00:00:00Z",
+  });
+
+  // 1. /v2/ui/approvals redirects preserving query string.
+  const redir = await handleControlPlaneRequest(
+    reqFor("phone-1", "GET", "/v2/ui/approvals?action=model-override&from=balanced&to=gemini-4-helium&scope=global"),
+    deps,
+  );
+  assert.equal(redir.status, 302);
+  const loc = redir.headers?.find((h) => h.name === "location")?.value;
+  assert.equal(loc, "/v2/ui/approve?action=model-override&from=balanced&to=gemini-4-helium&scope=global");
+
+  // 2. GET /v2/ui/approve pre-fills model-override without mutating store on GET.
+  const approveOverride = await handleControlPlaneRequest(
+    reqFor("phone-1", "GET", "/v2/ui/approve?action=model-override&from=balanced&to=gemini-4-helium&scope=global"),
+    deps,
+  );
+  assert.equal(approveOverride.status, 200);
+  assert.ok(approveOverride.rawBody !== undefined);
+  assert.match(approveOverride.rawBody, /Confirm Model Override/u);
+  assert.match(approveOverride.rawBody, /gemini-4-hydrogen/u);
+  assert.match(approveOverride.rawBody, /gemini-4-helium/u);
+  assert.match(approveOverride.rawBody, /data-approve-override-form/u);
+  assert.match(approveOverride.rawBody, /name="fromModel"[^>]*value="balanced"/u);
+  assert.match(approveOverride.rawBody, /name="toModel"[^>]*value="gemini-4-helium"/u);
+  // Store stays untouched by GET.
+  assert.equal(deps.store.listModelOverrides(null)[0]?.toModel, "gemini-4-hydrogen");
+
+  // 3. Non-approver device gets warning banner and disabled Confirm button.
+  const nonApprover = await handleControlPlaneRequest(
+    reqFor("workstation-1", "GET", "/v2/ui/approve?action=model-override&from=balanced&to=gemini-4-helium&scope=global"),
+    deps,
+  );
+  assert.equal(nonApprover.status, 200);
+  assert.ok(nonApprover.rawBody !== undefined);
+  assert.match(nonApprover.rawBody, /Read\/order-only device/u);
+  assert.match(nonApprover.rawBody, /class="act-btn approve-btn-primary" disabled/u);
+
+  // 4. XSS escaping on query parameters.
+  const xssAttempt = await handleControlPlaneRequest(
+    reqFor(
+      "phone-1",
+      "GET",
+      `/v2/ui/approve?action=model-override&from=${encodeURIComponent('<script>alert(1)</script>')}&to=gemini-4-helium`,
+    ),
+    deps,
+  );
+  assert.equal(xssAttempt.status, 200);
+  assert.ok(xssAttempt.rawBody !== undefined);
+  assert.doesNotMatch(xssAttempt.rawBody, /<script>alert\(1\)<\/script>/u);
+  assert.match(xssAttempt.rawBody, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/u);
+
+  // 5. Adopt workspace pre-fill card (unregistered vs already registered).
+  const adoptNew = await handleControlPlaneRequest(
+    reqFor("phone-1", "GET", "/v2/ui/approve?action=adopt-workspace&slug=new-app&name=New+App&cap=15"),
+    deps,
+  );
+  assert.equal(adoptNew.status, 200);
+  assert.ok(adoptNew.rawBody !== undefined);
+  assert.match(adoptNew.rawBody, /Confirm &amp; Adopt Workspace/u);
+  assert.match(adoptNew.rawBody, /data-approve-adopt-form/u);
+  assert.match(adoptNew.rawBody, /\$15\/day/u);
+
+  const adoptExisting = await handleControlPlaneRequest(
+    reqFor("phone-1", "GET", "/v2/ui/approve?action=adopt-workspace&slug=acme"),
+    deps,
+  );
+  assert.equal(adoptExisting.status, 200);
+  assert.ok(adoptExisting.rawBody !== undefined);
+  assert.match(adoptExisting.rawBody, /Workspace Already Registered/u);
+
+  // 6. Candle pre-fill card displays live body and ruling form.
+  const candleApprove = await handleControlPlaneRequest(
+    reqFor("phone-1", "GET", "/v2/ui/approve?action=candle&workspace=acme&key=vigil-drift&decision=answer&note=Checked+page"),
+    deps,
+  );
+  assert.equal(candleApprove.status, 200);
+  assert.ok(candleApprove.rawBody !== undefined);
+  assert.match(candleApprove.rawBody, /Vigil drift detected/u);
+  assert.match(candleApprove.rawBody, /Expected landing page banner missing\./u);
+  assert.match(candleApprove.rawBody, /data-approve-candle-form/u);
+  assert.match(candleApprove.rawBody, /value="Checked page"/u);
+
+  // 7. /v2/ui/settings/models also honors query pre-fill.
+  const modelsPrefill = await handleControlPlaneRequest(
+    reqFor("phone-1", "GET", "/v2/ui/settings/models?from=balanced&to=gemini-4-helium&scope=global"),
+    deps,
+  );
+  assert.equal(modelsPrefill.status, 200);
+  assert.ok(modelsPrefill.rawBody !== undefined);
+  assert.match(modelsPrefill.rawBody, /id="ov-from" type="text" value="balanced"/u);
+  assert.match(modelsPrefill.rawBody, /id="ov-to" type="text" value="gemini-4-helium"/u);
+});
+
+test("0.176.1: leading-dot repo skillPath allowed (.claude/skills/...) while .git/.env blocked, and partial job updates preserve scheduleCron/checkCommand", async () => {
+  const deps = makeDeps();
+  const ws = deps.store.upsertWorkspace({
+    id: "ws_canary",
+    slug: "canary-app",
+    displayName: "Canary App",
+    defaultIsolation: "container",
+    dailySpendCap: 10,
+  });
+
+  // Leading-dot skill path accepted via HTTP and MCP.
+  const created = await handleControlPlaneRequest(
+    reqFor(
+      "workstation-1",
+      "POST",
+      `/v2/workspaces/${ws.slug}/jobs`,
+      JSON.stringify({
+        slug: "cve-watch",
+        title: "CVE Watch",
+        triggerKind: "schedule",
+        scheduleCron: "0 9 * * *",
+        checkCommand: "echo check-ok",
+        skillPath: ".claude/skills/cve-watch/SKILL.md",
+      }),
+    ),
+    deps,
+  );
+  assert.equal(created.status, 201);
+  assert.ok(isJsonRecord(created.body) && isJsonRecord(created.body.job));
+  assert.equal(created.body.job.skillPath, ".claude/skills/cve-watch/SKILL.md");
+  assert.equal(created.body.job.scheduleCron, "0 9 * * *");
+  assert.equal(created.body.job.checkCommand, "echo check-ok");
+  const initialDue = created.body.job.nextDueAt;
+  assert.ok(isString(initialDue));
+
+  // Partial update omitting scheduleCron and checkCommand preserves both plus nextDueAt.
+  const pausedUpdate = await handleControlPlaneRequest(
+    reqFor(
+      "workstation-1",
+      "POST",
+      `/v2/workspaces/${ws.slug}/jobs`,
+      JSON.stringify({
+        slug: "cve-watch",
+        title: "CVE Watch",
+        paused: true,
+      }),
+    ),
+    deps,
+  );
+  assert.equal(pausedUpdate.status, 200);
+  assert.ok(isJsonRecord(pausedUpdate.body) && isJsonRecord(pausedUpdate.body.job));
+  assert.equal(pausedUpdate.body.job.paused, true);
+  assert.equal(pausedUpdate.body.job.scheduleCron, "0 9 * * *");
+  assert.equal(pausedUpdate.body.job.checkCommand, "echo check-ok");
+  assert.equal(pausedUpdate.body.job.skillPath, ".claude/skills/cve-watch/SKILL.md");
+  assert.equal(pausedUpdate.body.job.nextDueAt, initialDue);
+
+  // Explicit null clears scheduleCron and checkCommand.
+  const cleared = await handleControlPlaneRequest(
+    reqFor(
+      "workstation-1",
+      "POST",
+      `/v2/workspaces/${ws.slug}/jobs`,
+      JSON.stringify({
+        slug: "cve-watch",
+        title: "CVE Watch",
+        scheduleCron: null,
+        checkCommand: null,
+      }),
+    ),
+    deps,
+  );
+  assert.equal(cleared.status, 200);
+  assert.ok(isJsonRecord(cleared.body) && isJsonRecord(cleared.body.job));
+  assert.equal(cleared.body.job.scheduleCron, null);
+  assert.equal(cleared.body.job.checkCommand, null);
+  assert.equal(cleared.body.job.nextDueAt, null);
+
+  // Secret / repo-internal dot paths stay strictly rejected across HTTP and MCP.
+  for (const badPath of [".git/config", ".env", ".env.local", "config/.env.prod", "../secret.md", "./relative.md"]) {
+    const badHttp = await handleControlPlaneRequest(
+      reqFor(
+        "workstation-1",
+        "POST",
+        `/v2/workspaces/${ws.slug}/jobs`,
+        JSON.stringify({ slug: "bad-skill", title: "Bad", skillPath: badPath }),
+      ),
+      deps,
+    );
+    assert.equal(badHttp.status, 400, `HTTP should reject skillPath '${badPath}'`);
+
+    const badMcp = await handleControlPlaneRequest(
+      reqFor(
+        "workstation-1",
+        "POST",
+        "/v2/mcp",
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 9,
+          method: "tools/call",
+          params: {
+            name: "darius_job_upsert",
+            arguments: { workspace: ws.slug, slug: "bad-skill", title: "Bad", skillPath: badPath },
+          },
+        }),
+      ),
+      deps,
+    );
+    assert.equal(badMcp.status, 200);
+    assert.ok(isJsonRecord(badMcp.body) && isJsonRecord(badMcp.body.result));
+    assert.equal(badMcp.body.result.isError, true, `MCP should reject skillPath '${badPath}'`);
+  }
+
+  // MCP accepts .claude/skills/cve-watch/SKILL.md too.
+  const goodMcp = await handleControlPlaneRequest(
+    reqFor(
+      "workstation-1",
+      "POST",
+      "/v2/mcp",
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: {
+          name: "darius_job_upsert",
+          arguments: {
+            workspace: ws.slug,
+            slug: "cve-watch-mcp",
+            title: "CVE Watch MCP",
+            skillPath: ".claude/skills/cve-watch/SKILL.md",
+          },
+        },
+      }),
+    ),
+    deps,
+  );
+  assert.equal(goodMcp.status, 200);
+  assert.ok(isJsonRecord(goodMcp.body) && isJsonRecord(goodMcp.body.result));
+  assert.notEqual(goodMcp.body.result.isError, true);
+});
+
+test("0.176.1: worker http_fetch extractText + full-body contains past 64 KiB and light_candle tool", async () => {
+  const root = mkdtempSync(join(tmpdir(), "darius-01761-worker-"));
+  try {
+    const repoDir = initTempGitRepo(root);
+    const deps = makeDeps();
+    const ws = deps.store.upsertWorkspace({
+      id: "ws_vigil",
+      slug: "vigil-site",
+      displayName: "Vigil Site",
+      defaultIsolation: "container",
+      dailySpendCap: 10,
+    });
+
+    const hugeHeadPadding = "x".repeat(72_000);
+    const bigWordpressHtml = `<!doctype html><html><head><title>Portal</title><script type="application/ld+json">{"pad":"${hugeHeadPadding}"}</script><style>.hero{color:red;}</style></head><body><main><h1>Season Promo</h1><p>Featured Partner &amp; Live Odds 2027</p></main></body></html>`;
+    assert.ok(bigWordpressHtml.length > 72_000);
+
+    const server = await startControlPlaneServer({
+      host: "127.0.0.1",
+      port: 0,
+      store: deps.store,
+      authConfig: deps.authConfig,
+      eventsHub: deps.eventsHub,
+    });
+
+    let capturedExtractRes = "";
+    let capturedRawRes = "";
+    let capturedCandleRes = "";
+    let turn = 0;
+    const provider: PiModelProvider = {
+      providerName: "mock",
+      model: "mock-vigil",
+      async step(messages: readonly PiTurnMessage[]): Promise<PiTurnOutput> {
+        turn += 1;
+        if (turn === 1) {
+          return {
+            assistantText: "",
+            toolCalls: [
+              {
+                id: "tc_extract",
+                name: "http_fetch",
+                input: {
+                  url: "https://news.example.com/portal",
+                  extractText: true,
+                  contains: ["Featured Partner & Live Odds 2027", "Season Promo", "MissingPromo"],
+                },
+              },
+              {
+                id: "tc_raw",
+                name: "http_fetch",
+                input: {
+                  url: "https://news.example.com/portal",
+                  extractText: false,
+                  contains: ["Season Promo", "MissingPromo"],
+                },
+              },
+            ],
+            done: false,
+            costUsd: 0.001,
+            inputTokens: 10,
+            outputTokens: 10,
+          };
+        }
+        if (turn === 2) {
+          const toolMsgs = messages.filter((m) => m.role === "tool");
+          capturedExtractRes = toolMsgs.find((m) => m.toolCallId === "tc_extract")?.content ?? "";
+          capturedRawRes = toolMsgs.find((m) => m.toolCallId === "tc_raw")?.content ?? "";
+          return {
+            assistantText: "",
+            toolCalls: [
+              {
+                id: "tc_candle",
+                name: "light_candle",
+                input: {
+                  key: "vigil-promo-missing",
+                  title: "MissingPromo not found on portal",
+                  body: "Checked https://news.example.com/portal and MissingPromo was absent.",
+                  severity: "high",
+                },
+              },
+            ],
+            done: false,
+            costUsd: 0.001,
+            inputTokens: 10,
+            outputTokens: 10,
+          };
+        }
+        const toolMsgs = messages.filter((m) => m.role === "tool");
+        capturedCandleRes = toolMsgs.find((m) => m.toolCallId === "tc_candle")?.content ?? "";
+        return {
+          assistantText: "Checked portal and lit candle for MissingPromo.",
+          toolCalls: [],
+          done: true,
+          costUsd: 0.001,
+          inputTokens: 10,
+          outputTokens: 10,
+        };
+      },
+    };
+
+    let welcomedResolve: (() => void) | null = null;
+    const welcomed = new Promise<void>((resolve) => {
+      welcomedResolve = resolve;
+    });
+
+    const daemon = new WorkerDaemon({
+      workerId: "workstation-1",
+      controlPlaneWsUrl: `ws://127.0.0.1:${String(server.port)}/v2/ws/worker`,
+      drivers: ["container"],
+      repos: ["vigil-site"],
+      sandboxDriver: createLocalTestSandboxDriver(),
+      provider,
+      createHttpFetchClient: (fetchOpts) =>
+        createHttpFetchExecutor({
+          mode: fetchOpts.mode,
+          readsUntrustedExternal: true,
+          proxyRules: [{ domain: "news.example.com", methods: ["GET", "HEAD"] }],
+          sealed: fetchOpts.sealed,
+          fixedAllowedUrls: fetchOpts.fixedAllowedUrls,
+          fetchFn: async () =>
+            new Response(bigWordpressHtml, {
+              status: 200,
+              headers: { "content-type": "text/html; charset=utf-8" },
+            }),
+          dnsLookup: async () => [{ address: "93.184.216.34", family: 4 }],
+        }),
+      lightCandle: async (input) => {
+        const res = await handleControlPlaneRequest(
+          reqFor("workstation-1", "POST", "/v2/candles/light", JSON.stringify(input)),
+          deps,
+        );
+        const bodyRec = isJsonRecord(res.body) ? res.body : {};
+        return {
+          ok: res.status === 200,
+          status: res.status,
+          candleId: isString(bodyRec.candleId) ? bodyRec.candleId : undefined,
+          state: isString(bodyRec.state) ? bodyRec.state : undefined,
+          error: isString(bodyRec.error) ? bodyRec.error : undefined,
+        };
+      },
+      resolveJobPlan: () => ({
+        prompt: "Check portal for promo text.",
+        repoPath: repoDir,
+        repoSlug: "vigil-site",
+        readsUntrustedExternal: true,
+        capabilityPolicy: {
+          http_fetch: "allow",
+          light_candle: "allow",
+        },
+      }),
+      onWelcome: () => welcomedResolve?.(),
+    });
+
+    try {
+      await daemon.start();
+      await welcomed;
+      const vigilDjinn = deps.store.createDjinn({
+        id: "dj_vigil_1",
+        workspaceId: ws.id,
+        role: "task",
+        parentDjinnId: null,
+        title: "Portal promo vigil",
+        status: "idle",
+        harness: "pi",
+        model: null,
+        isolation: "container",
+        branchRef: "darius/vigil-portal-promo",
+        baseCommitSha: "HEAD",
+        createdAt: "2026-12-21T00:00:00Z",
+        updatedAt: "2026-12-21T00:00:00Z",
+      });
+      const vigilJob = deps.store.upsertJob({
+        id: "job_vigil_portal",
+        workspaceId: ws.id,
+        djinnId: vigilDjinn.id,
+        slug: "vigil-portal",
+        title: "Portal promo vigil",
+        triggerKind: "vigil",
+        scheduleCron: null,
+        checkCommand: null,
+        isolationOverride: "container",
+        readsUntrustedExt: true,
+        paused: false,
+        blockedReason: null,
+        consecutiveSameFailures: 0,
+        lastFailureReason: null,
+        nextDueAt: null,
+        fixedAllowedUrls: ["https://news.example.com/portal"],
+      });
+      const vigilRun = deps.store.createRun({
+        id: "run_vigil_portal",
+        workspaceId: ws.id,
+        djinnId: vigilDjinn.id,
+        jobId: vigilJob.id,
+        workerId: null,
+        idempotencyKey: "vigil-portal-1",
+        status: "queued",
+        isolation: "container",
+        branchRef: "darius/vigil-portal-promo",
+        commitSha: null,
+        failureReason: null,
+        costUsd: 0,
+        createdAt: "2026-12-21T00:00:00Z",
+        finishedAt: null,
+      });
+      server.workerHub.dispatchRun(vigilRun);
+
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        const r = deps.store.getRun(vigilRun.id);
+        if (r !== null && (r.status === "succeeded" || r.status === "failed")) break;
+        await new Promise((res) => setTimeout(res, 50));
+      }
+      const finalRun = deps.store.getRun(vigilRun.id);
+      assert.equal(finalRun?.status, "succeeded");
+
+      // Verify extractText stripped >72 KiB head/script boilerplate and decoded HTML entities cleanly.
+      const extractRes = parseJsonRecord(capturedExtractRes);
+      assert.equal(extractRes.ok, true);
+      assert.ok(extractRes.ok);
+      assert.equal(extractRes.value.ok, true);
+      assert.equal(extractRes.value.extractedText, true);
+      assert.equal(extractRes.value.truncated, false);
+      assert.ok(isFiniteNumber(extractRes.value.fullBodyChars) && extractRes.value.fullBodyChars > 72_000);
+      assert.ok(isString(extractRes.value.bodyText));
+      assert.match(extractRes.value.bodyText, /Featured Partner & Live Odds 2027/u);
+      assert.doesNotMatch(extractRes.value.bodyText, /application\/ld\+json/u);
+      assert.ok(isJsonRecord(extractRes.value.containsMatches));
+      assert.equal(extractRes.value.containsMatches["Featured Partner & Live Odds 2027"], true);
+      assert.equal(extractRes.value.containsMatches["Season Promo"], true);
+      assert.equal(extractRes.value.containsMatches.MissingPromo, false);
+
+      // Verify raw (truncated) mode STILL matched needles past the 64 KiB boundary!
+      const rawRes = parseJsonRecord(capturedRawRes);
+      assert.equal(rawRes.ok, true);
+      assert.ok(rawRes.ok);
+      assert.equal(rawRes.value.ok, true);
+      assert.equal(rawRes.value.truncated, true);
+      assert.ok(isJsonRecord(rawRes.value.containsMatches));
+      assert.equal(rawRes.value.containsMatches["Season Promo"], true);
+      assert.equal(rawRes.value.containsMatches.MissingPromo, false);
+
+      // Verify light_candle created a real lit Candle on the Control Plane!
+      const candleRes = parseJsonRecord(capturedCandleRes);
+      assert.equal(candleRes.ok, true);
+      assert.ok(candleRes.ok);
+      assert.equal(candleRes.value.ok, true);
+      assert.equal(candleRes.value.state, "lit");
+      const lit = deps.store.listCandles(ws.id).find((c) => c.key === "vigil-promo-missing");
+      assert.ok(lit !== undefined);
+      assert.equal(lit.state, "lit");
+      assert.equal(lit.severity, "high");
+    } finally {
+      await daemon.stop();
+      await server.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

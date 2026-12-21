@@ -236,7 +236,7 @@ function isWorkflowStage(value: string): value is Exclude<WorklogStage, "open" |
 }
 
 const SAFE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
-const SAFE_SKILL_PATH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/u;
+const SAFE_SKILL_PATH_RE = /^[A-Za-z0-9._][A-Za-z0-9._/-]*$/u;
 
 function isValidTrackerSlug(slug: string): boolean {
   return SAFE_SLUG_RE.test(slug) && !slug.includes("..");
@@ -248,7 +248,19 @@ function validateJobSkillPath(raw: string): string | null {
   if (trimmed.startsWith("/") || trimmed.includes("\\") || trimmed.includes("\0")) return null;
   if (!SAFE_SKILL_PATH_RE.test(trimmed)) return null;
   const segments = trimmed.split("/");
-  if (segments.some((seg) => seg.length === 0 || seg === "." || seg === "..")) return null;
+  for (const seg of segments) {
+    const lower = seg.toLowerCase();
+    if (
+      seg.length === 0 ||
+      seg === "." ||
+      seg === ".." ||
+      lower === ".git" ||
+      lower === ".env" ||
+      lower.startsWith(".env.")
+    ) {
+      return null;
+    }
+  }
   return trimmed;
 }
 

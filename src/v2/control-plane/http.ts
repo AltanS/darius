@@ -112,6 +112,7 @@ import { dispatchMcpJsonRpcText } from "../mcp/server.ts";
 import {
   buildFleetFinderPayload,
   parseUiPrefsFromCookie,
+  renderApprovePageHtml,
   renderDjinnsPageHtml,
   renderFleetDashboardHtml,
   renderMemoryPageHtml,
@@ -120,7 +121,9 @@ import {
   renderWorkersPageHtml,
   renderWorkspaceHtml,
   resolveUiAsset,
+  type ApprovePrefillAction,
   type DjinnThreadItem,
+  type ModelOverridePrefill,
   type PasskeyUiState,
   type WorkspaceStatsRow,
   type WorkspaceTab,
@@ -194,7 +197,7 @@ const DEFAULT_WORKSPACE_DAILY_SPEND_CAP_USD = 10;
 const MAX_JOB_SKILL_PATH_LEN = 256;
 const MAX_JOB_INSTRUCTIONS_LEN = 32_768;
 const MAX_JOB_FIXED_URLS = 64;
-const SAFE_SKILL_PATH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/u;
+const SAFE_SKILL_PATH_RE = /^[A-Za-z0-9._][A-Za-z0-9._/-]*$/u;
 const LLM_VAULT_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "gemini", "openai", "openrouter"]);
 const ALLOWED_APPROVAL_CONTENT_TYPES: ReadonlySet<string> = new Set([
   "application/json",
@@ -608,8 +611,129 @@ function validateJobSkillPath(raw: string): string | null {
   if (trimmed.startsWith("/") || trimmed.includes("\\") || trimmed.includes("\0")) return null;
   if (!SAFE_SKILL_PATH_RE.test(trimmed)) return null;
   const segments = trimmed.split("/");
-  if (segments.some((seg) => seg.length === 0 || seg === "." || seg === "..")) return null;
+  for (const seg of segments) {
+    const lower = seg.toLowerCase();
+    if (
+      seg.length === 0 ||
+      seg === "." ||
+      seg === ".." ||
+      lower === ".git" ||
+      lower === ".env" ||
+      lower.startsWith(".env.")
+    ) {
+      return null;
+    }
+  }
   return trimmed;
+}
+
+function capQueryValue(raw: string, maxLen: number): string {
+  const trimmed = raw.trim();
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
+}
+
+function parseModelOverridePrefill(reqPath: string): ModelOverridePrefill | undefined {
+  const fromModel = capQueryValue(getQueryParam(reqPath, "from"), 128);
+  const toModel = capQueryValue(getQueryParam(reqPath, "to"), 128);
+  const rawScope = capQueryValue(getQueryParam(reqPath, "scope"), 32).toLowerCase();
+  const workspaceSlug = capQueryValue(getQueryParam(reqPath, "workspace"), 128);
+  if (fromModel.length === 0 && toModel.length === 0 && rawScope.length === 0 && workspaceSlug.length === 0) {
+    return undefined;
+  }
+  const scope: "global" | "workspace" =
+    rawScope === "workspace" || (rawScope.length === 0 && workspaceSlug.length > 0) ? "workspace" : "global";
+  return {
+    fromModel: fromModel.length > 0 ? fromModel : undefined,
+    toModel: toModel.length > 0 ? toModel : undefined,
+    scope,
+    workspaceSlug: workspaceSlug.length > 0 ? workspaceSlug : null,
+  };
+}
+
+function parseApprovePrefill(reqPath: string): ApprovePrefillAction | undefined {
+  const rawAction = capQueryValue(getQueryParam(reqPath, "action"), 64).toLowerCase();
+  if (rawAction.length === 0) return undefined;
+
+  if (rawAction === "model-override" || rawAction === "model_override") {
+    const fromModel = capQueryValue(getQueryParam(reqPath, "from"), 128);
+    const toModel = capQueryValue(getQueryParam(reqPath, "to"), 128);
+    const rawScope = capQueryValue(getQueryParam(reqPath, "scope"), 32).toLowerCase();
+    const workspaceSlug = capQueryValue(getQueryParam(reqPath, "workspace"), 128);
+    const scope: "global" | "workspace" =
+      rawScope === "workspace" || (rawScope.length === 0 && workspaceSlug.length > 0) ? "workspace" : "global";
+    return {
+      kind: "model-override",
+      fromModel,
+      toModel,
+      scope,
+      workspaceSlug: workspaceSlug.length > 0 ? workspaceSlug : null,
+    };
+  }
+
+  if (rawAction === "delete-model-override" || rawAction === "delete_model_override") {
+    const fromModel = capQueryValue(getQueryParam(reqPath, "from"), 128);
+    if (fromModel.length === 0) {
+      return { kind: "invalid", rawAction, reason: "Missing 'from' query parameter for delete-model-override." };
+    }
+    const rawScope = capQueryValue(getQueryParam(reqPath, "scope"), 32).toLowerCase();
+    const workspaceSlug = capQueryValue(getQueryParam(reqPath, "workspace"), 128);
+    const scope: "global" | "workspace" =
+      rawScope === "workspace" || (rawScope.length === 0 && workspaceSlug.length > 0) ? "workspace" : "global";
+    return {
+      kind: "delete-model-override",
+      fromModel,
+      scope,
+      workspaceSlug: workspaceSlug.length > 0 ? workspaceSlug : null,
+    };
+  }
+
+  if (rawAction === "adopt-workspace" || rawAction === "adopt_workspace" || rawAction === "create-workspace") {
+    const slug = capQueryValue(getQueryParam(reqPath, "slug"), 64);
+    const rawName = capQueryValue(getQueryParam(reqPath, "name") || getQueryParam(reqPath, "displayName"), 120);
+    const rawIso = capQueryValue(getQueryParam(reqPath, "isolation"), 16).toLowerCase();
+    const defaultIsolation: "container" | "microvm" = rawIso === "microvm" ? "microvm" : "container";
+    const rawCap = capQueryValue(getQueryParam(reqPath, "cap"), 32);
+    const parsedCap = rawCap.length > 0 ? Number(rawCap) : DEFAULT_WORKSPACE_DAILY_SPEND_CAP_USD;
+    const dailySpendCap =
+      Number.isFinite(parsedCap) && parsedCap >= 0 ? parsedCap : DEFAULT_WORKSPACE_DAILY_SPEND_CAP_USD;
+    const rawIcon = capQueryValue(getQueryParam(reqPath, "icon"), 16);
+    return {
+      kind: "adopt-workspace",
+      slug,
+      displayName: rawName.length > 0 ? rawName : slug,
+      defaultIsolation,
+      dailySpendCap,
+      iconValue: rawIcon.length > 0 ? rawIcon : null,
+    };
+  }
+
+  if (rawAction === "candle") {
+    const workspace = capQueryValue(getQueryParam(reqPath, "workspace"), 128);
+    const key = capQueryValue(getQueryParam(reqPath, "key"), 128);
+    if (workspace.length === 0 || key.length === 0) {
+      return { kind: "invalid", rawAction, reason: "Candle approval link requires 'workspace' and 'key' query parameters." };
+    }
+    const rawDecision = capQueryValue(getQueryParam(reqPath, "decision"), 16).toLowerCase();
+    const decision: "answer" | "accept" | "out" =
+      rawDecision === "answer" || rawDecision === "accept" || rawDecision === "out" ? rawDecision : "accept";
+    const note = capQueryValue(getQueryParam(reqPath, "note"), 500);
+    return { kind: "candle", workspace, key, decision, note };
+  }
+
+  if (rawAction === "approval") {
+    const approvalId = capQueryValue(getQueryParam(reqPath, "id"), 128);
+    if (approvalId.length === 0) {
+      return { kind: "invalid", rawAction, reason: "Capability approval link requires an 'id' query parameter." };
+    }
+    const note = capQueryValue(getQueryParam(reqPath, "note"), 500);
+    return { kind: "approval", approvalId, note };
+  }
+
+  return {
+    kind: "invalid",
+    rawAction,
+    reason: `Unsupported approval action '${rawAction}'. Supported actions: model-override, delete-model-override, adopt-workspace, candle, approval.`,
+  };
 }
 
 function validateJobFixedAllowedUrl(raw: string): string | null {
@@ -1190,20 +1314,52 @@ function handleJobRoutes(
       }
       const slug = rec.slug.trim();
       const title = rec.title.trim();
-      const triggerRaw = isString(rec.triggerKind) ? rec.triggerKind : "schedule";
+
+      const byId = isNonEmptyString(rec.id) ? deps.store.getJob(rec.id.trim()) : null;
+      if (byId !== null && byId.workspaceId !== wsId) {
+        return jsonError(403, "forbidden: job id belongs to another workspace", "cross_workspace_id");
+      }
+      const existing = byId ?? deps.store.listJobs(wsId).find((j) => j.slug === slug) ?? null;
+
+      const triggerRaw = isString(rec.triggerKind) ? rec.triggerKind : (existing?.triggerKind ?? "schedule");
       if (!isJobTriggerKind(triggerRaw)) {
         return jsonError(400, "triggerKind must be 'schedule', 'order', 'vigil', or 'event'");
       }
-      const scheduleCron = isNonEmptyString(rec.scheduleCron) ? rec.scheduleCron.trim() : null;
-      const checkCommand = isNonEmptyString(rec.checkCommand) ? rec.checkCommand.trim() : null;
 
-      let nextDueAt: string | null = null;
-      if (scheduleCron !== null) {
+      let scheduleCron: string | null = existing?.scheduleCron ?? null;
+      let scheduleCronChanged = false;
+      if (rec.scheduleCron === null) {
+        scheduleCron = null;
+        scheduleCronChanged = true;
+      } else if (rec.scheduleCron !== undefined) {
+        if (!isString(rec.scheduleCron)) {
+          return jsonError(400, "scheduleCron must be a cron string or null");
+        }
+        const trimmedCron = rec.scheduleCron.trim();
+        scheduleCron = trimmedCron.length > 0 ? trimmedCron : null;
+        scheduleCronChanged = true;
+      }
+
+      let checkCommand: string | null = existing?.checkCommand ?? null;
+      if (rec.checkCommand === null) {
+        checkCommand = null;
+      } else if (rec.checkCommand !== undefined) {
+        if (!isString(rec.checkCommand)) {
+          return jsonError(400, "checkCommand must be a string or null");
+        }
+        const trimmedCmd = rec.checkCommand.trim();
+        checkCommand = trimmedCmd.length > 0 ? trimmedCmd : null;
+      }
+
+      let nextDueAt: string | null = existing?.nextDueAt ?? null;
+      if (scheduleCron !== null && (scheduleCronChanged || nextDueAt === null)) {
         const computed = computeNextCronDueAt(scheduleCron, new Date());
         if (computed === null) {
           return jsonError(400, `invalid scheduleCron expression: ${scheduleCron}`);
         }
         nextDueAt = computed;
+      } else if (scheduleCron === null && scheduleCronChanged) {
+        nextDueAt = null;
       }
       if (rec.nextDueAt === null) {
         nextDueAt = null;
@@ -1213,12 +1369,6 @@ function handleJobRoutes(
         }
         nextDueAt = rec.nextDueAt.trim();
       }
-
-      const byId = isNonEmptyString(rec.id) ? deps.store.getJob(rec.id.trim()) : null;
-      if (byId !== null && byId.workspaceId !== wsId) {
-        return jsonError(403, "forbidden: job id belongs to another workspace", "cross_workspace_id");
-      }
-      const existing = byId ?? deps.store.listJobs(wsId).find((j) => j.slug === slug) ?? null;
 
       let djinnId: string | null = existing?.djinnId ?? null;
       if (rec.djinnId === null) {
@@ -3372,6 +3522,38 @@ export async function handleControlPlaneRequest(
     };
   }
 
+  if (req.method === "GET" && path === "/v2/ui/approvals") {
+    const denied = requireAuth(principal, "dashboard.read", null);
+    if (denied !== null) return denied;
+    const qIdx = req.path.indexOf("?");
+    const qs = qIdx >= 0 ? req.path.slice(qIdx) : "";
+    const target = `/v2/ui/approve${qs}`;
+    return {
+      status: 302,
+      body: { ok: true, redirect: target },
+      headers: [{ name: "location", value: target }],
+    };
+  }
+
+  if (req.method === "GET" && path === "/v2/ui/approve") {
+    const denied = requireAuth(principal, "dashboard.read", null);
+    if (denied !== null) return denied;
+    const workspaces = deps.store.listWorkspaces();
+    const html = renderApprovePageHtml({
+      ...uiPrefs,
+      snapshot: buildDashboard(deps.store),
+      workspaces,
+      workers: deps.store.listWorkers(),
+      approvals: deps.store.listApprovals(),
+      overrides: deps.store.listModelOverrides(),
+      candles: deps.store.listCandles(),
+      finder: buildFleetFinderPayload(workspaces, deps.store.listMilestones()),
+      passkeyState: buildPasskeyUiState(req, principal, deps),
+      prefill: parseApprovePrefill(req.path),
+    });
+    return htmlResponse(html);
+  }
+
   if (req.method === "GET" && path === "/v2/ui/settings/models") {
     const denied = requireAuth(principal, "dashboard.read", null);
     if (denied !== null) return denied;
@@ -3384,6 +3566,7 @@ export async function handleControlPlaneRequest(
       overrides: deps.store.listModelOverrides(),
       finder: buildFleetFinderPayload(workspaces, deps.store.listMilestones()),
       passkeyState: buildPasskeyUiState(req, principal, deps),
+      prefillOverride: parseModelOverridePrefill(req.path),
     });
     return htmlResponse(html);
   }

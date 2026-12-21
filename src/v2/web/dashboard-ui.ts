@@ -15,6 +15,7 @@ export { escapeHtml } from "./atoms.ts";
 export { parseUiPrefsFromCookie, type UiDensity, type UiTheme } from "./shell.ts";
 export {
   buildFleetFinderPayload,
+  renderApprovePageHtml,
   renderDjinnsPageHtml,
   renderFleetDashboardHtml,
   renderMemoryPageHtml,
@@ -22,6 +23,8 @@ export {
   renderModelsKeysPageHtml,
   renderWorkersPageHtml,
   renderWorkspaceHtml,
+  type ApprovePageRenderOptions,
+  type ApprovePrefillAction,
   type DjinnsPageRenderOptions,
   type DjinnThreadItem,
   type FleetDashboardRenderOptions,
@@ -29,6 +32,7 @@ export {
   type MilestoneDetailRenderOptions,
   type MilestoneSpecDetail,
   type MilestoneWorklogDetail,
+  type ModelOverridePrefill,
   type ModelsKeysPageRenderOptions,
   type PasskeyUiState,
   type WorkersPageRenderOptions,

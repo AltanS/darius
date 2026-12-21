@@ -72,6 +72,8 @@ const DEFAULT_APPROVAL_TTL_MS = 15 * 60_000;
 const MAX_PENDING_OUTBOUND_FRAMES = 256;
 const MAX_SKILL_FILE_BYTES = 64 * 1024;
 const MAX_HTTP_FETCH_MODEL_BODY_CHARS = 64 * 1024;
+const MAX_HTTP_FETCH_CONTAINS_NEEDLES = 20;
+const MAX_HTTP_FETCH_CONTAINS_NEEDLE_CHARS = 256;
 const MAX_APPROVAL_BODY_PREVIEW_CHARS = 400;
 const ALLOWED_EXTERNAL_WRITE_METHODS: ReadonlySet<string> = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const SEALED_SAFE_ACCEPT_VALUES: ReadonlySet<string> = new Set([
@@ -150,9 +152,54 @@ export interface ExecuteApprovedWriteResult {
   readonly error?: string;
 }
 
+export interface LightCandleInput {
+  readonly workspaceId: string;
+  readonly key: string;
+  readonly title: string;
+  readonly body: string;
+  readonly severity: "low" | "medium" | "high";
+}
+
+export interface LightCandleResult {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly candleId?: string;
+  readonly state?: string;
+  readonly error?: string;
+}
+
+export const LIGHT_CANDLE_TOOL_DEF: PiToolDefinition = {
+  name: "light_candle",
+  description:
+    "Light a keyed Candle on the Control Plane to alert the human operator when a vigil check fails, drifts, or needs a ruling. Never resolves a Candle.",
+  parameters: {
+    type: "object",
+    properties: {
+      key: {
+        type: "string",
+        description: "Stable lowercase key for deduplication (for example 'vigil-promo-missing').",
+      },
+      title: {
+        type: "string",
+        description: "Short human-readable headline for the Candle.",
+      },
+      body: {
+        type: "string",
+        description: "Concise details and evidence explaining why the Candle was lit.",
+      },
+      severity: {
+        type: "string",
+        description: "Severity level: 'low', 'medium', or 'high' (default 'medium').",
+      },
+    },
+    required: ["key", "title", "body"],
+  },
+};
+
 export const HTTP_FETCH_TOOL_DEF: PiToolDefinition = {
   name: "http_fetch",
-  description: "Execute a policy-mediated HTTP request outside the zero-network sandbox.",
+  description:
+    "Execute a policy-mediated HTTP request outside the zero-network sandbox. Supports extractText for stripping HTML head/script/style boilerplate and full-body contains checks before truncation.",
   parameters: {
     type: "object",
     properties: {
@@ -175,6 +222,17 @@ export const HTTP_FETCH_TOOL_DEF: PiToolDefinition = {
       body: {
         type: "string",
         description: "Optional UTF-8 request body.",
+      },
+      extractText: {
+        type: "boolean",
+        description:
+          "Optional. When true, strips HTML <head>, <script>, <style>, <noscript>, <svg>, comments, and tags so visible page content fits within the 64 KiB body limit.",
+      },
+      contains: {
+        type: "array",
+        items: { type: "string" },
+        description:
+          "Optional list of up to 20 substrings checked case-insensitively against the full response body (up to 2 MiB) before truncation; returned in containsMatches.",
       },
     },
     required: ["url"],
@@ -285,6 +343,7 @@ export interface WorkerDaemonConfig {
   readonly resolveJobPlan: (opts: ResolveJobPlanInput) => WorkerJobPlan;
   readonly createHttpFetchClient?: (opts: CreateHttpFetchClientInput) => HttpFetchClient | null;
   readonly executeApprovedWrite?: (input: ExecuteApprovedWriteInput) => Promise<ExecuteApprovedWriteResult>;
+  readonly lightCandle?: (input: LightCandleInput) => Promise<LightCandleResult>;
   readonly fetchRunBlob?: (input: FetchRunBlobInput) => Promise<FetchedRunBlob | null>;
   readonly uploadRunBlob?: (input: UploadRunBlobInput) => Promise<string | null>;
   readonly fetchRunJournal?: (input: FetchRunJournalInput) => Promise<readonly PiTurnMessage[]>;
@@ -547,6 +606,20 @@ function loadWorktreeSkillFile(worktreePath: string, rawSkillPath: string): stri
   if (rel.length === 0 || rel.startsWith("/") || rel.includes("\0")) {
     throw new Error(`illegal skillPath: ${rawSkillPath}`);
   }
+  const segments = rel.split("/");
+  for (const seg of segments) {
+    const lower = seg.toLowerCase();
+    if (
+      seg.length === 0 ||
+      seg === "." ||
+      seg === ".." ||
+      lower === ".git" ||
+      lower === ".env" ||
+      lower.startsWith(".env.")
+    ) {
+      throw new Error(`illegal skillPath segment '${seg}': ${rawSkillPath}`);
+    }
+  }
   const resolved = assertNoSymlinkEscape(worktreePath, rel);
   const stat = lstatSync(resolved, { throwIfNoEntry: false });
   if (stat === undefined) {
@@ -559,6 +632,52 @@ function loadWorktreeSkillFile(worktreePath: string, rawSkillPath: string): stri
     throw new Error(`skillPath exceeds ${String(MAX_SKILL_FILE_BYTES)} byte limit: ${rel}`);
   }
   return readFileSync(resolved, "utf8");
+}
+
+function decodeHtmlEntity(match: string, hexCode?: string, decCode?: string): string {
+  if (hexCode !== undefined) {
+    const code = Number.parseInt(hexCode, 16);
+    if (Number.isFinite(code) && code > 0 && code <= 0x10ffff) {
+      return String.fromCodePoint(code);
+    }
+    return match;
+  }
+  if (decCode !== undefined) {
+    const code = Number.parseInt(decCode, 10);
+    if (Number.isFinite(code) && code > 0 && code <= 0x10ffff) {
+      return String.fromCodePoint(code);
+    }
+    return match;
+  }
+  const lower = match.toLowerCase();
+  if (lower === "&nbsp;") return " ";
+  if (lower === "&amp;") return "&";
+  if (lower === "&lt;") return "<";
+  if (lower === "&gt;") return ">";
+  if (lower === "&quot;") return '"';
+  if (lower === "&apos;" || lower === "&#39;") return "'";
+  if (lower === "&ndash;") return "-";
+  if (lower === "&mdash;") return "-";
+  return match;
+}
+
+/** Strip HTML boilerplate (<head>, <script>, <style>, <noscript>, <svg>, tags) to visible text. */
+export function extractVisibleHtmlText(html: string): string {
+  let text = html;
+  text = text.replace(/<!--[\s\S]*?-->/gu, " ");
+  text = text.replace(/<head\b[^>]*>[\s\S]*?<\/head>/giu, " ");
+  text = text.replace(/<script\b[^>]*>[\s\S]*?<\/script>/giu, " ");
+  text = text.replace(/<style\b[^>]*>[\s\S]*?<\/style>/giu, " ");
+  text = text.replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/giu, " ");
+  text = text.replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/giu, " ");
+  text = text.replace(/<(?:br|hr)\s*\/?>/giu, "\n");
+  text = text.replace(/<\/(?:p|div|li|tr|h[1-6]|section|article|header|footer|main|nav|aside|blockquote|pre)>/giu, "\n");
+  text = text.replace(/<[^>]+>/gu, " ");
+  text = text.replace(/&#x([0-9a-f]{1,6});|&#([0-9]{1,7});|&(?:nbsp|amp|lt|gt|quot|apos|ndash|mdash);/giu, decodeHtmlEntity);
+  text = text.replace(/[ \t\r\f\v]+/gu, " ");
+  text = text.replace(/ *\n */gu, "\n");
+  text = text.replace(/\n{3,}/gu, "\n\n");
+  return text.trim();
 }
 
 async function executeHttpFetchTool(
@@ -586,19 +705,51 @@ async function executeHttpFetchTool(
         : rawAccept;
   const contentType = isString(call.input.contentType) ? call.input.contentType : undefined;
   const body = isString(call.input.body) ? call.input.body : undefined;
+  const extractText = call.input.extractText === true;
+  const rawContains = call.input.contains !== undefined ? readStringArray(call.input.contains) : null;
+  const containsNeedles: string[] = [];
+  if (rawContains !== null) {
+    for (const raw of rawContains) {
+      const needle = raw.trim();
+      if (needle.length === 0 || needle.length > MAX_HTTP_FETCH_CONTAINS_NEEDLE_CHARS) continue;
+      if (!containsNeedles.includes(needle)) containsNeedles.push(needle);
+      if (containsNeedles.length >= MAX_HTTP_FETCH_CONTAINS_NEEDLES) break;
+    }
+  }
+
   const res = await client.execute({ method, url, accept, contentType, body });
   if (res.ok) {
     onResponseOk?.();
   }
-  const truncated = res.bodyText.length > MAX_HTTP_FETCH_MODEL_BODY_CHARS;
+
+  const fullBodyChars = res.bodyText.length;
+  const processedText = extractText ? extractVisibleHtmlText(res.bodyText) : res.bodyText;
+  let containsMatches: Readonly<Record<string, boolean>> | undefined;
+  if (containsNeedles.length > 0) {
+    const rawLower = res.bodyText.toLowerCase();
+    const extractedLower = extractText ? processedText.toLowerCase() : null;
+    const matchEntries: Array<[string, boolean]> = [];
+    for (const needle of containsNeedles) {
+      const lowerNeedle = needle.toLowerCase();
+      const matched =
+        rawLower.includes(lowerNeedle) || (extractedLower !== null && extractedLower.includes(lowerNeedle));
+      matchEntries.push([needle, matched]);
+    }
+    containsMatches = Object.fromEntries(matchEntries);
+  }
+
+  const truncated = processedText.length > MAX_HTTP_FETCH_MODEL_BODY_CHARS;
   const bodyText = truncated
-    ? `${res.bodyText.slice(0, MAX_HTTP_FETCH_MODEL_BODY_CHARS)}\n[truncated at ${String(MAX_HTTP_FETCH_MODEL_BODY_CHARS)} chars]`
-    : res.bodyText;
+    ? `${processedText.slice(0, MAX_HTTP_FETCH_MODEL_BODY_CHARS)}\n[truncated at ${String(MAX_HTTP_FETCH_MODEL_BODY_CHARS)} chars]`
+    : processedText;
   return JSON.stringify({
     ok: res.ok,
     status: res.status,
     contentType: res.contentType,
     bodyText,
+    fullBodyChars,
+    extractedText: extractText,
+    containsMatches,
     truncated,
     fromCassette: res.fromCassette,
     fromForkCache: res.fromForkCache,
@@ -1015,10 +1166,16 @@ export class WorkerDaemon {
 
         const fastPathPin = frameFastPathPin ?? plan.fastPathPin ?? null;
         let toolDefs: readonly PiToolDefinition[] | undefined = plan.tools;
-        if (toolDefs === undefined && (state.httpFetchClient !== null || this.cfg.executeApprovedWrite !== undefined)) {
+        if (
+          toolDefs === undefined &&
+          (state.httpFetchClient !== null ||
+            this.cfg.executeApprovedWrite !== undefined ||
+            this.cfg.lightCandle !== undefined)
+        ) {
           const extras: PiToolDefinition[] = [...SANDBOX_TOOL_DEFS];
           if (state.httpFetchClient !== null) extras.push(HTTP_FETCH_TOOL_DEF);
           if (this.cfg.executeApprovedWrite !== undefined) extras.push(PROPOSE_EXTERNAL_WRITE_TOOL_DEF);
+          if (this.cfg.lightCandle !== undefined) extras.push(LIGHT_CANDLE_TOOL_DEF);
           toolDefs = extras;
         }
 
@@ -1266,6 +1423,49 @@ export class WorkerDaemon {
                 status: execRes.status,
                 responsePreview: execRes.responsePreview ?? null,
                 error: execRes.error ?? null,
+              });
+            }
+            if (call.name === "light_candle") {
+              if (this.cfg.lightCandle === undefined) {
+                return JSON.stringify({
+                  ok: false,
+                  status: 503,
+                  error: "light_candle handler is not configured on this worker",
+                });
+              }
+              const key = isString(call.input.key) ? call.input.key.trim() : "";
+              const title = isString(call.input.title) ? call.input.title.trim() : "";
+              const body = isString(call.input.body) ? call.input.body.trim() : "";
+              const rawSev = isString(call.input.severity) ? call.input.severity.trim().toLowerCase() : "medium";
+              const severity: "low" | "medium" | "high" =
+                rawSev === "low" || rawSev === "high" ? rawSev : "medium";
+              if (
+                key.length === 0 ||
+                key.length > 120 ||
+                title.length === 0 ||
+                title.length > 200 ||
+                body.length === 0 ||
+                body.length > 4000
+              ) {
+                return JSON.stringify({
+                  ok: false,
+                  status: 400,
+                  error: "light_candle requires non-empty key (<=120), title (<=200), and body (<=4000)",
+                });
+              }
+              const res = await this.cfg.lightCandle({
+                workspaceId: frame.workspaceId,
+                key,
+                title,
+                body,
+                severity,
+              });
+              return JSON.stringify({
+                ok: res.ok,
+                status: res.status,
+                candleId: res.candleId ?? null,
+                state: res.state ?? null,
+                error: res.error ?? null,
               });
             }
             if (plan.onExternalTool !== undefined) {
