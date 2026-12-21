@@ -56,6 +56,7 @@ export const DARIUS_COMMANDS: ReadonlySet<string> = new Set([
   "milestone",
   "onboard",
   "order",
+  "pair",
   "policy-check",
   "profile",
   "push",
@@ -76,13 +77,14 @@ export const DARIUS_COMMANDS: ReadonlySet<string> = new Set([
   "unlink",
   "update",
   "v2",
+  "vault",
   "vigil",
   "watch",
   "work",
 ]);
 
 /** The commands whose verb (the second positional) must be a literal word as well. */
-const VERB_COMMANDS: ReadonlySet<string> = new Set(["run", "ritual", "collie", "watch", "login", "key", "v2"]);
+const VERB_COMMANDS: ReadonlySet<string> = new Set(["run", "ritual", "collie", "watch", "login", "key", "v2", "vault"]);
 /** A literal command or verb word. */
 const PLAIN_WORD = /^[a-z][a-z0-9-]*$/u;
 

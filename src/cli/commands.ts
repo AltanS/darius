@@ -32,6 +32,7 @@ import { mcpCommand } from "./mcp.ts";
 import { milestoneCommand } from "./milestone.ts";
 import { orderCommand } from "./order.ts";
 import { onboardCommand } from "./onboard.ts";
+import { pairCommand } from "./pair.ts";
 import { policyCheckCommand } from "./policy-check.ts";
 import { profileCommand } from "./profile.ts";
 import { pushCommand } from "./push.ts";
@@ -52,6 +53,7 @@ import { tuiCommand } from "./tui.ts";
 import { unlinkCommand } from "./unlink.ts";
 import { updateCommand } from "./update.ts";
 import { v2Command } from "./v2.ts";
+import { vaultCommand } from "./vault.ts";
 import { vigilCommand } from "./vigil.ts";
 import { watchCommand } from "./watch.ts";
 import { workCommand } from "./work.ts";
@@ -78,6 +80,7 @@ const COMMANDS: readonly Command[] = [
   milestoneCommand,
   onboardCommand,
   orderCommand,
+  pairCommand,
   policyCheckCommand,
   profileCommand,
   pushCommand,
@@ -97,6 +100,7 @@ const COMMANDS: readonly Command[] = [
   tuiCommand,
   updateCommand,
   v2Command,
+  vaultCommand,
   vigilCommand,
   watchCommand,
   workCommand,

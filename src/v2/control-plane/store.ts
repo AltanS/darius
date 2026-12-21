@@ -193,6 +193,42 @@ export interface RunBlobRecord {
   readonly createdAt: string;
 }
 
+export type HandoffKind = "store_key" | "pair_device";
+export type HandoffStatus = "pending" | "approved" | "denied" | "claimed" | "expired";
+
+export interface ApprovalHandoffRecord {
+  readonly id: string;
+  readonly kind: HandoffKind;
+  readonly status: HandoffStatus;
+  readonly requestedBy: string;
+  readonly workspaceId: string | null;
+  readonly verifyCode: string;
+  readonly claimSecretSha256: string;
+  readonly meta: JsonRecord;
+  readonly stagedCiphertextHex: string | null;
+  readonly stagedNonceHex: string | null;
+  readonly stagedTagHex: string | null;
+  readonly resultCiphertextHex: string | null;
+  readonly resultNonceHex: string | null;
+  readonly resultTagHex: string | null;
+  readonly resolvedBy: string | null;
+  readonly trustedEventId: string | null;
+  readonly expiresAt: string;
+  readonly createdAt: string;
+  readonly resolvedAt: string | null;
+  readonly claimedAt: string | null;
+}
+
+export interface ResolveHandoffPatch {
+  readonly status: "approved" | "denied";
+  readonly resolvedBy: string;
+  readonly trustedEventId: string | null;
+  readonly resolvedAt: string;
+  readonly resultCiphertextHex?: string | null;
+  readonly resultNonceHex?: string | null;
+  readonly resultTagHex?: string | null;
+}
+
 export interface ApiTokenRecord {
   readonly id: string;
   readonly label: string;
@@ -420,6 +456,13 @@ export interface ControlPlaneStore {
   getApproval(id: string): ApprovalRecord | null;
   listApprovals(workspaceId?: string): readonly ApprovalRecord[];
 
+  createHandoff(handoff: ApprovalHandoffRecord): ApprovalHandoffRecord;
+  getHandoff(id: string): ApprovalHandoffRecord | null;
+  listHandoffs(status?: HandoffStatus): readonly ApprovalHandoffRecord[];
+  resolveHandoffOnce(id: string, patch: ResolveHandoffPatch): ApprovalHandoffRecord | null;
+  claimHandoffOnce(id: string, claimedAt: string): ApprovalHandoffRecord | null;
+  purgeExpiredHandoffs(nowIso: string): number;
+
   appendJournalEntry(entry: RunJournalRecord): RunJournalRecord;
   listJournalEntries(runId: string, attempt?: number): readonly RunJournalRecord[];
 
@@ -498,6 +541,7 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
   private readonly runByIdem = new Map<string, string>();
   private readonly candles = new Map<string, CandleRecord>();
   private readonly approvals = new Map<string, ApprovalRecord>();
+  private readonly handoffs = new Map<string, ApprovalHandoffRecord>();
   private readonly tokensByHash = new Map<string, ApiTokenRecord>();
   private readonly keys = new Map<string, EncryptedWorkspaceKeyRecord>();
   private readonly modelOverrides = new Map<string, ModelOverrideRecord>();
@@ -728,6 +772,81 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
   listApprovals(workspaceId?: string): readonly ApprovalRecord[] {
     const all = [...this.approvals.values()];
     return workspaceId === undefined ? all : all.filter((a) => a.workspaceId === workspaceId);
+  }
+
+  createHandoff(handoff: ApprovalHandoffRecord): ApprovalHandoffRecord {
+    const copy: ApprovalHandoffRecord = { ...handoff };
+    this.handoffs.set(handoff.id, copy);
+    return copy;
+  }
+
+  getHandoff(id: string): ApprovalHandoffRecord | null {
+    return this.handoffs.get(id) ?? null;
+  }
+
+  listHandoffs(status?: HandoffStatus): readonly ApprovalHandoffRecord[] {
+    const all = [...this.handoffs.values()];
+    return status === undefined ? all : all.filter((h) => h.status === status);
+  }
+
+  resolveHandoffOnce(id: string, patch: ResolveHandoffPatch): ApprovalHandoffRecord | null {
+    const existing = this.handoffs.get(id);
+    if (existing === undefined || existing.status !== "pending") return null;
+    const updated: ApprovalHandoffRecord = {
+      ...existing,
+      status: patch.status,
+      resolvedBy: patch.resolvedBy,
+      trustedEventId: patch.trustedEventId,
+      resolvedAt: patch.resolvedAt,
+      // Always wipe staged secret ciphertext once resolved.
+      stagedCiphertextHex: null,
+      stagedNonceHex: null,
+      stagedTagHex: null,
+      resultCiphertextHex: patch.resultCiphertextHex ?? null,
+      resultNonceHex: patch.resultNonceHex ?? null,
+      resultTagHex: patch.resultTagHex ?? null,
+    };
+    this.handoffs.set(id, updated);
+    return updated;
+  }
+
+  claimHandoffOnce(id: string, claimedAt: string): ApprovalHandoffRecord | null {
+    const existing = this.handoffs.get(id);
+    if (existing === undefined || existing.status !== "approved" || existing.claimedAt !== null) return null;
+    // Return snapshot with result ciphertext intact to caller while wiping stored copy immediately.
+    const burned: ApprovalHandoffRecord = {
+      ...existing,
+      status: "claimed",
+      claimedAt,
+      resultCiphertextHex: null,
+      resultNonceHex: null,
+      resultTagHex: null,
+    };
+    this.handoffs.set(id, burned);
+    return {
+      ...existing,
+      status: "claimed",
+      claimedAt,
+    };
+  }
+
+  purgeExpiredHandoffs(nowIso: string): number {
+    const nowMs = Date.parse(nowIso);
+    let count = 0;
+    for (const [id, rec] of this.handoffs.entries()) {
+      const expMs = Date.parse(rec.expiresAt);
+      if (rec.status === "pending" && Number.isFinite(expMs) && expMs <= nowMs) {
+        this.handoffs.set(id, {
+          ...rec,
+          status: "expired",
+          stagedCiphertextHex: null,
+          stagedNonceHex: null,
+          stagedTagHex: null,
+        });
+        count += 1;
+      }
+    }
+    return count;
   }
 
   appendJournalEntry(entry: RunJournalRecord): RunJournalRecord {

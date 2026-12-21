@@ -2,6 +2,16 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.177.0] - 2026-12-21
+
+One-scan terminal QR approval handoffs for device pairing (`darius pair`) and workstation-to-vault credential uploads (`darius vault push`), backed by zero-dependency ISO/IEC 18004 QR encoding and Postgres 17 `approval_handoffs`.
+
+### Added
+
+- **Zero-dependency QR encoder and terminal renderer (`src/v2/qr.ts`).** Implements ISO/IEC 18004 Byte-mode Level-M QR encoding (Versions 1..10, up to 213 UTF-8 bytes) with GF(256) Reed-Solomon error correction, 8-mask penalty scoring, BCH format and version strips, and inverted Unicode half-block terminal rendering (`renderQrTerminal`) for crisp phone scanning on dark terminals.
+- **Short-lived single-use approval handoffs (`sql/v2/007_handoffs.sql`, `src/v2/control-plane/store.ts`, `pg-store.ts`, `http.ts`, `src/v2/web/views.ts`, `client.ts`, `styles.ts`).** Added `POST /v2/handoffs`, `POST /v2/handoffs/:id/confirm`, and `POST /v2/handoffs/:id/claim` with 5-minute TTL, pending cap (20), 6-character SAS verify codes, and live `/v2/ui/approve?handoff=<id>` confirmation cards (1-second Lut Gholein green hold-to-confirm, header bar Approvals count badge). Staged `store_key` secrets are encrypted with AES-256-GCM before storage, stay inactive until confirmed on an approver device, and wipe their staged ciphertext immediately upon resolution. `pair_device` handoffs strictly forbid `approve` scope (`403 approve_scope_forbidden`), mint scoped `read` or `order` `dar_...` tokens on confirmation, and wipe the encrypted pickup copy atomically on first claim (`409` on replay).
+- **One-command QR CLI flows (`src/cli/pair.ts`, `src/cli/vault.ts`, `src/v2/handoff-client.ts`, `src/cli/commands.ts`, `args.ts`, `src/harness/gate-words.ts`).** Added `darius pair [--url <url>] [--name <device>] [--scope read|order] [--workspace <slug>] [--no-wait] [--json]` (scans QR on approver phone, automatically writes `v2-console.json` and `0600 v2-secrets.json`) and `darius vault push --label <name> [--workspace <slug> | --global] [--provider <name>] [--file <path>] [--json-path <a.b.c> | --json-prefix <prefix>] [--budget <usd>] [--url <url>] [--no-wait] [--json]` (reads secrets from a file, JSON dot-path or prefix extraction, piped stdin, or hidden TTY prompt, never CLI args, and never prints secrets or includes them in QR URLs). Both refuse unattended ritual and sandbox runs (`DARIUS_RUN`, `DARIUS_RUN_POLICY`, sandbox mask).
+
 ## [0.176.3] - 2026-12-21
 
 External-HTTP approved-write credential support in `/v2/ui/settings/models` and `/v2/ui/approve?action=store-key`.

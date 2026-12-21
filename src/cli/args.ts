@@ -85,6 +85,7 @@ const BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "no-own-push",
   "email",
   "wait",
+  "no-wait",
   "remove",
 ]);
 

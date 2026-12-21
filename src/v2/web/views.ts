@@ -16,7 +16,9 @@ import {
   type DashboardSnapshot,
   type MilestoneFinderItem,
 } from "../contracts/api.ts";
+import { isFiniteNumber, isString } from "../contracts/json.ts";
 import type {
+  ApprovalHandoffRecord,
   ApprovalRecord,
   CandleRecord,
   EncryptedWorkspaceKeyRecord,
@@ -227,6 +229,10 @@ export type ApprovePrefillAction =
       readonly monthlyBudgetUsd: number | null;
     }
   | {
+      readonly kind: "handoff";
+      readonly handoffId: string;
+    }
+  | {
       readonly kind: "invalid";
       readonly rawAction: string;
       readonly reason: string;
@@ -237,6 +243,7 @@ export interface ApprovePageRenderOptions extends UiPrefs {
   readonly workspaces: readonly WorkspaceRecord[];
   readonly workers: readonly WorkerRecord[];
   readonly approvals: readonly ApprovalRecord[];
+  readonly handoffs?: readonly ApprovalHandoffRecord[];
   readonly overrides: readonly ModelOverrideRecord[];
   readonly candles: readonly CandleRecord[];
   readonly keys?: readonly EncryptedWorkspaceKeyRecord[];
@@ -1749,6 +1756,128 @@ export function renderMemoryPageHtml(opts: MemoryPageRenderOptions): string {
   });
 }
 
+function renderHandoffCard(
+  handoff: ApprovalHandoffRecord,
+  opts: ApprovePageRenderOptions,
+  wsSlugMap: ReadonlyMap<string, string>,
+  canApprove: boolean,
+  requirePasskey: boolean,
+  blockedNoPasskey: boolean,
+): string {
+  const actionDisabled = !canApprove || blockedNoPasskey ? " disabled" : "";
+  const passkeySuffix = requirePasskey ? " with Passkey" : "";
+  const nowMs = Date.now();
+  const isExpired = handoff.status === "expired" || (handoff.status === "pending" && Date.parse(handoff.expiresAt) <= nowMs);
+  const effectiveStatus = isExpired ? "expired" : handoff.status;
+  const isPending = effectiveStatus === "pending";
+  const isDone = effectiveStatus === "approved" || effectiveStatus === "claimed";
+  const scopeLabel =
+    handoff.workspaceId === null
+      ? "Global (all workspaces)"
+      : (wsSlugMap.get(handoff.workspaceId) ?? handoff.workspaceId);
+
+  const meta = handoff.meta;
+  const isStoreKey = handoff.kind === "store_key";
+  const provider = isString(meta.provider) ? meta.provider : "external-http";
+  const label = isString(meta.label) ? meta.label : "";
+  const secretLen = isFiniteNumber(meta.secretLength) ? meta.secretLength : 0;
+  const secretShaPrefix = isString(meta.secretSha256Prefix) ? meta.secretSha256Prefix : "";
+  const deviceName = isString(meta.deviceName) ? meta.deviceName : handoff.requestedBy;
+  const requestedScope = isString(meta.requestedScope) ? meta.requestedScope : "order";
+
+  const existingCollision =
+    isStoreKey &&
+    (opts.keys ?? []).some(
+      (k) =>
+        k.workspaceId === handoff.workspaceId &&
+        k.provider.toLowerCase() === provider.toLowerCase() &&
+        k.label === label,
+    );
+
+  const facts: Array<{ readonly label: string; readonly valueHtml: string }> = [
+    { label: "Verify code", valueHtml: `<strong class="handoff-code">${escapeHtml(handoff.verifyCode)}</strong>` },
+    { label: "Requested by", valueHtml: `<span class="mono">${escapeHtml(handoff.requestedBy)}</span>` },
+  ];
+
+  if (isStoreKey) {
+    facts.push(
+      { label: "Provider", valueHtml: `<span class="mono">${escapeHtml(provider)}</span>` },
+      { label: "Label", valueHtml: `<strong class="mono">${escapeHtml(label)}</strong>` },
+      { label: "Scope", valueHtml: `<span class="mono">${escapeHtml(scopeLabel)}</span>` },
+      {
+        label: "Fingerprint",
+        valueHtml: `<span class="mono">sha256:${escapeHtml(secretShaPrefix)} (${String(secretLen)} chars)</span>`,
+      },
+    );
+  } else {
+    facts.push(
+      { label: "Device", valueHtml: `<strong class="mono">${escapeHtml(deviceName)}</strong>` },
+      { label: "Token scope", valueHtml: `<span class="mono">${escapeHtml(requestedScope)} (read/order only, never approve)</span>` },
+      { label: "Workspace scope", valueHtml: `<span class="mono">${escapeHtml(scopeLabel)}</span>` },
+    );
+  }
+
+  if (!isPending && handoff.resolvedBy !== null) {
+    facts.push({ label: "Resolved by", valueHtml: `<span class="mono small">${escapeHtml(handoff.resolvedBy)}</span>` });
+  }
+
+  const cardCls = isDone ? "approve-card approve-card-done" : "approve-card";
+  const badgeText = isDone
+    ? isStoreKey
+      ? "Vaulted & Active"
+      : "Paired & Issued"
+    : effectiveStatus === "denied"
+      ? "Denied"
+      : effectiveStatus === "expired"
+        ? "Expired"
+        : "QR Handoff";
+  const badgeCls = isDone ? "badge-tag badge-tag-ok" : "badge-tag";
+  const subNote = isPending
+    ? "Check that the verify code matches your terminal before holding to confirm."
+    : isDone
+      ? "Confirmed and stored on the Control Plane."
+      : effectiveStatus === "expired"
+        ? "This 5-minute handoff expired. Re-run the CLI command to generate a new QR code."
+        : "This request was denied.";
+  const titleText = isStoreKey
+    ? isDone
+      ? "Credential Vaulted & Active"
+      : "Confirm Vault Credential"
+    : isDone
+      ? "Device Paired"
+      : "Pair Device & Issue Token";
+  const titleIcon = isDone ? renderIcon("ok", 18, "ico") : renderIcon(isStoreKey ? "key" : "lock", 18, "ico");
+  const replaceWarn =
+    isPending && isStoreKey && existingCollision
+      ? `<div class="ws-banner-warn mb-14">A credential for <code>${escapeHtml(provider)}/${escapeHtml(label)}</code> already exists in this scope. Approving replaces its secret.</div>`
+      : "";
+  const confirmLabel = isStoreKey
+    ? `Hold 1s to Approve & Store${passkeySuffix}`
+    : `Hold 1s to Pair Device${passkeySuffix}`;
+
+  const controlsHtml = isPending
+    ? `<div class="mt-14" data-handoff-box data-id="${escapeHtml(handoff.id)}" data-kind="${escapeHtml(handoff.kind)}" data-ws="${escapeHtml(handoff.workspaceId ?? "")}" data-code="${escapeHtml(handoff.verifyCode)}">
+        <div class="approve-actions">
+          <button type="button" class="act-btn-confirm approve-btn-primary" data-handoff-decision="approved" data-hold-confirm="1000"${actionDisabled}><span class="hold-label">${renderIcon("ok", 16, "ico")}<span>${confirmLabel}</span></span></button>
+          <button type="button" class="act-btn-danger" data-handoff-decision="denied"${actionDisabled}>Deny${passkeySuffix}</button>
+        </div>
+        <div class="approve-hint">Press and hold for 1 second to confirm. Your terminal completes automatically.</div>
+        <div class="status-msg" data-msg></div>
+      </div>`
+    : `<div class="approve-actions">
+        <a class="act-btn-quiet" href="/v2/ui/approve">Approvals Inbox</a>
+        ${isStoreKey ? `<a class="act-btn-quiet" href="/v2/ui/settings/models">Open Models &amp; Keys</a>` : ""}
+      </div>`;
+
+  return `<section class="${cardCls}" data-approve-prefill="handoff" data-approve-state="${isPending ? "pending" : "active"}">
+    <div class="approve-card-head"><span class="${badgeCls}">${badgeText}</span><span class="muted small">${escapeHtml(subNote)}</span></div>
+    <h2 class="approve-card-title">${titleIcon}${titleText}</h2>
+    ${replaceWarn}
+    ${renderFactsTable(facts)}
+    ${controlsHtml}
+  </section>`;
+}
+
 function renderApprovePrefillCard(
   opts: ApprovePageRenderOptions,
   wsSlugMap: ReadonlyMap<string, string>,
@@ -2166,6 +2295,18 @@ function renderApprovePrefillCard(
     </section>`;
   }
 
+  if (prefill.kind === "handoff") {
+    const matchedHandoff = (opts.handoffs ?? []).find((h) => h.id === prefill.handoffId) ?? null;
+    if (matchedHandoff === null) {
+      return `<section class="approve-card" data-approve-prefill="handoff">
+        ${prefillTag}
+        <h2 class="approve-card-title">Handoff Not Found</h2>
+        <p class="small muted mt-0 mb-0">No QR handoff matched ID <code class="mono">${escapeHtml(prefill.handoffId)}</code>. It may have expired; re-run your CLI command for a fresh code.</p>
+      </section>`;
+    }
+    return renderHandoffCard(matchedHandoff, opts, wsSlugMap, canApprove, requirePasskey, blockedNoPasskey);
+  }
+
   // prefill.kind === "approval"
   const matchedApproval = opts.approvals.find((a) => a.id === prefill.approvalId) ?? null;
   if (matchedApproval === null) {
@@ -2233,9 +2374,15 @@ export function renderApprovePageHtml(opts: ApprovePageRenderOptions): string {
   }
 
   const prefillCard = renderApprovePrefillCard(opts, wsSlugMap, canApprove, requirePasskey, blockedNoPasskey);
+  const nowMs = Date.now();
+  const activeHandoffId = opts.prefill?.kind === "handoff" ? opts.prefill.handoffId : null;
+  const pendingHandoffs = (opts.handoffs ?? []).filter(
+    (h) => h.status === "pending" && Date.parse(h.expiresAt) > nowMs && h.id !== activeHandoffId,
+  );
   const pendingApprovals = opts.approvals.filter((a) => a.status === "pending");
   const litCandles = opts.snapshot.litCandles;
   const queueCards: string[] = [
+    ...pendingHandoffs.map((h) => renderHandoffCard(h, opts, wsSlugMap, canApprove, requirePasskey, blockedNoPasskey)),
     ...pendingApprovals.map((a) => renderApprovalAttention(a, wsSlugMap, requirePasskey, canApprove)),
     ...litCandles.map((c) => renderCandleAttention(c, wsSlugMap, canApprove)),
   ];
@@ -2245,14 +2392,15 @@ export function renderApprovePageHtml(opts: ApprovePageRenderOptions): string {
       ? `${renderSectHead(`Pending queue (${String(queueCards.length)})`, "approval")}<div class="att-list">${queueCards.join("")}</div>`
       : prefillCard.length > 0
         ? ""
-        : `<section class="panel">${renderEmptyState("approval", "All clear. Zero pending capability approvals and zero lit Candles.")}</section>`;
+        : `<section class="panel">${renderEmptyState("approval", "All clear. Zero pending QR handoffs, capability approvals, or lit Candles.")}</section>`;
 
+  const totalPendingCount = pendingHandoffs.length + pendingApprovals.length;
   const headlineHtml =
     opts.prefill !== undefined
-      ? `Review the pre-filled request below and confirm with one tap. <span class="quiet-tail">URL links never apply changes until you press confirm.</span>`
+      ? `Review the request below and hold 1 second to confirm. <span class="quiet-tail">Opening a link never changes anything until you confirm.</span>`
       : queueCards.length === 0
-        ? `Nothing waiting for approval. <span class="quiet-tail">Pre-filled approval links and pending Candles or capability writes appear here.</span>`
-        : `${plural(pendingApprovals.length, "pending approval", "pending approvals")} and ${plural(litCandles.length, "lit candle", "lit candles")} waiting for your confirmation.`;
+        ? `Nothing waiting for approval. <span class="quiet-tail">QR handoffs from darius pair or darius vault push, pending capability writes, and lit Candles appear here.</span>`
+        : `${plural(totalPendingCount, "pending approval", "pending approvals")} and ${plural(litCandles.length, "lit candle", "lit candles")} waiting for your confirmation.`;
 
   const mainHtml = `
     ${renderPageHead({

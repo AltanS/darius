@@ -208,6 +208,7 @@ New Control Plane environment variables (`src/v2/main.ts`):
 New Control Plane HTTP routes (`src/v2/control-plane/http.ts`):
 
 - `GET /v2/auth/passkeys`, `POST /v2/auth/passkeys/challenge`, `POST /v2/auth/passkeys/register/verify`: passkey inventory (without exposing public key PEMs), single-use challenge issuance, and enrollment verification.
+- `POST /v2/handoffs`, `POST /v2/handoffs/:id/confirm`, `POST /v2/handoffs/:id/claim`: short-lived (5-minute) single-use QR approval handoffs (`sql/v2/007_handoffs.sql`) backing `darius pair` (capped at `read` or `order` scope, never `approve`, one-time encrypted pickup wiped on first claim) and `darius vault push` (AES-256-GCM staged secret inactive until approver-device confirmation on `/v2/ui/approve?handoff=<id>`).
 - `GET /v2/workspaces/:ws/jobs`, `POST /v2/workspaces/:ws/jobs`: list or upsert workspace jobs with automatic `nextDueAt` cron calculation.
 - `POST /v2/workspaces/:ws/jobs/:slug/fast-path`: human-approved pinning of a fast-path `blobSha`, `imageDigest`, command, and policy JSON (writes a `trusted` `operator.ruling` event).
 - `POST /v2/runs/:runId/blobs`, `GET /v2/runs/:runId/blobs/:blobId`: attempt-fenced encrypted blob upload and run-scoped decrypted blob download.

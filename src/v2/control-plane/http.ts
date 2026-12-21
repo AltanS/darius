@@ -3,7 +3,7 @@
  * for the darius v2 Control Plane.
  */
 
-import { createPublicKey, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createPublicKey, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type { JsonValue } from "../../core/model.ts";
@@ -34,6 +34,7 @@ import {
   authenticateRequest,
   decryptVaultSecret,
   encryptVaultSecret,
+  hashApiToken,
   type AuthConfig,
   type AuthPrincipal,
 } from "./auth.ts";
@@ -68,6 +69,7 @@ import {
 } from "./run-journal.ts";
 import { computeNextCronDueAt } from "./scheduler.ts";
 import type {
+  ApprovalHandoffRecord,
   ControlPlaneStore,
   DjinnMessageRecord,
   DjinnRecord,
@@ -194,6 +196,11 @@ export interface ControlPlaneDeps {
 }
 
 const DEFAULT_WORKSPACE_DAILY_SPEND_CAP_USD = 10;
+const HANDOFF_TTL_MS = 5 * 60_000;
+const MAX_PENDING_HANDOFFS = 20;
+const MAX_HANDOFF_SECRET_LEN = 16_384;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/iu;
+const VERIFY_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const MAX_JOB_SKILL_PATH_LEN = 256;
 const MAX_JOB_INSTRUCTIONS_LEN = 32_768;
 const MAX_JOB_FIXED_URLS = 64;
@@ -408,7 +415,11 @@ function buildDashboard(store: ControlPlaneStore): DashboardSnapshot {
       litAt: c.litAt,
     }));
 
-  const pendingApprovals = store.listApprovals().filter((a) => a.status === "pending").length;
+  const nowMs = Date.now();
+  const pendingHandoffs = store
+    .listHandoffs("pending")
+    .filter((h) => Date.parse(h.expiresAt) > nowMs).length;
+  const pendingApprovals = store.listApprovals().filter((a) => a.status === "pending").length + pendingHandoffs;
   const jobs = store.listJobs();
   const dueJobs = jobs.filter((j) => !j.paused && j.blockedReason === null && j.nextDueAt !== null).length;
   const failingVigils = jobs.filter((j) => j.triggerKind === "vigil" && j.consecutiveSameFailures > 0).length;
@@ -651,6 +662,11 @@ function parseModelOverridePrefill(reqPath: string): ModelOverridePrefill | unde
 }
 
 function parseApprovePrefill(reqPath: string): ApprovePrefillAction | undefined {
+  const handoffId = capQueryValue(getQueryParam(reqPath, "handoff"), 128);
+  if (handoffId.length > 0) {
+    return { kind: "handoff", handoffId };
+  }
+
   const rawAction = capQueryValue(getQueryParam(reqPath, "action"), 64).toLowerCase();
   if (rawAction.length === 0) return undefined;
 
@@ -1198,6 +1214,599 @@ function handlePasskeyRoutes(
     return {
       status: deleted ? 200 : 404,
       body: { ok: deleted, deleted, id: credId },
+    };
+  }
+
+  return null;
+}
+
+function generateVerifyCode(): string {
+  const bytes = randomBytes(6);
+  let out = "";
+  for (let i = 0; i < 6; i += 1) {
+    if (i === 3) out += "-";
+    const b = bytes[i] ?? 0;
+    out += VERIFY_CODE_ALPHABET[b % VERIFY_CODE_ALPHABET.length] ?? "A";
+  }
+  return out;
+}
+
+function appendHandoffRulingEvent(opts: {
+  readonly deps: ControlPlaneDeps;
+  readonly workspaceId: string | null;
+  readonly isHumanOperator: boolean;
+  readonly payload: JsonRecord;
+  readonly createdAt: string;
+}): string {
+  if (opts.workspaceId !== null && opts.deps.store.getWorkspace(opts.workspaceId) !== null) {
+    const ev = opts.deps.store.appendEvent({
+      workspaceId: opts.workspaceId,
+      djinnId: null,
+      runId: null,
+      kind: "operator.ruling",
+      zone: "trusted",
+      trustLabel: "trusted",
+      isHumanOperator: opts.isHumanOperator,
+      sourceEventIds: [],
+      payload: opts.payload,
+      createdAt: opts.createdAt,
+    });
+    return ev.event_id;
+  }
+  return `ruling__global_${randomUUID().slice(0, 12)}`;
+}
+
+function handleHandoffRoutes(
+  req: HttpRequestInput,
+  path: string,
+  principal: AuthPrincipal,
+  deps: ControlPlaneDeps,
+): HttpResponseOutput | null {
+  if (req.method === "POST" && path === "/v2/handoffs") {
+    const parsed = parseJsonRecord(req.body);
+    if (!parsed.ok) return jsonError(400, parsed.error);
+    const rec = parsed.value;
+
+    const kind = rec.kind;
+    if (kind !== "store_key" && kind !== "pair_device") {
+      return jsonError(400, "kind must be 'store_key' or 'pair_device'");
+    }
+    if (!isNonEmptyString(rec.claimSecretSha256) || !SHA256_HEX_RE.test(rec.claimSecretSha256.trim())) {
+      return jsonError(400, "claimSecretSha256 must be a 64-char hex SHA-256 digest");
+    }
+    const claimSecretSha256 = rec.claimSecretSha256.trim().toLowerCase();
+
+    const rawWs =
+      isNonEmptyString(rec.workspaceId)
+        ? rec.workspaceId.trim()
+        : isNonEmptyString(rec.workspace)
+          ? rec.workspace.trim()
+          : null;
+    const normalizedRawWs = rawWs === null || rawWs === "_global" ? null : rawWs;
+    let targetWsId: string | null = null;
+    if (normalizedRawWs !== null) {
+      const ws = deps.store.getWorkspace(normalizedRawWs);
+      if (ws === null) {
+        return jsonError(404, `workspace not found: ${normalizedRawWs}`, "workspace_not_found");
+      }
+      targetWsId = ws.id;
+    }
+
+    const denied = requireAuth(principal, "djinn.order", targetWsId);
+    if (denied !== null) return denied;
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    deps.store.purgeExpiredHandoffs(nowIso);
+    const activePending = deps.store
+      .listHandoffs("pending")
+      .filter((h) => Date.parse(h.expiresAt) > nowMs).length;
+    if (activePending >= MAX_PENDING_HANDOFFS) {
+      return jsonError(429, "too many pending handoffs; confirm or wait for existing requests to expire", "too_many_pending_handoffs");
+    }
+
+    const vaultMasterKeyHex = deps.authConfig.vaultMasterKeyHex;
+    if (vaultMasterKeyHex === null) {
+      return jsonError(503, "vault master key is not configured", "vault_not_configured");
+    }
+
+    const handoffId = `hof_${randomBytes(12).toString("hex")}`;
+    const verifyCode = generateVerifyCode();
+    const expiresAt = new Date(nowMs + HANDOFF_TTL_MS).toISOString();
+
+    let handoffRecord: ApprovalHandoffRecord;
+    if (kind === "store_key") {
+      if (!isNonEmptyString(rec.label) || !isNonEmptyString(rec.secret)) {
+        return jsonError(400, "label and secret are required for store_key handoffs");
+      }
+      const label = rec.label.trim();
+      if (label.length > 128) return jsonError(400, "label must be at most 128 characters");
+      if (rec.secret.length > MAX_HANDOFF_SECRET_LEN) {
+        return jsonError(400, `secret exceeds ${String(MAX_HANDOFF_SECRET_LEN)} character limit`);
+      }
+      const rawProvider = isNonEmptyString(rec.provider) ? rec.provider.trim() : "external-http";
+      const provider = parseModelProvider(rawProvider) ?? rawProvider.toLowerCase();
+      if (provider.length === 0 || provider.length > 64) {
+        return jsonError(400, "provider must be 1 to 64 characters");
+      }
+      let monthlyBudgetUsd: number | null = null;
+      if (rec.monthlyBudgetUsd !== undefined && rec.monthlyBudgetUsd !== null) {
+        if (!isFiniteNumber(rec.monthlyBudgetUsd) || rec.monthlyBudgetUsd <= 0) {
+          return jsonError(400, "monthlyBudgetUsd must be a positive number or null");
+        }
+        monthlyBudgetUsd = rec.monthlyBudgetUsd;
+      }
+
+      const encrypted = encryptVaultSecret(rec.secret, vaultMasterKeyHex);
+      const secretSha256Prefix = createHash("sha256").update(rec.secret, "utf8").digest("hex").slice(0, 8);
+      const meta: JsonRecord = {
+        provider,
+        label,
+        monthlyBudgetUsd,
+        secretSha256Prefix,
+        secretLength: rec.secret.length,
+      };
+      handoffRecord = deps.store.createHandoff({
+        id: handoffId,
+        kind: "store_key",
+        status: "pending",
+        requestedBy: principal.actorId,
+        workspaceId: targetWsId,
+        verifyCode,
+        claimSecretSha256,
+        meta,
+        stagedCiphertextHex: encrypted.ciphertextHex,
+        stagedNonceHex: encrypted.nonceHex,
+        stagedTagHex: encrypted.tagHex,
+        resultCiphertextHex: null,
+        resultNonceHex: null,
+        resultTagHex: null,
+        resolvedBy: null,
+        trustedEventId: null,
+        expiresAt,
+        createdAt: nowIso,
+        resolvedAt: null,
+        claimedAt: null,
+      });
+    } else {
+      const rawScope = isNonEmptyString(rec.scope)
+        ? rec.scope.trim().toLowerCase()
+        : isNonEmptyString(rec.requestedScope)
+          ? rec.requestedScope.trim().toLowerCase()
+          : "order";
+      if (rawScope === "approve") {
+        return jsonError(
+          403,
+          "paired device tokens are strictly limited to 'read' or 'order' scope and can never hold 'approve'",
+          "approve_scope_forbidden",
+        );
+      }
+      if (rawScope !== "read" && rawScope !== "order") {
+        return jsonError(400, "scope must be 'read' or 'order'");
+      }
+      const defaultName = principal.actorId.replace(/^(?:device|token):/u, "") || "paired-device";
+      const deviceName = isNonEmptyString(rec.deviceName) ? rec.deviceName.trim() : defaultName;
+      if (deviceName.length === 0 || deviceName.length > 64) {
+        return jsonError(400, "deviceName must be 1 to 64 characters");
+      }
+      const meta: JsonRecord = {
+        deviceName,
+        requestedScope: rawScope,
+      };
+      handoffRecord = deps.store.createHandoff({
+        id: handoffId,
+        kind: "pair_device",
+        status: "pending",
+        requestedBy: principal.actorId,
+        workspaceId: targetWsId,
+        verifyCode,
+        claimSecretSha256,
+        meta,
+        stagedCiphertextHex: null,
+        stagedNonceHex: null,
+        stagedTagHex: null,
+        resultCiphertextHex: null,
+        resultNonceHex: null,
+        resultTagHex: null,
+        resolvedBy: null,
+        trustedEventId: null,
+        expiresAt,
+        createdAt: nowIso,
+        resolvedAt: null,
+        claimedAt: null,
+      });
+    }
+
+    deps.eventsHub.publish({
+      name: "approval.requested",
+      workspaceId: handoffRecord.workspaceId,
+      data: {
+        handoffId: handoffRecord.id,
+        kind: handoffRecord.kind,
+        verifyCode: handoffRecord.verifyCode,
+        requestedBy: handoffRecord.requestedBy,
+        workspaceId: handoffRecord.workspaceId,
+        expiresAt: handoffRecord.expiresAt,
+      },
+      timestamp: nowIso,
+    });
+
+    return {
+      status: 201,
+      body: {
+        ok: true,
+        id: handoffRecord.id,
+        kind: handoffRecord.kind,
+        verifyCode: handoffRecord.verifyCode,
+        approvePath: `/v2/ui/approve?handoff=${encodeURIComponent(handoffRecord.id)}`,
+        workspaceId: handoffRecord.workspaceId,
+        meta: handoffRecord.meta,
+        expiresAt: handoffRecord.expiresAt,
+      },
+    };
+  }
+
+  const confirmMatch = /^\/v2\/handoffs\/([^/]+)\/confirm$/u.exec(path);
+  if (req.method === "POST" && confirmMatch !== null) {
+    const handoffId = decodeURIComponent(confirmMatch[1] ?? "");
+    const existing = deps.store.getHandoff(handoffId);
+    const preDenied = requirePreStepUpAuth(principal, "policy.write", existing?.workspaceId ?? null, deps);
+    if (preDenied !== null) return preDenied;
+    if (existing === null) return jsonError(404, `handoff not found: ${handoffId}`, "handoff_not_found");
+
+    const parsed = parseJsonRecord(req.body);
+    if (!parsed.ok) return jsonError(400, parsed.error);
+    const decision = parsed.value.decision;
+    if (decision !== "approved" && decision !== "denied") {
+      return jsonError(400, "decision must be 'approved' or 'denied'");
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    if (existing.status === "expired" || (existing.status === "pending" && Date.parse(existing.expiresAt) <= nowMs)) {
+      deps.store.purgeExpiredHandoffs(nowIso);
+      return jsonError(410, "handoff has expired", "handoff_expired");
+    }
+    if (existing.status !== "pending") {
+      return jsonError(409, `handoff is already resolved (status=${existing.status})`, "handoff_already_resolved");
+    }
+
+    const approval = requireHumanApproval({
+      principal,
+      reqBodyRec: parsed.value,
+      operation: "policy.write",
+      workspaceId: existing.workspaceId,
+      bindingFields: {
+        operation: "handoff.confirm",
+        handoffId: existing.id,
+        kind: existing.kind,
+        workspaceId: existing.workspaceId,
+        verifyCode: existing.verifyCode,
+        decision,
+      },
+      deps,
+      req,
+    });
+    if (!approval.ok) return approval.response;
+    const approvedPrincipal = approval.principal;
+
+    if (decision === "denied") {
+      const trustedEventId = appendHandoffRulingEvent({
+        deps,
+        workspaceId: existing.workspaceId,
+        isHumanOperator: approvedPrincipal.isHumanSession,
+        payload: {
+          ruling: "handoff_denied",
+          handoffId: existing.id,
+          kind: existing.kind,
+          verifyCode: existing.verifyCode,
+          resolvedBy: approvedPrincipal.actorId,
+        },
+        createdAt: nowIso,
+      });
+      const resolved = deps.store.resolveHandoffOnce(existing.id, {
+        status: "denied",
+        resolvedBy: approvedPrincipal.actorId,
+        trustedEventId,
+        resolvedAt: nowIso,
+      });
+      if (resolved === null) {
+        return jsonError(409, "handoff is already resolved", "handoff_already_resolved");
+      }
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          id: existing.id,
+          kind: existing.kind,
+          status: "denied",
+          trustedEventId,
+        },
+      };
+    }
+
+    if (existing.kind === "store_key") {
+      if (
+        existing.stagedCiphertextHex === null ||
+        existing.stagedNonceHex === null ||
+        existing.stagedTagHex === null
+      ) {
+        return jsonError(409, "staged credential ciphertext is missing", "staged_secret_missing");
+      }
+      const provider = isNonEmptyString(existing.meta.provider) ? existing.meta.provider.trim().toLowerCase() : "external-http";
+      const label = isNonEmptyString(existing.meta.label) ? existing.meta.label.trim() : "";
+      if (label.length === 0) {
+        return jsonError(400, "handoff metadata is missing credential label");
+      }
+      const monthlyBudgetUsd = isFiniteNumber(existing.meta.monthlyBudgetUsd) ? existing.meta.monthlyBudgetUsd : null;
+
+      const trustedEventId = appendHandoffRulingEvent({
+        deps,
+        workspaceId: existing.workspaceId,
+        isHumanOperator: approvedPrincipal.isHumanSession,
+        payload: {
+          ruling: "handoff_store_key_approved",
+          handoffId: existing.id,
+          provider,
+          label,
+          workspaceId: existing.workspaceId,
+          verifyCode: existing.verifyCode,
+          resolvedBy: approvedPrincipal.actorId,
+        },
+        createdAt: nowIso,
+      });
+
+      const resolved = deps.store.resolveHandoffOnce(existing.id, {
+        status: "approved",
+        resolvedBy: approvedPrincipal.actorId,
+        trustedEventId,
+        resolvedAt: nowIso,
+      });
+      if (resolved === null) {
+        return jsonError(409, "handoff is already resolved", "handoff_already_resolved");
+      }
+
+      const savedKey = deps.store.upsertWorkspaceKey({
+        id: `key_${randomUUID().slice(0, 12)}`,
+        workspaceId: existing.workspaceId,
+        provider,
+        label,
+        ciphertextHex: existing.stagedCiphertextHex,
+        nonceHex: existing.stagedNonceHex,
+        tagHex: existing.stagedTagHex,
+        monthlyBudgetUsd,
+        updatedAt: nowIso,
+      });
+
+      const matchKeys = new Set<string>([`missing-key:${provider}`, "missing-key:any"]);
+      const candidates =
+        existing.workspaceId === null ? deps.store.listCandles() : deps.store.listCandles(existing.workspaceId);
+      const closedCandles: string[] = [];
+      for (const candle of candidates) {
+        if (candle.state !== "lit") continue;
+        if (!matchKeys.has(candle.key)) continue;
+        deps.store.upsertCandle({
+          ...candle,
+          state: "answered",
+          answerText: `Added '${provider}' API key (${label}) by ${approvedPrincipal.actorId} via QR handoff.`,
+          updatedAt: nowIso,
+        });
+        deps.eventsHub.publish({
+          name: "candle.updated",
+          workspaceId: candle.workspaceId,
+          data: { candleId: candle.id, key: candle.key, state: "answered", provider },
+          timestamp: nowIso,
+        });
+        closedCandles.push(`${candle.workspaceId}/${candle.key}`);
+      }
+
+      if (deps.enableModelPrefetch === true && deps.authConfig.vaultMasterKeyHex !== null) {
+        getModelCatalog(deps).prefetchForKeyRecord({
+          record: savedKey,
+          vaultMasterKeyHex: deps.authConfig.vaultMasterKeyHex,
+          fetchFn: deps.modelCatalogFetch,
+        });
+      }
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          id: existing.id,
+          kind: existing.kind,
+          status: "approved",
+          keyId: savedKey.id,
+          provider: savedKey.provider,
+          label: savedKey.label,
+          workspaceId: savedKey.workspaceId,
+          closedCandles,
+          trustedEventId,
+        },
+      };
+    }
+
+    // kind === "pair_device"
+    const vaultMasterKeyHex = deps.authConfig.vaultMasterKeyHex;
+    if (vaultMasterKeyHex === null) {
+      return jsonError(503, "vault master key is not configured", "vault_not_configured");
+    }
+    const deviceName = isNonEmptyString(existing.meta.deviceName) ? existing.meta.deviceName.trim() : "paired-device";
+    const safeScope: "read" | "order" = existing.meta.requestedScope === "read" ? "read" : "order";
+    const rawToken = `dar_${randomBytes(24).toString("base64url")}`;
+    const tokenId = `tok_${randomUUID().slice(0, 12)}`;
+    const encryptedPickup = encryptVaultSecret(rawToken, vaultMasterKeyHex);
+
+    const trustedEventId = appendHandoffRulingEvent({
+      deps,
+      workspaceId: existing.workspaceId,
+      isHumanOperator: approvedPrincipal.isHumanSession,
+      payload: {
+        ruling: "handoff_pair_device_approved",
+        handoffId: existing.id,
+        tokenId,
+        deviceName,
+        scope: safeScope,
+        workspaceId: existing.workspaceId,
+        verifyCode: existing.verifyCode,
+        resolvedBy: approvedPrincipal.actorId,
+      },
+      createdAt: nowIso,
+    });
+
+    const resolved = deps.store.resolveHandoffOnce(existing.id, {
+      status: "approved",
+      resolvedBy: approvedPrincipal.actorId,
+      trustedEventId,
+      resolvedAt: nowIso,
+      resultCiphertextHex: encryptedPickup.ciphertextHex,
+      resultNonceHex: encryptedPickup.nonceHex,
+      resultTagHex: encryptedPickup.tagHex,
+    });
+    if (resolved === null) {
+      return jsonError(409, "handoff is already resolved", "handoff_already_resolved");
+    }
+
+    deps.store.addApiToken({
+      id: tokenId,
+      label: deviceName,
+      tokenHash: hashApiToken(rawToken),
+      scope: safeScope,
+      isHuman: false,
+      workspaceId: existing.workspaceId,
+      revokedAt: null,
+    });
+
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        id: existing.id,
+        kind: existing.kind,
+        status: "approved",
+        tokenId,
+        deviceName,
+        scope: safeScope,
+        workspaceId: existing.workspaceId,
+        trustedEventId,
+      },
+    };
+  }
+
+  const claimMatch = /^\/v2\/handoffs\/([^/]+)\/claim$/u.exec(path);
+  if (req.method === "POST" && claimMatch !== null) {
+    const handoffId = decodeURIComponent(claimMatch[1] ?? "");
+    const existing = deps.store.getHandoff(handoffId);
+    const denied = requireAuth(principal, "djinn.order", existing?.workspaceId ?? null);
+    if (denied !== null) return denied;
+    if (existing === null) return jsonError(404, `handoff not found: ${handoffId}`, "handoff_not_found");
+
+    const parsed = parseJsonRecord(req.body);
+    if (!parsed.ok) return jsonError(400, parsed.error);
+    if (!isNonEmptyString(parsed.value.claimSecret)) {
+      return jsonError(400, "claimSecret is required");
+    }
+    const providedHash = createHash("sha256").update(parsed.value.claimSecret, "utf8").digest("hex");
+    if (!constantTimeStringEqual(providedHash, existing.claimSecretSha256.toLowerCase())) {
+      return jsonError(403, "invalid claim secret", "invalid_claim_secret");
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    if (existing.status === "pending") {
+      if (Date.parse(existing.expiresAt) <= nowMs) {
+        deps.store.purgeExpiredHandoffs(nowIso);
+        return jsonError(410, "handoff has expired", "handoff_expired");
+      }
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          id: existing.id,
+          kind: existing.kind,
+          status: "pending",
+          expiresAt: existing.expiresAt,
+        },
+      };
+    }
+
+    if (existing.status === "expired") {
+      return jsonError(410, "handoff has expired", "handoff_expired");
+    }
+
+    if (existing.status === "denied") {
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          id: existing.id,
+          kind: existing.kind,
+          status: "denied",
+          resolvedBy: existing.resolvedBy,
+        },
+      };
+    }
+
+    if (existing.status === "claimed") {
+      return jsonError(409, "handoff has already been claimed", "handoff_already_claimed");
+    }
+
+    // status === "approved"
+    const claimed = deps.store.claimHandoffOnce(existing.id, nowIso);
+    if (claimed === null) {
+      return jsonError(409, "handoff has already been claimed", "handoff_already_claimed");
+    }
+
+    if (claimed.kind === "pair_device") {
+      const vaultMasterKeyHex = deps.authConfig.vaultMasterKeyHex;
+      if (
+        vaultMasterKeyHex === null ||
+        claimed.resultCiphertextHex === null ||
+        claimed.resultNonceHex === null ||
+        claimed.resultTagHex === null
+      ) {
+        return jsonError(500, "paired token pickup payload is unavailable");
+      }
+      const token = decryptVaultSecret(
+        {
+          ciphertextHex: claimed.resultCiphertextHex,
+          nonceHex: claimed.resultNonceHex,
+          tagHex: claimed.resultTagHex,
+        },
+        vaultMasterKeyHex,
+      );
+      const deviceName = isString(claimed.meta.deviceName) ? claimed.meta.deviceName : "paired-device";
+      const scope = claimed.meta.requestedScope === "read" ? "read" : "order";
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          id: claimed.id,
+          kind: "pair_device",
+          status: "approved",
+          token,
+          deviceName,
+          scope,
+          workspaceId: claimed.workspaceId,
+          resolvedBy: claimed.resolvedBy,
+        },
+      };
+    }
+
+    const provider = isString(claimed.meta.provider) ? claimed.meta.provider : "external-http";
+    const label = isString(claimed.meta.label) ? claimed.meta.label : "";
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        id: claimed.id,
+        kind: "store_key",
+        status: "approved",
+        provider,
+        label,
+        workspaceId: claimed.workspaceId,
+        resolvedBy: claimed.resolvedBy,
+      },
     };
   }
 
@@ -2194,6 +2803,9 @@ export async function handleControlPlaneRequest(
 
   const passkeyResponse = handlePasskeyRoutes(req, path, principal, deps);
   if (passkeyResponse !== null) return passkeyResponse;
+
+  const handoffResponse = handleHandoffRoutes(req, path, principal, deps);
+  if (handoffResponse !== null) return handoffResponse;
 
   const mcpEdgeResponse = handleMcpEdgeRoutes(req, path, principal, deps);
   if (mcpEdgeResponse !== null) return mcpEdgeResponse;
@@ -3560,6 +4172,7 @@ export async function handleControlPlaneRequest(
   if (req.method === "GET" && path === "/v2/ui/approve") {
     const denied = requireAuth(principal, "dashboard.read", null);
     if (denied !== null) return denied;
+    deps.store.purgeExpiredHandoffs(new Date().toISOString());
     const workspaces = deps.store.listWorkspaces();
     const html = renderApprovePageHtml({
       ...uiPrefs,
@@ -3570,6 +4183,7 @@ export async function handleControlPlaneRequest(
       overrides: deps.store.listModelOverrides(),
       candles: deps.store.listCandles(),
       keys: deps.store.listWorkspaceKeys(),
+      handoffs: deps.store.listHandoffs(),
       finder: buildFleetFinderPayload(workspaces, deps.store.listMilestones()),
       passkeyState: buildPasskeyUiState(req, principal, deps),
       prefill: parseApprovePrefill(req.path),

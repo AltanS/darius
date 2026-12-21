@@ -593,6 +593,40 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
     }
   });
 
+  // QR Handoff confirmation ([data-handoff-box])
+  document.querySelectorAll("[data-handoff-decision]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const box = btn.closest("[data-handoff-box]");
+      if (!box) return;
+      const id = box.getAttribute("data-id") || "";
+      const kind = box.getAttribute("data-kind") || "";
+      const wsRaw = (box.getAttribute("data-ws") || "").trim();
+      const wsId = wsRaw.length > 0 ? wsRaw : null;
+      const verifyCode = box.getAttribute("data-code") || "";
+      const decision = btn.getAttribute("data-handoff-decision") || "denied";
+      const msg = box.querySelector("[data-msg]");
+      btn.disabled = true;
+      try {
+        const reqBody = await withPasskeyStepUp(
+          { operation: "handoff.confirm", handoffId: id, decision, kind, workspaceId: wsId, verifyCode },
+          { decision },
+          msg,
+        );
+        const out = await apiJson("/v2/handoffs/" + encodeURIComponent(id) + "/confirm", "POST", reqBody);
+        btn.disabled = false;
+        if (!out.ok) {
+          setMsg(msg, out.json.error || ("HTTP " + out.status), "err");
+          return;
+        }
+        setMsg(msg, decision === "approved" ? "Confirmed! Your terminal will finish automatically." : "Request denied.", "ok");
+        setTimeout(() => window.location.reload(), 450);
+      } catch (err) {
+        btn.disabled = false;
+        setMsg(msg, err instanceof Error ? err.message : String(err), "err");
+      }
+    });
+  });
+
   // Inline Approval actions
   document.querySelectorAll("[data-approval-decision]").forEach((btn) => {
     btn.addEventListener("click", async () => {

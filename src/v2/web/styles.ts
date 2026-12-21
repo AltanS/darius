@@ -1793,6 +1793,16 @@ dialog.finder-dlg::backdrop { background: var(--scrim); }
   font-size: 12px;
   color: var(--color-muted);
 }
+.handoff-code {
+  display: inline-block;
+  padding: 2px 8px;
+  border: 1px solid var(--color-gold);
+  background: var(--color-night);
+  color: var(--color-gold-hi);
+  font-family: var(--font-mono);
+  font-size: 16px;
+  letter-spacing: 0.14em;
+}
 .approve-actions {
   display: flex;
   flex-wrap: wrap;

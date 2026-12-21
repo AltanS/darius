@@ -48,6 +48,7 @@ import {
   type AcquireSpecClaimResult,
   type ApiTokenRecord,
   type AppendEventInput,
+  type ApprovalHandoffRecord,
   type ApprovalRecord,
   type ApprovalUpdatePatch,
   type CandleRecord,
@@ -55,10 +56,13 @@ import {
   type DjinnMessageRecord,
   type DjinnRecord,
   type EncryptedWorkspaceKeyRecord,
+  type HandoffKind,
+  type HandoffStatus,
   type JobRecord,
   type MilestoneRecord,
   type MilestoneStatus,
   type ModelOverrideRecord,
+  type ResolveHandoffPatch,
   type RunBlobKind,
   type RunBlobRecord,
   type RunJournalRecord,
@@ -241,6 +245,13 @@ SELECT json_build_object(
   'webauthn_credentials', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
     SELECT id, label, rp_id, algorithm, public_key_pem, sign_count, created_at, last_used_at
     FROM webauthn_credentials ORDER BY created_at ASC
+  ) t), '[]'::json),
+  'approval_handoffs', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, kind, status, requested_by, workspace_id, verify_code, claim_secret_sha256,
+           meta_json, staged_ciphertext_hex, staged_nonce_hex, staged_tag_hex,
+           result_ciphertext_hex, result_nonce_hex, result_tag_hex,
+           resolved_by, trusted_event_id, expires_at, created_at, resolved_at, claimed_at
+    FROM approval_handoffs ORDER BY created_at ASC
   ) t), '[]'::json)
 )::text;
 `;
@@ -396,6 +407,15 @@ function asRunBlobKind(val: JsonValue | undefined): RunBlobKind {
 
 function asPasskeyAlgorithm(val: JsonValue | undefined): PasskeyAlgorithm {
   return val === "EdDSA" ? "EdDSA" : "ES256";
+}
+
+function asHandoffKind(val: JsonValue | undefined): HandoffKind {
+  return val === "pair_device" ? "pair_device" : "store_key";
+}
+
+function asHandoffStatus(val: JsonValue | undefined): HandoffStatus {
+  if (val === "approved" || val === "denied" || val === "claimed" || val === "expired") return val;
+  return "pending";
 }
 
 function asFastPathPin(val: JsonValue | undefined): FastPathPin | null {
@@ -878,6 +898,32 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
       });
     }
 
+    const handoffs = asRecords(snap.approval_handoffs);
+    for (const row of handoffs) {
+      this.cache.createHandoff({
+        id: strOr(row.id),
+        kind: asHandoffKind(row.kind),
+        status: asHandoffStatus(row.status),
+        requestedBy: strOr(row.requested_by),
+        workspaceId: nullableStr(row.workspace_id),
+        verifyCode: strOr(row.verify_code),
+        claimSecretSha256: strOr(row.claim_secret_sha256),
+        meta: isJsonRecord(row.meta_json) ? row.meta_json : {},
+        stagedCiphertextHex: nullableStr(row.staged_ciphertext_hex),
+        stagedNonceHex: nullableStr(row.staged_nonce_hex),
+        stagedTagHex: nullableStr(row.staged_tag_hex),
+        resultCiphertextHex: nullableStr(row.result_ciphertext_hex),
+        resultNonceHex: nullableStr(row.result_nonce_hex),
+        resultTagHex: nullableStr(row.result_tag_hex),
+        resolvedBy: nullableStr(row.resolved_by),
+        trustedEventId: nullableStr(row.trusted_event_id),
+        expiresAt: strOr(row.expires_at),
+        createdAt: strOr(row.created_at),
+        resolvedAt: nullableStr(row.resolved_at),
+        claimedAt: nullableStr(row.claimed_at),
+      });
+    }
+
     return {
       workspaces: workspaces.length,
       workers: workers.length,
@@ -1296,6 +1342,87 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
 
   listApprovals(workspaceId?: string): readonly ApprovalRecord[] {
     return this.cache.listApprovals(workspaceId);
+  }
+
+  createHandoff(handoff: ApprovalHandoffRecord): ApprovalHandoffRecord {
+    this.driver.exec(`
+      INSERT INTO approval_handoffs (
+        id, kind, status, requested_by, workspace_id, verify_code, claim_secret_sha256,
+        meta_json, staged_ciphertext_hex, staged_nonce_hex, staged_tag_hex,
+        result_ciphertext_hex, result_nonce_hex, result_tag_hex,
+        resolved_by, trusted_event_id, expires_at, created_at, resolved_at, claimed_at
+      )
+      VALUES (
+        ${sqlLiteral(handoff.id)}, ${sqlLiteral(handoff.kind)}, ${sqlLiteral(handoff.status)},
+        ${sqlLiteral(handoff.requestedBy)}, ${sqlLiteral(handoff.workspaceId)}, ${sqlLiteral(handoff.verifyCode)},
+        ${sqlLiteral(handoff.claimSecretSha256)}, ${sqlJsonb(handoff.meta)},
+        ${sqlLiteral(handoff.stagedCiphertextHex)}, ${sqlLiteral(handoff.stagedNonceHex)}, ${sqlLiteral(handoff.stagedTagHex)},
+        ${sqlLiteral(handoff.resultCiphertextHex)}, ${sqlLiteral(handoff.resultNonceHex)}, ${sqlLiteral(handoff.resultTagHex)},
+        ${sqlLiteral(handoff.resolvedBy)}, ${sqlLiteral(handoff.trustedEventId)},
+        ${sqlLiteral(handoff.expiresAt)}::TIMESTAMPTZ, ${sqlLiteral(handoff.createdAt)}::TIMESTAMPTZ,
+        ${sqlLiteral(handoff.resolvedAt)}::TIMESTAMPTZ, ${sqlLiteral(handoff.claimedAt)}::TIMESTAMPTZ
+      );
+    `);
+    return this.cache.createHandoff(handoff);
+  }
+
+  getHandoff(id: string): ApprovalHandoffRecord | null {
+    return this.cache.getHandoff(id);
+  }
+
+  listHandoffs(status?: HandoffStatus): readonly ApprovalHandoffRecord[] {
+    return this.cache.listHandoffs(status);
+  }
+
+  resolveHandoffOnce(id: string, patch: ResolveHandoffPatch): ApprovalHandoffRecord | null {
+    const existing = this.cache.getHandoff(id);
+    if (existing === null || existing.status !== "pending") return null;
+    const row = this.driver.queryJsonValue(`
+      UPDATE approval_handoffs
+      SET status = ${sqlLiteral(patch.status)},
+          resolved_by = ${sqlLiteral(patch.resolvedBy)},
+          trusted_event_id = ${sqlLiteral(patch.trustedEventId)},
+          resolved_at = ${sqlLiteral(patch.resolvedAt)}::TIMESTAMPTZ,
+          staged_ciphertext_hex = NULL,
+          staged_nonce_hex = NULL,
+          staged_tag_hex = NULL,
+          result_ciphertext_hex = ${sqlLiteral(patch.resultCiphertextHex ?? null)},
+          result_nonce_hex = ${sqlLiteral(patch.resultNonceHex ?? null)},
+          result_tag_hex = ${sqlLiteral(patch.resultTagHex ?? null)}
+      WHERE id = ${sqlLiteral(id)} AND status = 'pending'
+      RETURNING json_build_object('id', id)::text;
+    `);
+    if (!isJsonRecord(row) || !isString(row.id)) return null;
+    return this.cache.resolveHandoffOnce(id, patch);
+  }
+
+  claimHandoffOnce(id: string, claimedAt: string): ApprovalHandoffRecord | null {
+    const existing = this.cache.getHandoff(id);
+    if (existing === null || existing.status !== "approved" || existing.claimedAt !== null) return null;
+    const row = this.driver.queryJsonValue(`
+      UPDATE approval_handoffs
+      SET status = 'claimed',
+          claimed_at = ${sqlLiteral(claimedAt)}::TIMESTAMPTZ,
+          result_ciphertext_hex = NULL,
+          result_nonce_hex = NULL,
+          result_tag_hex = NULL
+      WHERE id = ${sqlLiteral(id)} AND status = 'approved' AND claimed_at IS NULL
+      RETURNING json_build_object('id', id)::text;
+    `);
+    if (!isJsonRecord(row) || !isString(row.id)) return null;
+    return this.cache.claimHandoffOnce(id, claimedAt);
+  }
+
+  purgeExpiredHandoffs(nowIso: string): number {
+    this.driver.exec(`
+      UPDATE approval_handoffs
+      SET status = 'expired',
+          staged_ciphertext_hex = NULL,
+          staged_nonce_hex = NULL,
+          staged_tag_hex = NULL
+      WHERE status = 'pending' AND expires_at <= ${sqlLiteral(nowIso)}::TIMESTAMPTZ;
+    `);
+    return this.cache.purgeExpiredHandoffs(nowIso);
   }
 
   appendJournalEntry(entry: RunJournalRecord): RunJournalRecord {
