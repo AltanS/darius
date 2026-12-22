@@ -1141,13 +1141,17 @@ summary::-webkit-details-marker { display: none; }
 .cell-entity { display: inline-flex; align-items: center; gap: 9px; font-weight: 600; color: var(--color-parchment); min-width: 0; }
 .cell-entity .ico { color: var(--color-gold); }
 .cell-entity .sm .ico { color: inherit; }
-.cell-entity a { color: var(--color-parchment); overflow-wrap: anywhere; }
+.cell-entity a { color: var(--color-parchment); overflow-wrap: break-word; }
 .cell-entity a:hover { color: var(--color-gold-hi); }
 .cell-sub { margin-top: 2px; overflow-wrap: anywhere; }
 .ws-slug-sub { overflow-wrap: anywhere; }
 @media (max-width: 640px) {
   .col-hide-sm { display: none; }
   .tbl th, .tbl td { padding: 9px 6px; }
+  /* The name column holds its longest word. The health text wraps first. */
+  .tbl-ws th, .tbl-ws td { padding-inline: 4px; }
+  .tbl-ws td:first-child { width: 44%; }
+  .tbl-ws td > .sm { white-space: normal; }
   .panel { padding: 14px 12px; }
   .board, .board-col { gap: 16px; }
   .sect-head { margin: 26px 0 12px; }

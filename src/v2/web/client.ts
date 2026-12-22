@@ -1088,8 +1088,9 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
     container.scrollTop = container.scrollHeight;
   }
 
-  // Auto-scroll server-rendered threads to the newest reply.
+  // Auto-scroll server-rendered threads to the newest reply. An empty thread stays at its heading.
   document.querySelectorAll("[data-djinn-thread]").forEach((el) => {
+    if (el.querySelector && !el.querySelector(".dj-turn")) return;
     el.scrollTop = el.scrollHeight;
   });
 

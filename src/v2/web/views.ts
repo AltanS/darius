@@ -278,6 +278,11 @@ const EMPTY_SNAPSHOT: DashboardSnapshot = {
   onlineWorkers: 0,
 };
 
+/** A server setting name that wraps after an underscore, never inside a word. */
+function renderSettingName(name: string): string {
+  return escapeHtml(name).replaceAll("_", "_<wbr>");
+}
+
 function plural(count: number, one: string, many: string): string {
   return `${String(count)} ${count === 1 ? one : many}`;
 }
@@ -399,7 +404,7 @@ function renderDjinnRosterCompact(
 ): string {
   if (djinns.length === 0) {
     return `<div class="dj-roster-empty muted small">
-      <p class="mt-0">No Djinn has woken in this workspace yet. Send a message on the left to wake its Master Djinn.</p>
+      <p class="mt-0">No Djinn has woken in this workspace yet. Send a message in the chat to wake its Master Djinn.</p>
       <p class="mono small muted mb-0">Terminal: <code>darius console</code> then <code>/ws ${escapeHtml(wsSlug)}</code></p>
     </div>`;
   }
@@ -731,7 +736,8 @@ function buildFleetHeadline(opts: {
     urgent.length === 1
       ? (urgent[0] ?? "")
       : `${urgent.slice(0, -1).join(", ")} and ${urgent[urgent.length - 1] ?? ""}`;
-  return `${joined} need you. <span class="quiet-tail">${escapeHtml(fleetNote)}</span>`;
+  const verb = opts.litCandles + opts.pendingApprovals + opts.waitingDjinns === 1 ? "needs" : "need";
+  return `${joined} ${verb} you. <span class="quiet-tail">${escapeHtml(fleetNote)}</span>`;
 }
 
 /** 1. Fleet Overview (`/v2/ui`). */
@@ -782,7 +788,7 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
       const msCell =
         stat === undefined
           ? `<span class="muted small">View</span>`
-          : `<span class="mono small nowrap">${String(stat.openMilestones)} / ${String(stat.totalMilestones)}</span>`;
+          : `<span class="mono small nowrap">${String(stat.openMilestones)}/${String(stat.totalMilestones)}</span>`;
       return `<tr>
         <td>
           <div class="cell-entity">${renderWorkspaceBadge(ws)}<a href="/v2/ui/w/${encodeURIComponent(ws.slug)}">${escapeHtml(ws.displayName)}</a></div>
@@ -802,7 +808,7 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
     </div>
     ${
       wsTableRows.length > 0
-        ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Workspace</th><th>Health</th><th class="nowrap">Open</th><th class="col-hide-sm">Isolation</th></tr></thead><tbody>${wsTableRows}</tbody></table></div>`
+        ? `<div class="tbl-wrap"><table class="tbl tbl-ws"><thead><tr><th>Workspace</th><th>Health</th><th class="nowrap">Open</th><th class="col-hide-sm">Isolation</th></tr></thead><tbody>${wsTableRows}</tbody></table></div>`
         : renderEmptyState("workspace", "No workspaces synced to the Control Plane yet.")
     }
     ${renderWorkspaceAdoptControls(opts)}
@@ -1479,15 +1485,15 @@ function renderPasskeysPanel(state?: PasskeyUiState): string {
     {
       label: "Enforcement",
       valueHtml: requirePasskey
-        ? renderStateMark("ok", "Required (REQUIRE_PASSKEY_APPROVE=1)")
-        : renderStateMark("quiet", "Optional (REQUIRE_PASSKEY_APPROVE off)"),
+        ? `${renderStateMark("ok", "Required")} <div class="mono small muted">${renderSettingName("REQUIRE_PASSKEY_APPROVE")}=1</div>`
+        : `${renderStateMark("quiet", "Optional")} <div class="mono small muted">${renderSettingName("REQUIRE_PASSKEY_APPROVE")} is off</div>`,
     },
     { label: "Relying Party ID", valueHtml: `<span class="mono">${escapeHtml(rpId || "auto")}</span>` },
     {
       label: "This device",
       valueHtml: canStepUp
         ? `<span class="mono">Allowed to enroll and approve</span>`
-        : `<span class="muted">Read/order only (not in APPROVER_DEVICES)</span>`,
+        : `<span class="muted">Read/order only (not in ${renderSettingName("APPROVER_DEVICES")})</span>`,
     },
     ...(credentials.length === 0
       ? [
@@ -1495,7 +1501,7 @@ function renderPasskeysPanel(state?: PasskeyUiState): string {
             label: "Bootstrap secret",
             valueHtml: bootstrapConfigured
               ? `<span class="mono">Configured on server (ready for first enrollment)</span>`
-              : `<span class="muted">Not set (configure PASSKEY_BOOTSTRAP_SECRET on server)</span>`,
+              : `<span class="muted">Not set (configure ${renderSettingName("PASSKEY_BOOTSTRAP_SECRET")} on server)</span>`,
           },
         ]
       : []),

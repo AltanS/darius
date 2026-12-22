@@ -90,7 +90,7 @@ function seedWorkspaces(store: ControlPlaneStore): void {
     { slug: "acme-web", name: "Acme Web", icon: "🏺", isolation: "container", cap: 25 },
     { slug: "northstar-api", name: "Northstar API", icon: "🧭", isolation: "microvm", cap: 40 },
     { slug: "desert-ops", name: "Desert Ops", icon: "🐪", isolation: "container", cap: 15 },
-    { slug: "field-notes", name: "Field Notes", icon: null, isolation: "container", cap: null },
+    { slug: "field-notes", name: "FIELDNOTES", icon: null, isolation: "container", cap: null },
   ] as const;
   for (const row of rows) {
     store.upsertWorkspace({

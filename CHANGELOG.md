@@ -2,6 +2,18 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.179.1] - 2026-12-22
+
+Small `/v2/ui` fixes for real workspace data on phones.
+
+### Fixed
+
+- **Workspace names on phones (`src/v2/web/styles.ts`, `views.ts`).** The Overview workspaces table no longer breaks a one-word name in the middle.
+- **Empty Djinn chat (`src/v2/web/client.ts`).** A thread with no messages stays at its "Wake your Master Djinn" heading and no longer scrolls to its end on load.
+- **Djinn roster hint (`src/v2/web/views.ts`).** The hint says "in the chat" and no longer "on the left", which was wrong on phones.
+- **Overview headline (`src/v2/web/views.ts`).** One open item now reads "needs you".
+- **Setting names on Models & Keys (`src/v2/web/views.ts`).** Long names such as `REQUIRE_PASSKEY_APPROVE` wrap after an underscore, never inside a word.
+
 ## [0.179.0] - 2026-12-22
 
 Lut Gholein web UI design and mobile UX overhaul (carved 24x24 icons, stepped panels, papyrus fiber light theme, animations, zero-swap Cinzel font preloading, and seeded preview server), plus 12-hour scheduled-job approval TTLs, automatic approval expiry on both workers and Control Plane, and fail-safe `order`-scope approval denials.

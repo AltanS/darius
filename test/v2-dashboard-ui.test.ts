@@ -277,6 +277,51 @@ test("Lut Gholein v2 UI routes enforce auth, strict CSP, static assets, XSS esca
   assert.ok(detailHtml.includes("&lt;script&gt;bad()&lt;/script&gt;"));
 });
 
+test("/v2/ui copy and empty states stay correct with one open item, no Djinn, and long setting names", async () => {
+  const deps = makeUiFixture();
+  const baseReq = {
+    host: "darius.example.internal",
+    remoteIp: "100.64.0.1",
+    authorization: null,
+    tailnetDevice: "phone-1",
+    body: "",
+  };
+  const page = async (path: string): Promise<string> => {
+    const res = await handleControlPlaneRequest({ ...baseReq, method: "GET", path }, deps);
+    assert.equal(res.status, 200);
+    return res.rawBody ?? "";
+  };
+
+  // Two open items take the plural verb.
+  assert.match(await page("/v2/ui"), /1 lit candle<\/a> and <a [^>]*>1 pending approval<\/a> need you\./u);
+
+  // One open item takes the singular verb.
+  const approval = deps.store.getApproval("apr_1");
+  assert.ok(approval);
+  deps.store.createApproval({ ...approval, status: "denied", resolvedAt: "2026-12-14T10:06:00Z" });
+  assert.match(await page("/v2/ui"), /1 lit candle<\/a> needs you\./u);
+
+  // An empty thread shows its heading, and the hint does not name a side of the screen.
+  deps.store.upsertWorkspace({
+    id: "ws_2",
+    slug: "acme-web",
+    displayName: "Acme Web",
+    defaultIsolation: "container",
+    iconKind: "emoji",
+    iconValue: "A",
+    dailySpendCap: null,
+    createdAt: "2026-12-14T00:00:00Z",
+  });
+  const emptyDesk = await page("/v2/ui/w/acme-web?tab=djinns");
+  assert.ok(emptyDesk.includes("Wake your Master Djinn"));
+  assert.ok(!emptyDesk.includes('class="dj-turn '));
+  assert.ok(emptyDesk.includes("Send a message in the chat to wake its Master Djinn."));
+  assert.ok(!emptyDesk.includes("on the left"));
+
+  // Setting names wrap after an underscore.
+  assert.ok((await page("/v2/ui/settings/models")).includes("REQUIRE_<wbr>PASSKEY_<wbr>APPROVE"));
+});
+
 test("POST /v2/approvals/:id/resolve enforces human approve scope and records a trusted event", async () => {
   const baseDeps = makeUiFixture();
   const notified: string[] = [];
