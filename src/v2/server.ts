@@ -21,7 +21,7 @@ import { createControlPlaneNodeHandler } from "./control-plane/http.ts";
 import type { PiModelProvider } from "./worker/pi-runtime.ts";
 import { McpEventsHub } from "./control-plane/mcp-events-hub.ts";
 import { ProviderModelCatalogCache } from "./control-plane/model-catalog.ts";
-import { tickDueJobs } from "./control-plane/scheduler.ts";
+import { expireStaleApprovals, tickDueJobs } from "./control-plane/scheduler.ts";
 import { MemoryControlPlaneStore, type ControlPlaneStore } from "./control-plane/store.ts";
 import type { PasskeyVerifier } from "./control-plane/webauthn.ts";
 import { WorkerHub, type WorkerSocket, type WorkerSocketAuth } from "./control-plane/worker-hub.ts";
@@ -171,6 +171,9 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
   const workerHub = new WorkerHub(store, eventsHub);
   const modelCatalog = new ProviderModelCatalogCache();
   workerHub.pruneStaleWorkers(Date.now(), 0);
+  expireStaleApprovals(store, new Date().toISOString(), (resolved) => {
+    workerHub.notifyApprovalResolved(resolved);
+  });
 
   let eventSink: EventSinkController | null = opts.eventSinkController ?? null;
   if (eventSink === null && opts.eventSinkConfig !== undefined && opts.eventSinkConfig !== null) {
@@ -285,6 +288,9 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
   });
 
   const tickTimer = setInterval(() => {
+    expireStaleApprovals(store, new Date().toISOString(), (resolved) => {
+      workerHub.notifyApprovalResolved(resolved);
+    });
     tickDueJobs(store);
     workerHub.dispatchQueuedRuns();
     workerHub.pruneStaleWorkers();

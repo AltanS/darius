@@ -36,6 +36,7 @@ export type ApiOperation =
   | "candle.answer"
   | "candle.accept"
   | "candle.out"
+  | "approval.deny"
   | "approval.resolve"
   | "policy.write"
   | "mcp_edge.approve";
@@ -54,6 +55,7 @@ export const OPERATION_SCOPE = {
   "candle.answer": "approve",
   "candle.accept": "approve",
   "candle.out": "approve",
+  "approval.deny": "order",
   "approval.resolve": "approve",
   "policy.write": "approve",
   "mcp_edge.approve": "approve",

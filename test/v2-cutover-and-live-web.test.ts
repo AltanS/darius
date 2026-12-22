@@ -25,6 +25,7 @@ import { executeConsoleLine } from "../src/v2/console/app.ts";
 import { encryptVaultSecret, hashApiToken, type AuthConfig } from "../src/v2/control-plane/auth.ts";
 import { handleControlPlaneRequest, type ControlPlaneDeps, type HttpRequestInput } from "../src/v2/control-plane/http.ts";
 import { McpEventsHub } from "../src/v2/control-plane/mcp-events-hub.ts";
+import { expireStaleApprovals } from "../src/v2/control-plane/scheduler.ts";
 import { MemoryControlPlaneStore } from "../src/v2/control-plane/store.ts";
 import { WorkerHub, type WorkerSocket } from "../src/v2/control-plane/worker-hub.ts";
 import { createLocalMcpAdapter } from "../src/v2/mcp/local-adapter.ts";
@@ -35,8 +36,9 @@ import {
   type EventSinkTarget,
 } from "../src/v2/memory/event-sink.ts";
 import { startControlPlaneServer } from "../src/v2/server.ts";
-import { WorkerDaemon } from "../src/v2/worker/daemon.ts";
+import { DEFAULT_APPROVAL_TTL_MS, WorkerDaemon } from "../src/v2/worker/daemon.ts";
 import { createHttpFetchExecutor } from "../src/v2/worker/http-fetch.ts";
+import { parseWorkerEnv } from "../src/v2/worker/main.ts";
 import { createLocalTestSandboxDriver } from "../src/v2/worker/oci-driver.ts";
 import type { PiModelProvider, PiTurnMessage, PiTurnOutput } from "../src/v2/worker/pi-runtime.ts";
 
@@ -2043,6 +2045,402 @@ test("0.176.1: worker http_fetch extractText + full-body contains past 64 KiB an
       assert.ok(lit !== undefined);
       assert.equal(lit.state, "lit");
       assert.equal(lit.severity, "high");
+    } finally {
+      await daemon.stop();
+      await server.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("0.179.0: parseWorkerEnv defaults approval TTL to 12h and validates DARIUS_WORKER_APPROVAL_TTL_MS", () => {
+  const defCfg = parseWorkerEnv({});
+  assert.equal(defCfg.approvalTtlMs, 12 * 60 * 60_000);
+  assert.equal(defCfg.approvalTtlMs, DEFAULT_APPROVAL_TTL_MS);
+
+  const customCfg = parseWorkerEnv({ DARIUS_WORKER_APPROVAL_TTL_MS: String(24 * 60 * 60_000) });
+  assert.equal(customCfg.approvalTtlMs, 24 * 60 * 60_000);
+
+  assert.throws(() => parseWorkerEnv({ DARIUS_WORKER_APPROVAL_TTL_MS: "1000" }), /60000/u);
+  assert.throws(() => parseWorkerEnv({ DARIUS_WORKER_APPROVAL_TTL_MS: "abc" }), /DARIUS_WORKER_APPROVAL_TTL_MS/u);
+  assert.throws(() => parseWorkerEnv({ DARIUS_WORKER_APPROVAL_TTL_MS: String(8 * 24 * 60 * 60_000) }), /604800000/u);
+});
+
+test("0.179.0: order scope may deny pending approvals (untrusted event), approve stays approver-only, and expired approvals auto-unblock", async () => {
+  const deps = makeDeps();
+  const ws = deps.store.createWorkspace({
+    id: "ws_ops",
+    slug: "ops-app",
+    displayName: "Ops App",
+    repoUrl: "/srv/ops-app",
+    defaultIsolation: "container",
+    dailySpendCapUsd: 10,
+    iconKind: "glyph",
+    iconValue: "shield",
+    accentColor: "#c8a24e",
+    createdAt: "2026-12-22T08:00:00Z",
+  });
+  const djinn = deps.store.createDjinn({
+    id: "dj_master_ops",
+    workspaceId: ws.id,
+    role: "master",
+    title: "Ops Master",
+    status: "waiting_human",
+    harness: "pi",
+    model: null,
+    branchRef: null,
+    baseCommitSha: null,
+    createdAt: "2026-12-22T08:00:00Z",
+    updatedAt: "2026-12-22T08:00:00Z",
+  });
+  deps.store.createRun({
+    id: "run_wait_1",
+    workspaceId: ws.id,
+    djinnId: djinn.id,
+    jobId: null,
+    workerId: "worker-offline",
+    idempotencyKey: "run-wait-1",
+    status: "waiting_approval",
+    isolation: "container",
+    branchRef: null,
+    commitSha: null,
+    failureReason: null,
+    costUsd: 0,
+    createdAt: "2026-12-22T08:00:00Z",
+    finishedAt: null,
+    attempt: 1,
+  });
+  deps.store.createApproval({
+    id: "apr_order_deny",
+    workspaceId: ws.id,
+    djinnId: djinn.id,
+    runId: "run_wait_1",
+    capability: "cms.publish",
+    summary: "Publish morning article",
+    status: "pending",
+    resolvedBy: null,
+    resolvedVia: null,
+    resolutionNote: null,
+    trustedEventId: null,
+    createdAt: "2026-12-22T08:00:00Z",
+    resolvedAt: null,
+    attempt: 1,
+    expiresAt: "2099-01-01T00:00:00Z",
+  });
+  deps.store.addApiToken({
+    id: "tok_read_ops",
+    label: "reader",
+    tokenHash: hashApiToken("read-secret-ops"),
+    scope: "read",
+    isHuman: false,
+    workspaceId: ws.id,
+    revokedAt: null,
+    createdAt: "2026-12-22T08:00:00Z",
+  });
+  deps.store.addApiToken({
+    id: "tok_order_ops",
+    label: "cli-order",
+    tokenHash: hashApiToken("order-secret-ops"),
+    scope: "order",
+    isHuman: false,
+    workspaceId: ws.id,
+    revokedAt: null,
+    createdAt: "2026-12-22T08:00:00Z",
+  });
+
+  // Read token is still refused on deny.
+  const readDeny = await handleControlPlaneRequest(
+    {
+      method: "POST",
+      path: "/v2/approvals/apr_order_deny/resolve",
+      host: "darius.example.internal",
+      remoteIp: "127.0.0.1",
+      authorization: "Bearer read-secret-ops",
+      tailnetDevice: null,
+      body: JSON.stringify({ decision: "denied", note: "nope" }),
+    },
+    deps,
+  );
+  assert.equal(readDeny.status, 403);
+
+  // Non-approver workstation still gets 403 approver_device_required on approve.
+  const wsApprove = await handleControlPlaneRequest(
+    {
+      method: "POST",
+      path: "/v2/approvals/apr_order_deny/resolve",
+      host: "darius.example.internal",
+      remoteIp: "127.0.0.1",
+      authorization: null,
+      tailnetDevice: "workstation-1",
+      origin: "https://darius.example.internal",
+      secFetchSite: "same-origin",
+      contentType: "application/json",
+      body: JSON.stringify({ decision: "approved" }),
+    },
+    deps,
+  );
+  assert.equal(wsApprove.status, 403);
+
+  // Non-approver UI keeps Approve disabled and Deny enabled.
+  const nonApproverUi = await handleControlPlaneRequest(
+    {
+      method: "GET",
+      path: "/v2/ui/approve?action=approval&id=apr_order_deny",
+      host: "darius.example.internal",
+      remoteIp: "127.0.0.1",
+      authorization: null,
+      tailnetDevice: "workstation-1",
+      body: "",
+    },
+    deps,
+  );
+  assert.equal(nonApproverUi.status, 200);
+  const uiHtml = nonApproverUi.rawBody ?? "";
+  assert.match(uiHtml, /data-approval-decision="approved"[^>]*disabled/u);
+  assert.match(uiHtml, /data-approval-decision="denied">Deny<\/button>/u);
+
+  // Non-approver order Bearer token CAN deny; records untrusted event and unblocks run + Djinn.
+  const orderDeny = await handleControlPlaneRequest(
+    {
+      method: "POST",
+      path: "/v2/approvals/apr_order_deny/resolve",
+      host: "darius.example.internal",
+      remoteIp: "127.0.0.1",
+      authorization: "Bearer order-secret-ops",
+      tailnetDevice: null,
+      body: JSON.stringify({ decision: "denied", note: "operator asked to cancel" }),
+    },
+    deps,
+  );
+  assert.equal(orderDeny.status, 200);
+  assert.equal(deps.store.getApproval("apr_order_deny")?.status, "denied");
+  assert.equal(deps.store.getApproval("apr_order_deny")?.trustedEventId, null);
+  assert.equal(deps.store.getRun("run_wait_1")?.status, "failed");
+  assert.equal(deps.store.getDjinn(djinn.id)?.status, "idle");
+  const denyEvents = deps.store
+    .listEventsSince(0, ws.id)
+    .filter((e) => e.kind === "approval.resolved" && e.payload.approvalId === "apr_order_deny");
+  assert.equal(denyEvents.length, 1);
+  assert.equal(denyEvents[0]?.zone, "untrusted");
+  assert.equal(denyEvents[0]?.trust_label, "untrusted_internal");
+
+  // Expired pending approval auto-expires, unblocks Djinn, and returns 410 on approve attempt.
+  deps.store.updateDjinn(djinn.id, { status: "waiting_human", updatedAt: "2026-12-22T08:00:00Z" });
+  deps.store.createRun({
+    id: "run_exp_1",
+    workspaceId: ws.id,
+    djinnId: djinn.id,
+    jobId: null,
+    workerId: "worker-offline",
+    idempotencyKey: "run-exp-1",
+    status: "waiting_approval",
+    isolation: "container",
+    branchRef: null,
+    commitSha: null,
+    failureReason: null,
+    costUsd: 0,
+    createdAt: "2026-12-22T08:00:00Z",
+    finishedAt: null,
+    attempt: 1,
+  });
+  deps.store.createApproval({
+    id: "apr_stale_1",
+    workspaceId: ws.id,
+    djinnId: djinn.id,
+    runId: "run_exp_1",
+    capability: "cms.publish",
+    summary: "Expired publish",
+    status: "pending",
+    resolvedBy: null,
+    resolvedVia: null,
+    resolutionNote: null,
+    trustedEventId: null,
+    createdAt: "2026-12-22T08:00:00Z",
+    resolvedAt: null,
+    attempt: 1,
+    expiresAt: "2020-01-01T00:00:00Z",
+  });
+
+  const phoneLateApprove = await handleControlPlaneRequest(
+    {
+      method: "POST",
+      path: "/v2/approvals/apr_stale_1/resolve",
+      host: "darius.example.internal",
+      remoteIp: "127.0.0.1",
+      authorization: null,
+      tailnetDevice: "phone-1",
+      origin: "https://darius.example.internal",
+      secFetchSite: "same-origin",
+      contentType: "application/json",
+      body: JSON.stringify({ decision: "approved" }),
+    },
+    deps,
+  );
+  assert.equal(phoneLateApprove.status, 410);
+  assert.equal(deps.store.getApproval("apr_stale_1")?.status, "expired");
+  assert.equal(deps.store.getApproval("apr_stale_1")?.resolvedBy, "system:expiry");
+  assert.equal(deps.store.getApproval("apr_stale_1")?.resolvedVia, null);
+  assert.equal(deps.store.getRun("run_exp_1")?.status, "failed");
+  assert.equal(deps.store.getDjinn(djinn.id)?.status, "idle");
+
+  // Direct expireStaleApprovals sweep is idempotent.
+  assert.equal(expireStaleApprovals(deps.store, "2026-12-22T10:00:00Z").length, 0);
+});
+
+test("0.179.0: worker approval timer auto-expires waiting propose_external_write so run never wedges", async () => {
+  const root = mkdtempSync(join(tmpdir(), "darius-approval-ttl-"));
+  try {
+    const repoDir = join(root, "ops-repo");
+    mkdirSync(repoDir, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir });
+    writeFileSync(join(repoDir, "README.md"), "# ops\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: repoDir });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repoDir });
+
+    const deps = makeDeps();
+    const ws = deps.store.createWorkspace({
+      id: "ws_exp_worker",
+      slug: "ops-repo",
+      displayName: "Ops Repo",
+      repoUrl: repoDir,
+      defaultIsolation: "container",
+      dailySpendCapUsd: 10,
+      iconKind: "glyph",
+      iconValue: "shield",
+      accentColor: "#c8a24e",
+      createdAt: "2026-12-22T08:00:00Z",
+    });
+    const djinn = deps.store.createDjinn({
+      id: "dj_master_exp_worker",
+      workspaceId: ws.id,
+      role: "master",
+      title: "Ops Master",
+      status: "idle",
+      harness: "pi",
+      model: null,
+      branchRef: null,
+      baseCommitSha: null,
+      createdAt: "2026-12-22T08:00:00Z",
+      updatedAt: "2026-12-22T08:00:00Z",
+    });
+
+    const server = await startControlPlaneServer({
+      host: "127.0.0.1",
+      port: 0,
+      store: deps.store,
+      authConfig: deps.authConfig,
+      tickIntervalMs: 120,
+      requireWorkerAuth: false,
+    });
+    let capturedToolResult = "";
+    let stepCalls = 0;
+    const provider: PiModelProvider = {
+      providerName: "test",
+      model: "test-model",
+      async step(messages: readonly PiTurnMessage[]): Promise<PiTurnOutput> {
+        stepCalls += 1;
+        if (stepCalls === 1) {
+          return {
+            assistantText: "Proposing write",
+            toolCalls: [
+              {
+                id: "call_exp_write",
+                name: "propose_external_write",
+                input: {
+                  capability: "cms.publish",
+                  method: "POST",
+                  url: "https://api.example.com/publish",
+                  credentialLabel: "cms-key",
+                  contentType: "application/json",
+                  body: '{"ok":true}',
+                  summary: "Test expiring write",
+                },
+              },
+            ],
+            done: false,
+            costUsd: 0.001,
+            inputTokens: 10,
+            outputTokens: 10,
+          };
+        }
+        const toolMsg = messages.find((m) => m.role === "tool");
+        capturedToolResult = toolMsg?.content ?? "";
+        return {
+          assistantText: "Approval expired cleanly",
+          toolCalls: [],
+          done: true,
+          costUsd: 0.001,
+          inputTokens: 10,
+          outputTokens: 10,
+        };
+      },
+    };
+
+    const daemon = new WorkerDaemon({
+      workerId: "worker-exp",
+      controlPlaneWsUrl: `ws://127.0.0.1:${String(server.port)}/v2/ws/worker`,
+      drivers: ["container"],
+      repos: ["ops-repo"],
+      approvalTtlMs: 80,
+      sandboxDriver: createLocalTestSandboxDriver(),
+      provider,
+      executeApprovedWrite: async () => ({ ok: true, status: 200 }),
+      resolveJobPlan: () => ({
+        systemPrompt: "Test",
+        prompt: "Propose write",
+        repoPath: repoDir,
+        repoSlug: "ops-repo",
+        capabilityPolicy: { propose_external_write: "allow" },
+      }),
+    });
+
+    try {
+      await daemon.start();
+      const onlineDeadline = Date.now() + 5_000;
+      while (Date.now() < onlineDeadline && server.workerHub.onlineCount() === 0) {
+        await new Promise((res) => setTimeout(res, 25));
+      }
+      assert.equal(server.workerHub.onlineCount(), 1);
+
+      const run = deps.store.createRun({
+        id: "run_worker_exp",
+        workspaceId: ws.id,
+        djinnId: djinn.id,
+        jobId: null,
+        workerId: null,
+        idempotencyKey: "run-worker-exp",
+        status: "queued",
+        isolation: "container",
+        branchRef: null,
+        commitSha: null,
+        failureReason: null,
+        costUsd: 0,
+        createdAt: "2026-12-22T08:00:00Z",
+        finishedAt: null,
+      });
+      server.workerHub.dispatchRun(run);
+
+      const doneDeadline = Date.now() + 8_000;
+      while (Date.now() < doneDeadline) {
+        const current = deps.store.getRun(run.id);
+        if (current !== null && (current.status === "succeeded" || current.status === "failed")) break;
+        await new Promise((res) => setTimeout(res, 30));
+      }
+
+      assert.equal(
+        deps.store.getRun(run.id)?.status,
+        "succeeded",
+        `unexpected failureReason: ${String(deps.store.getRun(run.id)?.failureReason)}`,
+      );
+      assert.equal(deps.store.getDjinn(djinn.id)?.status, "idle");
+      const parsed = parseJsonRecord(capturedToolResult);
+      assert.equal(parsed.ok, true);
+      assert.ok(parsed.ok);
+      assert.equal(parsed.value.approved, false);
+      assert.equal(parsed.value.note, "approval expired");
     } finally {
       await daemon.stop();
       await server.close();

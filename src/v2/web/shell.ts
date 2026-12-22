@@ -2,8 +2,8 @@
  * Responsive Lut Gholein shell for the darius v2 Control Plane web UI.
  *
  * Chrome:
- * - Desktop (`>= 1024px`): one 248px fixed left sidebar with 5 flat fleet links + flat 1-level workspaces list.
- * - Mobile (`< 1024px`): one 54px sticky top bar + slide-out Places drawer + fixed 5-tab bottom footer menu
+ * - Desktop (`>= 1024px`): one 252px fixed left sidebar with 5 flat fleet links + flat 1-level workspaces list.
+ * - Mobile (`< 1024px`): one 56px sticky top bar + slide-out Places drawer + fixed 5-tab bottom footer menu
  *   (scope-aware: Fleet tabs at fleet level, Workspace tabs inside a workspace).
  * - Global `/` and `Cmd+K`/`Ctrl+K` Milestone Finder `<dialog>`.
  * - Server-rendered theme (`dark` | `light` | `system`) and density (`normal` | `compact`) attributes
@@ -105,11 +105,17 @@ export function toFinderEntries(
   }));
 }
 
+/** Browser chrome color per theme. Matches `--color-deep` at the top of the page. */
+const THEME_COLORS = { dark: "#0f0b07", light: "#e3d4ae" } as const;
+
 function renderTabLink(href: string, active: boolean, icon: GlyphName, label: string, badgeHtml = ""): string {
   const on = active ? " on" : "";
   const cur = active ? ` aria-current="page"` : "";
-  return `<a class="tab${on}" href="${href}"${cur}><span class="tab-ico-wrap">${renderIcon(icon, 20, "tab-ico")}${badgeHtml}</span><span class="tab-label">${escapeHtml(label)}</span></a>`;
+  const mark = active ? `<i class="tab-mark" aria-hidden="true"></i>` : "";
+  return `<a class="tab${on}" href="${href}"${cur}>${mark}<span class="tab-ico-wrap">${renderIcon(icon, 24, "tab-ico")}${badgeHtml}</span><span class="tab-label">${escapeHtml(label)}</span></a>`;
 }
+
+const RAIL_MARK = `<i class="rail-mark" aria-hidden="true"></i>`;
 
 export function renderShell(opts: ShellRenderOptions): string {
   const theme = opts.theme ?? "dark";
@@ -141,7 +147,7 @@ export function renderShell(opts: ShellRenderOptions): string {
     const on = opts.activeSection === section ? " on" : "";
     const extra = extraClass.length > 0 ? ` ${extraClass}` : "";
     const cur = opts.activeSection === section ? ` aria-current="page"` : "";
-    return `<a class="rail-item${on}${extra}" href="${href}"${cur}><span class="rail-item-l">${renderIcon(icon, 16, "rail-ico")}<span class="rail-label">${escapeHtml(label)}</span></span>${badgeHtml}</a>`;
+    return `<a class="rail-item${on}${extra}" href="${href}"${cur}>${on.length > 0 ? RAIL_MARK : ""}<span class="rail-item-l">${renderIcon(icon, 20, "rail-ico")}<span class="rail-label">${escapeHtml(label)}</span></span>${badgeHtml}</a>`;
   };
 
   const activeWorkspace =
@@ -204,7 +210,7 @@ export function renderShell(opts: ShellRenderOptions): string {
       const cur = isCurrent ? ` aria-current="page"` : "";
       const needs = wsUrgent.get(ws.id) ?? wsUrgent.get(ws.slug) ?? 0;
       const badge = renderStateBadge("lit", needs);
-      return `<a class="rail-item${on}" href="/v2/ui/w/${encodeURIComponent(ws.slug)}"${cur}><span class="rail-item-l">${renderWorkspaceBadge(ws)}<span class="rail-label">${escapeHtml(ws.displayName)}</span></span>${badge}</a>`;
+      return `<a class="rail-item${on}" href="/v2/ui/w/${encodeURIComponent(ws.slug)}"${cur}>${isCurrent ? RAIL_MARK : ""}<span class="rail-item-l">${renderWorkspaceBadge(ws)}<span class="rail-label">${escapeHtml(ws.displayName)}</span></span>${badge}</a>`;
     })
     .join("");
 
@@ -221,12 +227,12 @@ export function renderShell(opts: ShellRenderOptions): string {
   ]
     .filter((c) => c.length > 0)
     .join(" ");
-  const mbarApproveHtml = `<a class="${mbarApproveCls}" href="/v2/ui/approve" aria-label="Approvals${approvalsPendingCount > 0 ? ` (${String(approvalsPendingCount)} outstanding)` : ""}">${renderIcon("approval", 15, "ico")}<span class="mbar-approve-label">Approvals</span>${approvalsPendingCount > 0 ? `<span class="mbar-approve-count">${String(approvalsPendingCount)}</span>` : ""}</a>`;
+  const mbarApproveHtml = `<a class="${mbarApproveCls}" href="/v2/ui/approve" aria-label="Approvals${approvalsPendingCount > 0 ? ` (${String(approvalsPendingCount)} outstanding)` : ""}">${renderIcon("approval", 20, "ico")}<span class="mbar-approve-label">Approvals</span>${approvalsPendingCount > 0 ? `<span class="mbar-approve-count">${String(approvalsPendingCount)}</span>` : ""}</a>`;
 
   const approveBarParts: string[] = [];
   if (opts.snapshot.pendingApprovals > 0) {
     approveBarParts.push(
-      `${String(opts.snapshot.pendingApprovals)} ${opts.snapshot.pendingApprovals === 1 ? "capability" : "capabilities"}`,
+      `${String(opts.snapshot.pendingApprovals)} ${opts.snapshot.pendingApprovals === 1 ? "request" : "requests"}`,
     );
   }
   if (opts.snapshot.litCandles.length > 0) {
@@ -236,7 +242,7 @@ export function renderShell(opts: ShellRenderOptions): string {
   }
   const approveBarHtml =
     approvalsPendingCount > 0 && opts.activeSection !== "approve"
-      ? `<div class="approve-bar" role="status"><span class="approve-bar-text">${renderIcon("approval", 16, "ico")}<strong>${String(approvalsPendingCount)} ${approvalsPendingCount === 1 ? "approval" : "approvals"} outstanding</strong><span class="muted small">(${escapeHtml(approveBarParts.join(", "))})</span></span><a class="act-btn-confirm" href="/v2/ui/approve">Review &amp; Confirm</a></div>`
+      ? `<div class="approve-bar" role="status"><span class="approve-bar-text">${renderIcon("approval", 20, "ico")}<strong>${String(approvalsPendingCount)} ${approvalsPendingCount === 1 ? "approval" : "approvals"} outstanding</strong><span class="muted small">(${escapeHtml(approveBarParts.join(", "))})</span></span><a class="act-btn" href="/v2/ui/approve">Review</a></div>`
       : "";
 
   return `<!doctype html>
@@ -244,7 +250,10 @@ export function renderShell(opts: ShellRenderOptions): string {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>${escapeHtml(opts.title)} — darius</title>
+  <meta name="theme-color" id="theme-color" content="${theme === "light" ? THEME_COLORS.light : THEME_COLORS.dark}">
+  <title>${escapeHtml(opts.title)} · darius</title>
+  <link rel="preload" href="/v2/ui/assets/cinzel-500.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/v2/ui/assets/cinzel-600.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/v2/ui/assets/app.css">
   <script src="/v2/ui/assets/app.js" defer></script>
 </head>
@@ -254,8 +263,8 @@ export function renderShell(opts: ShellRenderOptions): string {
     ${mbarLeftHtml}
     <div class="mbar-actions">
       ${mbarApproveHtml}
-      <button type="button" class="icon-btn" data-open-finder aria-label="Find milestone">${renderIcon("search", 16, "ico")}</button>
-      <button type="button" class="icon-btn mbar-menu-btn" data-toggle-rail aria-label="Open menu">${renderIcon("menu", 16, "ico")}${otherNeeds ? `<i class="mbar-dot" aria-hidden="true"></i>` : ""}</button>
+      <button type="button" class="icon-btn" data-open-finder aria-label="Find milestone">${renderIcon("search", 20, "ico")}</button>
+      <button type="button" class="icon-btn mbar-menu-btn" data-toggle-rail aria-controls="nav-rail" aria-expanded="false" aria-label="Open menu">${renderIcon("menu", 20, "ico")}${otherNeeds ? `<i class="mbar-dot" aria-hidden="true"></i>` : ""}</button>
     </div>
   </header>
 
@@ -265,14 +274,14 @@ export function renderShell(opts: ShellRenderOptions): string {
     <div class="rail-head">
       <a class="brand-link" href="/v2/ui">${renderGem(26)}<span class="brand-name">darius</span></a>
       <div class="rail-tools">
-        <button type="button" class="tool-btn" data-cycle-theme title="Switch theme (Dark / Papyrus / Auto)" aria-label="Switch theme">${renderIcon(theme === "light" ? "sun" : "moon", 15, "ico")}</button>
-        <button type="button" class="tool-btn" data-toggle-density title="Toggle compact density" aria-label="Toggle density">${renderIcon("activity", 15, "ico")}</button>
-        <button type="button" class="tool-btn rail-close-btn" data-close-rail title="Close menu" aria-label="Close menu">${renderIcon("close", 16, "ico")}</button>
+        <button type="button" class="tool-btn" data-cycle-theme title="Switch theme (Dark / Papyrus / Auto)" aria-label="Switch theme">${renderIcon("moon", 19, "ico theme-ico theme-dark")}${renderIcon("sun", 19, "ico theme-ico theme-light")}${renderIcon("auto", 19, "ico theme-ico theme-system")}</button>
+        <button type="button" class="tool-btn" data-toggle-density title="Toggle compact density" aria-label="Toggle density">${renderIcon("density", 19, "ico")}</button>
+        <button type="button" class="tool-btn rail-close-btn" data-close-rail title="Close menu" aria-label="Close menu">${renderIcon("close", 19, "ico")}</button>
       </div>
     </div>
 
     <button type="button" class="finder-trigger" data-open-finder>
-      <span class="finder-trigger-l">${renderIcon("search", 14, "ico")}<span>Find milestone</span></span>
+      <span class="finder-trigger-l">${renderIcon("search", 17, "ico")}<span>Find milestone</span></span>
       <kbd class="kbd">/</kbd>
     </button>
 
@@ -300,7 +309,7 @@ export function renderShell(opts: ShellRenderOptions): string {
 
     <div class="rail-foot">
       <span class="sse-line"><i class="sse-dot" id="sse-dot" aria-hidden="true"></i><span id="sse-label">Live stream</span></span>
-      <div class="rail-ver"><span>${String(opts.snapshot.onlineWorkers)} worker(s)</span><span>v${escapeHtml(VERSION)}</span></div>
+      <div class="rail-ver"><span>${String(opts.snapshot.onlineWorkers)} ${opts.snapshot.onlineWorkers === 1 ? "worker" : "workers"} online</span><span>v${escapeHtml(VERSION)}</span></div>
     </div>
   </aside>
 
@@ -320,9 +329,9 @@ export function renderShell(opts: ShellRenderOptions): string {
 
 <dialog class="finder-dlg" id="milestone-finder" aria-label="Milestone Finder">
   <div class="finder-top">
-    ${renderIcon("search", 16, "ico")}
+    ${renderIcon("search", 20, "ico")}
     <input class="finder-input" id="finder-input" type="search" placeholder="Search milestones..." autocomplete="off">
-    <button type="button" class="icon-btn" data-close-finder aria-label="Close">${renderIcon("close", 15, "ico")}</button>
+    <button type="button" class="icon-btn" data-close-finder aria-label="Close">${renderIcon("close", 18, "ico")}</button>
   </div>
   <div class="finder-results" id="finder-results"></div>
   <div class="finder-foot">

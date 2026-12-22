@@ -40,7 +40,7 @@ import { isPrivateOrMetadataIpOrHost } from "../control-plane/bay-executor.ts";
 import { lightCandle } from "../control-plane/candles.ts";
 import { enqueueDjinnMessage, ensureWorkspaceMasterDjinn, spawnTaskDjinn } from "../control-plane/djinn-engine.ts";
 import type { ControlPlaneDeps, HttpRequestInput } from "../control-plane/http.ts";
-import { computeNextCronDueAt } from "../control-plane/scheduler.ts";
+import { computeNextCronDueAt, expireStaleApprovals } from "../control-plane/scheduler.ts";
 import type {
   ControlPlaneStore,
   JobRecord,
@@ -820,6 +820,7 @@ export function createRemoteMcpAdapter(input: RemoteMcpAdapterInput): McpServerA
         }
         const denied = denyIfForbidden("dashboard.read", null);
         if (denied !== null) return denied;
+        expireStaleApprovals(store, new Date().toISOString(), deps.onApprovalResolved);
         const workspaces = store.listWorkspaces();
         const unregistered = collectUnregisteredWorkerRepos(store, origin);
         const workers = store.listWorkers();

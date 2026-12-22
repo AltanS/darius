@@ -13,6 +13,9 @@ import { isString, parseJsonRecord } from "../contracts/json.ts";
 import type { CapabilityProxyRule, SandboxDriver } from "../contracts/sandbox.ts";
 import {
   computeReconnectDelayMs,
+  DEFAULT_APPROVAL_TTL_MS,
+  MAX_APPROVAL_TTL_MS,
+  MIN_APPROVAL_TTL_MS,
   WorkerDaemon,
   type ExecuteApprovedWriteInput,
   type ExecuteApprovedWriteResult,
@@ -40,6 +43,7 @@ export interface WorkerEnvConfig {
   readonly exitAfterWelcome: boolean;
   readonly allowUnsafeLocalTestDriver: boolean;
   readonly httpAllowDomains: readonly string[];
+  readonly approvalTtlMs: number;
 }
 
 export interface ResolveWorkerDriversOptions {
@@ -70,6 +74,22 @@ export function parseWorkerEnv(env: Readonly<Record<string, string | undefined>>
     .split(",")
     .map((d) => d.trim().toLowerCase())
     .filter((d) => d.length > 0);
+  const rawApprovalTtl = env.DARIUS_WORKER_APPROVAL_TTL_MS?.trim() ?? "";
+  let approvalTtlMs = DEFAULT_APPROVAL_TTL_MS;
+  if (rawApprovalTtl.length > 0) {
+    if (!/^\d+$/u.test(rawApprovalTtl)) {
+      throw new Error(
+        `DARIUS_WORKER_APPROVAL_TTL_MS must be an integer between ${String(MIN_APPROVAL_TTL_MS)} and ${String(MAX_APPROVAL_TTL_MS)} ms`,
+      );
+    }
+    const parsedTtl = Number(rawApprovalTtl);
+    if (!Number.isSafeInteger(parsedTtl) || parsedTtl < MIN_APPROVAL_TTL_MS || parsedTtl > MAX_APPROVAL_TTL_MS) {
+      throw new Error(
+        `DARIUS_WORKER_APPROVAL_TTL_MS must be an integer between ${String(MIN_APPROVAL_TTL_MS)} and ${String(MAX_APPROVAL_TTL_MS)} ms`,
+      );
+    }
+    approvalTtlMs = parsedTtl;
+  }
 
   const parsed = new URL(controlPlaneWsUrl);
   if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
@@ -85,6 +105,7 @@ export function parseWorkerEnv(env: Readonly<Record<string, string | undefined>>
     exitAfterWelcome,
     allowUnsafeLocalTestDriver,
     httpAllowDomains,
+    approvalTtlMs,
   };
 }
 
@@ -254,6 +275,7 @@ async function runWorkerMain(): Promise<void> {
     authToken: cfg.authToken,
     drivers: resolvedDrivers.drivers,
     repos: discoveredRepos.slugs,
+    approvalTtlMs: cfg.approvalTtlMs,
     sandboxDriver: resolvedDrivers.primaryDriver,
     sandboxDrivers: resolvedDrivers.sandboxDrivers,
     provider: createNoopProvider(),

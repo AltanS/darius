@@ -9,7 +9,7 @@
 import type { MdBlock, MdLine } from "../../web/api.ts";
 import { parseMarkdown } from "../../web/markdown.ts";
 import type { WorkspaceRecord } from "../control-plane/store.ts";
-import { renderIcon, resolveStateMark, type GlyphName, type Tone } from "./glyphs.ts";
+import { renderIcon, resolveStateMark, type GlyphName, type StateMarkSpec, type Tone } from "./glyphs.ts";
 
 /** Strict HTML entity escaping for all untrusted text inserted into markup or attributes. */
 export function escapeHtml(text: string): string {
@@ -43,11 +43,16 @@ export function renderRelTime(iso: string | null, nowMs: number = Date.now()): s
   return `<time class="muted small" datetime="${escapeHtml(iso)}" title="${escapeHtml(iso)}">${escapeHtml(label)}</time>`;
 }
 
+/** Class for a state that is live right now: a lit flame or a running pulse. */
+function motionClass(spec: StateMarkSpec): string {
+  return spec.motion === undefined ? "" : ` mo-${spec.motion}`;
+}
+
 /** Render a color-blind-safe Lut Gholein StateMark (unique shape + tone + word). */
 export function renderStateMark(state: string, customLabel?: string): string {
   const spec = resolveStateMark(state);
   const label = customLabel ?? spec.word;
-  return `<span class="sm tone-${spec.tone}">${renderIcon(spec.icon, 14, "ico")}${escapeHtml(label)}</span>`;
+  return `<span class="sm tone-${spec.tone}${motionClass(spec)}">${renderIcon(spec.icon, 16, "ico")}${escapeHtml(label)}</span>`;
 }
 
 /** Render a compact count badge using a state's distinct shape and tone. Draws nothing for 0. */
@@ -57,11 +62,11 @@ export function renderStateBadge(state: string, count: number): string {
   return `<span class="sm-badge tone-${spec.tone}">${renderIcon(spec.icon, 12, "ico")}${String(count)}</span>`;
 }
 
-/** Render a Lut Gholein section divider with 4x4px square sandstone ticks. */
+/** Render a section divider: carved label, diamond, and a rule that fades out. */
 export function renderSectHead(label: string, icon?: GlyphName, id?: string): string {
   const idAttr = id === undefined ? "" : ` id="${escapeHtml(id)}"`;
-  const icoHtml = icon === undefined ? "" : renderIcon(icon, 14, "ico");
-  return `<div class="sect-head"${idAttr}><span class="sect-label">${icoHtml}${escapeHtml(label)}</span><span class="sect-rule" aria-hidden="true"></span></div>`;
+  const icoHtml = icon === undefined ? "" : renderIcon(icon, 18, "ico");
+  return `<div class="sect-head"${idAttr}><h2 class="sect-label">${icoHtml}${escapeHtml(label)}</h2><span class="sect-rule" aria-hidden="true"></span></div>`;
 }
 
 export interface PageHeadOptions {
@@ -78,9 +83,9 @@ export function renderPageHead(opts: PageHeadOptions): string {
   const action = opts.actionHtml !== undefined && opts.actionHtml.length > 0 ? `<div>${opts.actionHtml}</div>` : "";
   return `<header class="page-head">
     <div class="page-head-row">
-      <div>
-        <div class="page-title-wrap">${opts.iconHtml}<h1 class="page-title">${escapeHtml(opts.title)}</h1></div>
-        ${meta}
+      <div class="page-title-wrap">
+        <span class="page-seal" aria-hidden="true">${opts.iconHtml}</span>
+        <div class="page-title-text"><h1 class="page-title">${escapeHtml(opts.title)}</h1>${meta}</div>
       </div>
       ${action}
     </div>
@@ -90,25 +95,37 @@ export function renderPageHead(opts: PageHeadOptions): string {
 
 export interface AttentionCardOptions {
   readonly tone: Tone;
-  readonly stateHtml: string;
+  /** State key for the niche icon, its motion, and the state word. */
+  readonly state: string;
+  readonly stateLabel?: string;
   readonly subLabel: string;
   readonly title: string;
+  /** Full text of the request, for a page where the operator decides. */
+  readonly body?: string;
   readonly note?: string;
   readonly actionHtml?: string;
-  readonly footSummary?: string;
-  readonly footBodyHtml?: string;
+  readonly controlsHtml: string;
+  /** Text of the fold that hides the controls. Without it the controls are always visible. */
+  readonly foldLabel?: string;
 }
 
+/** Render one item that waits for the operator: a lit wall niche, the facts, then the decision. */
 export function renderAttentionCard(opts: AttentionCardOptions): string {
+  const spec = resolveStateMark(opts.state);
+  const body = opts.body !== undefined && opts.body.trim().length > 0 ? `<p class="att-text">${escapeHtml(opts.body)}</p>` : "";
   const note = opts.note !== undefined && opts.note.length > 0 ? `<p class="att-note">${escapeHtml(opts.note)}</p>` : "";
-  const action = opts.actionHtml !== undefined ? `<div>${opts.actionHtml}</div>` : `<div></div>`;
+  const action = opts.actionHtml === undefined ? "" : `<div class="att-act">${opts.actionHtml}</div>`;
   const foot =
-    opts.footSummary !== undefined && opts.footBodyHtml !== undefined
-      ? `<details class="att-foot"><summary>${escapeHtml(opts.footSummary)}</summary>${opts.footBodyHtml}</details>`
-      : "";
-  return `<article class="att tone-${opts.tone}">
-    <div class="att-lead">${opts.stateHtml}<span class="att-sub">${escapeHtml(opts.subLabel)}</span></div>
-    <div class="att-body"><div class="att-title">${escapeHtml(opts.title)}</div>${note}</div>
+    opts.foldLabel === undefined
+      ? `<div class="att-foot att-foot-open">${opts.controlsHtml}</div>`
+      : `<details class="att-foot"><summary>${escapeHtml(opts.foldLabel)}</summary>${opts.controlsHtml}</details>`;
+  return `<article class="att tone-${opts.tone}${motionClass(spec)}">
+    <div class="att-niche">${renderIcon(spec.icon, 28, "ico")}</div>
+    <div class="att-body">
+      <div class="att-lead"><span class="sm">${escapeHtml(opts.stateLabel ?? spec.word)}</span><span class="att-sub mono">${escapeHtml(opts.subLabel)}</span></div>
+      <h3 class="att-title">${escapeHtml(opts.title)}</h3>
+      ${body}${note}
+    </div>
     ${action}
     ${foot}
   </article>`;
@@ -128,7 +145,7 @@ export function renderFactsTable(rows: readonly FactRow[]): string {
 
 export function renderEmptyState(icon: GlyphName, sentence: string, nextHtml?: string): string {
   const next = nextHtml === undefined ? "" : `<div>${nextHtml}</div>`;
-  return `<div class="empty">${renderIcon(icon, 18, "ico")}<div class="empty-msg">${escapeHtml(sentence)}</div>${next}</div>`;
+  return `<div class="empty">${renderIcon(icon, 28, "ico")}<div class="empty-msg">${escapeHtml(sentence)}</div>${next}</div>`;
 }
 
 export function renderWorkspaceBadge(ws: WorkspaceRecord): string {

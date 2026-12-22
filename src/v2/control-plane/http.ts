@@ -67,7 +67,11 @@ import {
   recordEncryptedTurn,
   storeEncryptedRunBlob,
 } from "./run-journal.ts";
-import { computeNextCronDueAt } from "./scheduler.ts";
+import {
+  computeNextCronDueAt,
+  expireStaleApprovals,
+  unblockWaitingRunAfterRejection,
+} from "./scheduler.ts";
 import type {
   ApprovalHandoffRecord,
   ControlPlaneStore,
@@ -372,7 +376,11 @@ function requireAuth(
   return allowed ? null : jsonError(403, `forbidden: operation '${operation}' not permitted for principal`);
 }
 
-function buildDashboard(store: ControlPlaneStore): DashboardSnapshot {
+function buildDashboard(
+  store: ControlPlaneStore,
+  onApprovalResolved?: ControlPlaneDeps["onApprovalResolved"],
+): DashboardSnapshot {
+  expireStaleApprovals(store, new Date().toISOString(), onApprovalResolved);
   const runs = store.listRuns();
   const events = store.listEventsSince(0);
   const latestReplyByDjinn = new Map<string, string>();
@@ -3151,7 +3159,7 @@ async function dispatchControlPlaneRequest(
   if (req.method === "GET" && path === "/v2/dashboard") {
     const denied = requireAuth(principal, "dashboard.read", null);
     if (denied !== null) return denied;
-    const snap = buildDashboard(deps.store);
+    const snap = buildDashboard(deps.store, deps.onApprovalResolved);
     return {
       status: 200,
       body: {
@@ -4274,14 +4282,20 @@ async function dispatchControlPlaneRequest(
     };
   }
 
-  // POST /v2/approvals/:id/resolve (human-only approval decision)
+  // POST /v2/approvals/:id/resolve
+  // `approved` is strictly human-only (APPROVER_DEVICES / passkey step-up).
+  // `denied` is permitted for `order` scope (fail-safe rejection); non-approver
+  // denials record an untrusted `approval.resolved` event so they cannot forge a
+  // trusted operator ruling.
   const approvalResolveMatch = /^\/v2\/approvals\/([^/]+)\/resolve$/u.exec(path);
   if (req.method === "POST" && approvalResolveMatch !== null) {
+    const nowIso = new Date().toISOString();
+    expireStaleApprovals(deps.store, nowIso, deps.onApprovalResolved);
     const approvalId = decodeURIComponent(approvalResolveMatch[1] ?? "");
     const existing = deps.store.getApproval(approvalId);
-    const preDenied = requirePreStepUpAuth(principal, "approval.resolve", existing?.workspaceId ?? null, deps);
-    if (preDenied !== null) return preDenied;
-    if (existing === null) return jsonError(404, `approval not found: ${approvalId}`);
+    if (principal.scope === "read") {
+      return jsonError(403, "forbidden: operation 'approval.resolve' not permitted for read scope");
+    }
     const parsed = parseJsonRecord(req.body);
     if (!parsed.ok) return jsonError(400, parsed.error);
     const decision = parsed.value.decision;
@@ -4289,74 +4303,185 @@ async function dispatchControlPlaneRequest(
       return jsonError(400, "decision must be 'approved' or 'denied'");
     }
     const note = isNonEmptyString(parsed.value.note) ? parsed.value.note.trim() : null;
-    const bindingFields: ApprovalBindingFields =
-      existing.payloadSha256 !== undefined && existing.payloadSha256 !== null
-        ? {
-            operation: "approval.resolve",
-            approvalId,
-            workspaceId: existing.workspaceId,
-            decision,
-            note,
-            payloadSha256: existing.payloadSha256,
-          }
-        : {
-            operation: "approval.resolve",
-            approvalId,
-            workspaceId: existing.workspaceId,
-            decision,
-            note,
-          };
-    const approval = requireHumanApproval({
-      principal,
-      reqBodyRec: parsed.value,
-      operation: "approval.resolve",
-      workspaceId: existing.workspaceId,
-      bindingFields,
-      deps,
-      req,
-    });
-    if (!approval.ok) return approval.response;
+
+    if (decision === "approved") {
+      const preDenied = requirePreStepUpAuth(principal, "approval.resolve", existing?.workspaceId ?? null, deps);
+      if (preDenied !== null) return preDenied;
+      if (existing === null) return jsonError(404, `approval not found: ${approvalId}`);
+      const bindingFields: ApprovalBindingFields =
+        existing.payloadSha256 !== undefined && existing.payloadSha256 !== null
+          ? {
+              operation: "approval.resolve",
+              approvalId,
+              workspaceId: existing.workspaceId,
+              decision,
+              note,
+              payloadSha256: existing.payloadSha256,
+            }
+          : {
+              operation: "approval.resolve",
+              approvalId,
+              workspaceId: existing.workspaceId,
+              decision,
+              note,
+            };
+      const approval = requireHumanApproval({
+        principal,
+        reqBodyRec: parsed.value,
+        operation: "approval.resolve",
+        workspaceId: existing.workspaceId,
+        bindingFields,
+        deps,
+        req,
+      });
+      if (!approval.ok) return approval.response;
+      if (existing.status === "expired") {
+        return jsonError(410, `approval '${approvalId}' has expired`, "approval_expired");
+      }
+      if (existing.status !== "pending") {
+        return jsonError(409, "approval is already resolved");
+      }
+      const approvedPrincipal = approval.principal;
+      const ev = deps.store.appendEvent({
+        workspaceId: existing.workspaceId,
+        djinnId: existing.djinnId,
+        runId: existing.runId,
+        kind: "operator.ruling",
+        zone: "trusted",
+        trustLabel: "trusted",
+        isHumanOperator: approvedPrincipal.isHumanSession,
+        sourceEventIds: [],
+        payload: {
+          ruling: "approval_resolved",
+          approvalId,
+          capability: existing.capability,
+          decision,
+          note,
+          resolvedBy: approvedPrincipal.actorId,
+        },
+        createdAt: nowIso,
+      });
+      const updated = deps.store.updateApproval(approvalId, {
+        status: "approved",
+        resolvedBy: approvedPrincipal.actorId,
+        resolvedVia: "web",
+        resolutionNote: note,
+        trustedEventId: ev.event_id,
+        resolvedAt: nowIso,
+      });
+      deps.onApprovalResolved?.({ approvalId, decision: "approved", note });
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          approvalId,
+          status: updated?.status ?? "approved",
+          trustedEventId: ev.event_id,
+        },
+      };
+    }
+
+    // decision === "denied": allowed from `order` or `approve` scope (workspace-isolated).
+    const denyAuthErr = requireAuth(principal, "approval.deny", existing?.workspaceId ?? null);
+    if (denyAuthErr !== null) return denyAuthErr;
+    if (existing === null) return jsonError(404, `approval not found: ${approvalId}`);
+    if (existing.status === "expired") {
+      return jsonError(410, `approval '${approvalId}' has expired`, "approval_expired");
+    }
     if (existing.status !== "pending") {
       return jsonError(409, "approval is already resolved");
     }
-    const approvedPrincipal = approval.principal;
 
-    const nowIso = new Date().toISOString();
+    // Upgrade to a trusted operator ruling only when the caller genuinely satisfies
+    // human approval requirements; otherwise record an untrusted `approval.resolved` event.
+    let trustedPrincipal: AuthPrincipal | null = null;
+    const hasPasskeyProof =
+      deps.authConfig.requirePasskeyForApprove === true &&
+      parsed.value.passkeyAssertion !== undefined &&
+      isNonEmptyString(parsed.value.challengeB64Url);
+    if (deps.authConfig.requirePasskeyForApprove !== true || hasPasskeyProof) {
+      const bindingFields: ApprovalBindingFields =
+        existing.payloadSha256 !== undefined && existing.payloadSha256 !== null
+          ? {
+              operation: "approval.resolve",
+              approvalId,
+              workspaceId: existing.workspaceId,
+              decision,
+              note,
+              payloadSha256: existing.payloadSha256,
+            }
+          : {
+              operation: "approval.resolve",
+              approvalId,
+              workspaceId: existing.workspaceId,
+              decision,
+              note,
+            };
+      const maybeHuman = requireHumanApproval({
+        principal,
+        reqBodyRec: parsed.value,
+        operation: "approval.resolve",
+        workspaceId: existing.workspaceId,
+        bindingFields,
+        deps,
+        req,
+      });
+      if (maybeHuman.ok) {
+        trustedPrincipal = maybeHuman.principal;
+      }
+    }
+
+    const isTrusted = trustedPrincipal !== null;
+    const actor = trustedPrincipal ?? principal;
     const ev = deps.store.appendEvent({
       workspaceId: existing.workspaceId,
       djinnId: existing.djinnId,
       runId: existing.runId,
-      kind: "operator.ruling",
-      zone: "trusted",
-      trustLabel: "trusted",
-      isHumanOperator: approvedPrincipal.isHumanSession,
+      kind: isTrusted ? "operator.ruling" : "approval.resolved",
+      zone: isTrusted ? "trusted" : "untrusted",
+      trustLabel: isTrusted ? "trusted" : "untrusted_internal",
+      isHumanOperator: isTrusted && actor.isHumanSession,
       sourceEventIds: [],
       payload: {
         ruling: "approval_resolved",
         approvalId,
         capability: existing.capability,
-        decision,
+        decision: "denied",
         note,
-        resolvedBy: approvedPrincipal.actorId,
+        resolvedBy: actor.actorId,
       },
       createdAt: nowIso,
     });
+    const resolvedVia: "web" | "cli" = actor.actorId.startsWith("device:") || actor.actorId.startsWith("passkey:")
+      ? "web"
+      : "cli";
     const updated = deps.store.updateApproval(approvalId, {
-      status: decision,
-      resolvedBy: approvedPrincipal.actorId,
-      resolvedVia: "web",
+      status: "denied",
+      resolvedBy: actor.actorId,
+      resolvedVia,
       resolutionNote: note,
-      trustedEventId: ev.event_id,
+      trustedEventId: isTrusted ? ev.event_id : null,
       resolvedAt: nowIso,
     });
-    deps.onApprovalResolved?.({ approvalId, decision, note });
+    if (deps.onApprovalResolved !== undefined) {
+      deps.onApprovalResolved({ approvalId, decision: "denied", note });
+    } else {
+      unblockWaitingRunAfterRejection(
+        deps.store,
+        existing.runId,
+        existing.djinnId,
+        note ?? "approval denied",
+        nowIso,
+      );
+    }
     return {
       status: 200,
       body: {
         ok: true,
         approvalId,
-        status: updated?.status ?? decision,
-        trustedEventId: ev.event_id,
+        status: updated?.status ?? "denied",
+        trustedEventId: isTrusted ? ev.event_id : null,
+        eventId: ev.event_id,
       },
     };
   }
@@ -4385,7 +4510,7 @@ async function dispatchControlPlaneRequest(
   if (req.method === "GET" && path === "/v2/ui") {
     const denied = requireAuth(principal, "dashboard.read", null);
     if (denied !== null) return denied;
-    const snapshot = buildDashboard(deps.store);
+    const snapshot = buildDashboard(deps.store, deps.onApprovalResolved);
     const workspaces = deps.store.listWorkspaces();
     const allMilestones = deps.store.listMilestones();
     const workspaceStats: WorkspaceStatsRow[] = workspaces.map((ws) => {
@@ -4451,7 +4576,7 @@ async function dispatchControlPlaneRequest(
             });
     const html = renderDjinnsPageHtml({
       ...uiPrefs,
-      snapshot: buildDashboard(deps.store),
+      snapshot: buildDashboard(deps.store, deps.onApprovalResolved),
       workspaces,
       finder: buildFleetFinderPayload(workspaces, deps.store.listMilestones()),
       masterThread,
@@ -4466,7 +4591,7 @@ async function dispatchControlPlaneRequest(
     const workspaces = deps.store.listWorkspaces();
     const html = renderWorkersPageHtml({
       ...uiPrefs,
-      snapshot: buildDashboard(deps.store),
+      snapshot: buildDashboard(deps.store, deps.onApprovalResolved),
       workspaces,
       workers: deps.store.listWorkers(),
       jobs: deps.store.listJobs(),
@@ -4506,7 +4631,7 @@ async function dispatchControlPlaneRequest(
     const workspaces = deps.store.listWorkspaces();
     const html = renderApprovePageHtml({
       ...uiPrefs,
-      snapshot: buildDashboard(deps.store),
+      snapshot: buildDashboard(deps.store, deps.onApprovalResolved),
       workspaces,
       workers: deps.store.listWorkers(),
       approvals: deps.store.listApprovals(),
@@ -4527,7 +4652,7 @@ async function dispatchControlPlaneRequest(
     const workspaces = deps.store.listWorkspaces();
     const html = renderModelsKeysPageHtml({
       ...uiPrefs,
-      snapshot: buildDashboard(deps.store),
+      snapshot: buildDashboard(deps.store, deps.onApprovalResolved),
       workspaces,
       keys: deps.store.listWorkspaceKeys(),
       overrides: deps.store.listModelOverrides(),
@@ -4547,7 +4672,7 @@ async function dispatchControlPlaneRequest(
     const defaultWorkspaceId = rawWs.length > 0 ? resolveWorkspaceId(deps.store, rawWs) : null;
     const html = renderMemoryPageHtml({
       ...uiPrefs,
-      snapshot: buildDashboard(deps.store),
+      snapshot: buildDashboard(deps.store, deps.onApprovalResolved),
       workspaces,
       finder: buildFleetFinderPayload(workspaces, deps.store.listMilestones()),
       defaultWorkspaceId,
@@ -4609,7 +4734,7 @@ async function dispatchControlPlaneRequest(
       ...uiPrefs,
       workspace: ws,
       workspaces: deps.store.listWorkspaces(),
-      snapshot: buildDashboard(deps.store),
+      snapshot: buildDashboard(deps.store, deps.onApprovalResolved),
       finder: buildMilestoneFinder(milestones),
       tab,
       approvals: deps.store.listApprovals(ws.id),
@@ -4643,7 +4768,7 @@ async function dispatchControlPlaneRequest(
       ...uiPrefs,
       workspace: ws,
       workspaces: deps.store.listWorkspaces(),
-      snapshot: buildDashboard(deps.store),
+      snapshot: buildDashboard(deps.store, deps.onApprovalResolved),
       milestone,
       finder: buildMilestoneFinder(deps.store.listMilestones(ws.id)),
       specs,

@@ -282,94 +282,102 @@ function plural(count: number, one: string, many: string): string {
   return `${String(count)} ${count === 1 ? one : many}`;
 }
 
-function renderCandleAttention(
-  candle: DashboardCandleSummary,
-  wsSlugMap: ReadonlyMap<string, string>,
-  canApprove = true,
-): string {
-  const slug = wsSlugMap.get(candle.workspaceId) ?? candle.workspaceId;
-  const dis = canApprove ? "" : " disabled";
-  const noteHint = canApprove
-    ? ""
-    : `<div class="muted small">Approver device required (open /v2/ui on an approver device).</div>`;
-  const footHtml = `<div class="att-form" data-candle-box data-ws="${escapeHtml(candle.workspaceId)}" data-key="${escapeHtml(candle.key)}">
-    <input type="text" name="note" placeholder="Write a trusted operator ruling..." aria-label="Ruling note"${dis}>
-    <button type="button" class="act-btn" data-candle-action="answer"${dis}>Answer</button>
-    <button type="button" class="act-btn-quiet" data-candle-action="accept"${dis}>Accept</button>
-    <button type="button" class="act-btn-quiet" data-candle-action="out"${dis}>Put out</button>
-    ${noteHint}
-    <div class="status-msg" data-msg></div>
+const APPROVER_HINT = `<div class="muted small">Approver device required (open /v2/ui on an approver device).</div>`;
+
+interface AttentionViewOptions {
+  readonly wsSlugMap: ReadonlyMap<string, string>;
+  readonly canApprove: boolean;
+  readonly requirePasskey?: boolean;
+  /** Show the controls without a fold. The Approvals page uses this so a phone needs fewer taps. */
+  readonly open?: boolean;
+}
+
+function renderCandleAttention(candle: DashboardCandleSummary, view: AttentionViewOptions, body?: string): string {
+  const slug = view.wsSlugMap.get(candle.workspaceId) ?? candle.workspaceId;
+  const dis = view.canApprove ? "" : " disabled";
+  const controlsHtml = `<div class="decide" data-candle-box data-ws="${escapeHtml(candle.workspaceId)}" data-key="${escapeHtml(candle.key)}">
+    <input type="text" name="note" placeholder="Write your ruling..." aria-label="Ruling note"${dis}>
+    <div class="decide-row">
+      <button type="button" class="act-btn" data-candle-action="answer"${dis}>Answer</button>
+      <button type="button" class="act-btn-quiet" data-candle-action="accept"${dis}>Accept</button>
+      <button type="button" class="act-btn-quiet" data-candle-action="out"${dis}>Put out</button>
+    </div>
+    ${view.canApprove ? "" : APPROVER_HINT}
+    <div class="status-msg" role="status" data-msg></div>
   </div>`;
   return renderAttentionCard({
     tone: candle.severity === "high" ? "bad" : "wait",
-    stateHtml: renderStateMark("lit"),
+    state: "lit",
+    stateLabel: candle.severity === "high" ? "Lit, high severity" : "Lit",
     subLabel: `${slug} · ${candle.key}`,
     title: candle.title,
-    note: `Severity: ${candle.severity}`,
+    body,
+    note: candle.severity === "high" ? undefined : `Severity: ${candle.severity}`,
     actionHtml: `<a class="act-btn-quiet" href="/v2/ui/w/${encodeURIComponent(slug)}?tab=candles">Workspace</a>`,
-    footSummary: canApprove ? "Decide (answer, accept, or put out)" : "Approver device required",
-    footBodyHtml: footHtml,
+    controlsHtml,
+    foldLabel: view.open === true ? undefined : view.canApprove ? "Decide: answer, accept, or put out" : "Approver device required",
   });
 }
 
-function renderApprovalAttention(
-  approval: ApprovalRecord,
-  wsSlugMap: ReadonlyMap<string, string>,
-  requirePasskey = false,
-  canApprove = true,
-): string {
-  const slug = wsSlugMap.get(approval.workspaceId) ?? approval.workspaceId;
+function renderApprovalAttention(approval: ApprovalRecord, view: AttentionViewOptions): string {
+  const slug = view.wsSlugMap.get(approval.workspaceId) ?? approval.workspaceId;
+  const requirePasskey = view.requirePasskey === true;
   const payloadSha = approval.payloadSha256 ?? "";
-  const dis = canApprove ? "" : " disabled";
+  const dis = view.canApprove ? "" : " disabled";
   const approveLabel = requirePasskey ? "Hold 1s to Approve with Passkey" : "Hold 1s to Approve";
-  const denyLabel = requirePasskey ? "Deny with Passkey" : "Deny";
+  const denyLabel = requirePasskey && view.canApprove ? "Deny with Passkey" : "Deny";
   const noteParts = [`Run ${approval.runId} · Djinn ${approval.djinnId}`];
-  if (approval.method !== undefined && approval.method !== null && approval.targetUrl !== undefined && approval.targetUrl !== null) {
-    noteParts.push(`${approval.method} ${approval.targetUrl}`);
-  }
   if (payloadSha.length > 0) {
     noteParts.push(`sha256:${payloadSha.slice(0, 12)}`);
   }
-  const noteHint = canApprove
-    ? ""
-    : `<div class="muted small">Approver device required (open /v2/ui on an approver device).</div>`;
-  const footHtml = `<div class="att-form" data-approval-box data-id="${escapeHtml(approval.id)}" data-ws="${escapeHtml(approval.workspaceId)}" data-payload-sha="${escapeHtml(payloadSha)}">
-    <input type="text" name="note" placeholder="Optional note for this decision..." aria-label="Approval note"${dis}>
-    <button type="button" class="act-btn-confirm" data-approval-decision="approved" data-hold-confirm="1000"${dis}><span class="hold-label">${renderIcon("ok", 14, "ico")}<span>${approveLabel}</span></span></button>
-    <button type="button" class="act-btn-danger" data-approval-decision="denied"${dis}>${denyLabel}</button>
-    ${noteHint}
-    <div class="status-msg" data-msg></div>
+  const target =
+    approval.method !== undefined && approval.method !== null && approval.targetUrl !== undefined && approval.targetUrl !== null
+      ? `${approval.method} ${approval.targetUrl}`
+      : undefined;
+  const controlsHtml = `<div class="decide" data-approval-box data-id="${escapeHtml(approval.id)}" data-ws="${escapeHtml(approval.workspaceId)}" data-payload-sha="${escapeHtml(payloadSha)}">
+    <div class="decide-row">
+      <button type="button" class="act-btn-confirm approve-btn-primary" data-approval-decision="approved" data-hold-confirm="1000"${dis}><span class="hold-label">${renderIcon("ok", 20, "ico")}<span>${approveLabel}</span></span></button>
+      <button type="button" class="act-btn-danger" data-approval-decision="denied">${denyLabel}</button>
+      <details class="note-fold"><summary class="act-btn-quiet">Add note</summary><input type="text" name="note" placeholder="Optional note for this decision..." aria-label="Approval note"></details>
+    </div>
+    ${view.canApprove ? "" : `<div class="muted small">Approve requires an approver device (you can still deny from this device).</div>`}
+    <div class="status-msg" role="status" data-msg></div>
   </div>`;
   return renderAttentionCard({
     tone: "wait",
-    stateHtml: renderStateMark("pending", "Approval"),
+    state: "pending",
+    stateLabel: "Approval",
     subLabel: `${slug} · ${approval.capability}`,
     title: approval.summary,
+    body: target,
     note: noteParts.join(" · "),
-    footSummary: !canApprove
-      ? "Approver device required"
-      : requirePasskey
-        ? "Approve or deny with Passkey"
-        : "Approve or deny capability",
-    footBodyHtml: footHtml,
+    controlsHtml,
+    foldLabel:
+      view.open === true
+        ? undefined
+        : !view.canApprove
+          ? "Approve on approver device, or deny here"
+          : requirePasskey
+            ? "Approve or deny with Passkey"
+            : "Approve or deny",
   });
 }
 
 function renderDjinnAttention(djinn: DashboardDjinnSummary, wsSlugMap: ReadonlyMap<string, string>): string {
   const slug = wsSlugMap.get(djinn.workspaceId) ?? djinn.workspaceId;
-  const footHtml = `<form class="att-form" data-djinn-steer-form data-target="${escapeHtml(djinn.id)}">
-    <input type="text" name="body" placeholder="Send steering instruction to ${escapeHtml(djinn.title)}..." aria-label="Steering message">
-    <button type="submit" class="act-btn">Steer Djinn</button>
-    <div class="status-msg" data-msg></div>
+  const controlsHtml = `<form class="decide" data-djinn-steer-form data-target="${escapeHtml(djinn.id)}">
+    <input type="text" name="body" placeholder="Tell this Djinn what to do next..." aria-label="Steering message for ${escapeHtml(djinn.title)}">
+    <div class="decide-row"><button type="submit" class="act-btn">Steer Djinn</button></div>
+    <div class="status-msg" role="status" data-msg></div>
   </form>`;
   return renderAttentionCard({
     tone: djinn.status === "blocked" ? "bad" : "wait",
-    stateHtml: renderStateMark(djinn.status),
+    state: djinn.status,
     subLabel: `${slug} · ${djinn.role}`,
     title: djinn.title,
     note: `Harness ${djinn.harness}${djinn.model === null ? "" : ` (${djinn.model})`} · ${plural(djinn.pendingMessages, "pending message", "pending messages")}`,
-    footSummary: "Steer this Djinn",
-    footBodyHtml: footHtml,
+    controlsHtml,
+    foldLabel: "Steer this Djinn",
   });
 }
 
@@ -402,7 +410,7 @@ function renderDjinnRosterCompact(
       if (d.model !== null && d.model.length > 0) subParts.push(d.model);
       const branchHtml =
         d.branchRef !== undefined && d.branchRef !== null && d.branchRef.length > 0
-          ? `<div class="dj-roster-meta mono small muted"><span>${renderIcon("branch", 12, "ico")} ${escapeHtml(d.branchRef)}${d.latestCommitSha !== undefined && d.latestCommitSha !== null && d.latestCommitSha.length > 0 ? ` · ${escapeHtml(d.latestCommitSha.slice(0, 8))}` : ""}</span></div>`
+          ? `<div class="dj-roster-meta mono small muted"><span>${renderIcon("branch", 16, "ico")} ${escapeHtml(d.branchRef)}${d.latestCommitSha !== undefined && d.latestCommitSha !== null && d.latestCommitSha.length > 0 ? ` · ${escapeHtml(d.latestCommitSha.slice(0, 8))}` : ""}</span></div>`
           : "";
       const summaryHtml =
         d.role === "task" && d.lastSummary !== undefined && d.lastSummary !== null && d.lastSummary.trim().length > 0
@@ -410,7 +418,7 @@ function renderDjinnRosterCompact(
           : "";
       return `<div class="dj-roster-item">
         <div class="dj-roster-top">
-          <span class="cell-entity">${renderIcon("djinn", 14, "ico")}<span>${escapeHtml(title)}</span></span>
+          <span class="cell-entity">${renderIcon("djinn", 18, "ico")}<span>${escapeHtml(title)}</span></span>
           ${renderStateMark(d.status)}
         </div>
         <div class="dj-roster-meta mono small muted">
@@ -427,7 +435,7 @@ function renderDjinnRosterCompact(
 
 function renderDjinnGuideFold(wsSlug: string): string {
   return `<details class="fold mt-10">
-    <summary><span>${renderIcon("djinn", 14, "ico")} Learn how Djinns work</span></summary>
+    <summary><span>${renderIcon("djinn", 16, "ico")} Learn how Djinns work</span></summary>
     <div class="fold-body small">
       <p class="mt-0"><strong>Master Djinn:</strong> One durable agent per workspace running on the Control Plane. Ask it about milestones, specs, DuckDB memory, Candles, or online workers.</p>
       <p><strong>Task Djinns:</strong> Ephemeral sandboxed agents spawned on a <code>darius/...</code> git branch when code edits or tests are needed. They commit outside the sandbox and never merge <code>main</code>.</p>
@@ -448,23 +456,23 @@ function renderDjinnComposerHtml(opts: {
     opts.showWorkspaceSelect === true && opts.workspaceOptionsHtml !== undefined
       ? `<div class="dj-composer-ws"><label class="sr-only" for="dj-target">Workspace</label><select id="dj-target" name="target">${opts.workspaceOptionsHtml}</select></div>`
       : "";
-  const placeholder = opts.placeholder ?? "Message Master Djinn... (Enter to send, Shift+Enter for new line)";
+  const placeholder = opts.placeholder ?? "Message Master Djinn...";
   return `<form class="dj-composer" data-djinn-steer-form${targetAttr}>
     ${wsPicker}
     <label class="sr-only" for="${escapeHtml(opts.textareaId)}">Message Master Djinn</label>
     <textarea id="${escapeHtml(opts.textareaId)}" class="dj-composer-input" name="body" rows="2" placeholder="${escapeHtml(placeholder)}"></textarea>
     <div class="dj-branch-row" data-branch-row hidden>
-      ${renderIcon("branch", 14, "ico")}
+      ${renderIcon("branch", 16, "ico")}
       <input type="text" class="dj-branch-input" name="branchRef" placeholder="Optional branch ref (for example darius/fix-auth)" aria-label="Optional git branch">
-      <button type="button" class="tool-btn" data-clear-branch title="Remove branch" aria-label="Remove branch">${renderIcon("close", 13, "ico")}</button>
+      <button type="button" class="tool-btn" data-clear-branch title="Remove branch" aria-label="Remove branch">${renderIcon("close", 16, "ico")}</button>
     </div>
     <div class="dj-composer-bar">
       <div class="dj-composer-tools">
-        <button type="button" class="dj-pill-btn" data-toggle-branch>${renderIcon("branch", 13, "ico")}<span>Branch</span></button>
-        <span class="dj-composer-hint muted small hide-mobile">Enter to send</span>
+        <button type="button" class="dj-pill-btn" data-toggle-branch>${renderIcon("branch", 16, "ico")}<span>Branch</span></button>
+        <span class="dj-composer-hint muted small hide-mobile">Enter to send, Shift+Enter for a new line</span>
       </div>
       <div class="dj-composer-submit">
-        <span class="status-msg dj-inline-msg" data-msg></span>
+        <span class="status-msg dj-inline-msg" role="status" data-msg></span>
         <button type="submit" class="act-btn">Send</button>
       </div>
     </div>
@@ -492,10 +500,10 @@ function renderDjinnTable(
           : "";
       return `<tr>
         <td class="cell-primary">
-          <div class="cell-entity">${renderIcon("djinn", 15, "ico")}<a href="/v2/ui/w/${encodeURIComponent(slug)}?tab=djinns">${escapeHtml(displayTitle)}</a></div>
+          <div class="cell-entity">${renderIcon("djinn", 18, "ico")}<a href="/v2/ui/w/${encodeURIComponent(slug)}?tab=djinns">${escapeHtml(displayTitle)}</a></div>
           <div class="mono muted small">${escapeHtml(d.role)} · ${escapeHtml(slug)}${escapeHtml(branchLine)}</div>
         </td>
-        <td data-label="State">${renderStateMark(d.status)}</td>
+        <td data-label="State" class="cell-state">${renderStateMark(d.status)}</td>
         <td data-label="Runtime" class="mono small">${escapeHtml(d.harness)}${d.model === null ? "" : ` / ${escapeHtml(d.model)}`}</td>
         <td data-label="Mailbox" class="mono small">${String(d.pendingMessages)}</td>
         <td data-label="Today" class="mono small">$${d.spendTodayUsd.toFixed(2)}</td>
@@ -640,7 +648,7 @@ function renderWorkspaceAdoptControls(opts: FleetDashboardRenderOptions): string
           <div><span class="badge-tag">From link</span> <strong class="mono">${escapeHtml(slug)}</strong> <span class="muted small">${workerNote}</span></div>
           <button type="button" class="act-btn" data-ws-adopt-btn data-slug="${escapeHtml(slug)}" data-display-name="${escapeHtml(slug)}"${actionDisabled}>Adopt${passkeySuffix}</button>
         </div>
-        <div class="msg" data-msg></div>
+        <div class="status-msg" role="status" data-msg></div>
       </div>`;
     }
   }
@@ -671,7 +679,7 @@ function renderWorkspaceAdoptControls(opts: FleetDashboardRenderOptions): string
           <div class="ws-adopt-body">
             ${filterHtml}
             <div class="ws-adopt-list">${repoRowsHtml}</div>
-            <div class="msg" data-ws-adopt-msg></div>
+            <div class="status-msg" role="status" data-ws-adopt-msg></div>
           </div>
         </details>`;
 
@@ -689,7 +697,7 @@ function renderWorkspaceAdoptControls(opts: FleetDashboardRenderOptions): string
       </div>
       <div class="ws-create-actions">
         <button type="submit" class="act-btn"${actionDisabled}>Create workspace${passkeySuffix}</button>
-        <span class="msg" data-msg></span>
+        <span class="status-msg" role="status" data-msg></span>
       </div>
     </form>
   </details>`;
@@ -742,9 +750,10 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
 
   const requirePasskey = opts.passkeyState?.requirePasskeyForApprove === true;
   const canApprove = opts.passkeyState?.canStepUp !== false;
+  const attentionView: AttentionViewOptions = { wsSlugMap, canApprove, requirePasskey };
   const attentionCards: string[] = [
-    ...opts.snapshot.litCandles.map((c) => renderCandleAttention(c, wsSlugMap, canApprove)),
-    ...pendingApprovals.map((a) => renderApprovalAttention(a, wsSlugMap, requirePasskey, canApprove)),
+    ...opts.snapshot.litCandles.map((c) => renderCandleAttention(c, attentionView)),
+    ...pendingApprovals.map((a) => renderApprovalAttention(a, attentionView)),
     ...waitingDjinns.map((d) => renderDjinnAttention(d, wsSlugMap)),
   ];
 
@@ -788,7 +797,7 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
 
   const workspacesPanel = `<section class="panel">
     <div class="panel-head">
-      <h2 class="panel-title">${renderIcon("workspace", 15, "ico")}Workspaces</h2>
+      <h2 class="panel-title">${renderIcon("workspace", 18, "ico")}Workspaces</h2>
       <span class="panel-count">${String(opts.workspaces.length)} synced</span>
     </div>
     ${
@@ -801,7 +810,7 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
 
   const djinnsPanel = `<section class="panel">
     <div class="panel-head">
-      <h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Djinns</h2>
+      <h2 class="panel-title">${renderIcon("djinn", 18, "ico")}Djinns</h2>
       <a class="act-btn-quiet" href="/v2/ui/djinns">Open desk</a>
     </div>
     ${renderDjinnTable(opts.snapshot.djinns, wsSlugMap, buildWorkspaceNameMap(opts.workspaces))}
@@ -814,7 +823,7 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
       : `<div class="tbl-wrap"><table class="tbl"><tbody>${opts.workers
           .map(
             (w) => `<tr>
-              <td><div class="cell-entity">${renderIcon("machine", 14, "ico")}${escapeHtml(w.name)}</div><div class="mono muted small">${escapeHtml(w.drivers.join(", "))}</div></td>
+              <td><div class="cell-entity">${renderIcon("machine", 18, "ico")}${escapeHtml(w.name)}</div><div class="mono muted small">${escapeHtml(w.drivers.join(", "))}</div></td>
               <td>${renderStateMark(w.status)}</td>
               <td>${renderRelTime(w.lastHeartbeatAt)}</td>
             </tr>`,
@@ -823,7 +832,7 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
 
   const workersRail = `<section class="panel">
     <div class="panel-head">
-      <h2 class="panel-title">${renderIcon("machine", 15, "ico")}Machine Workers</h2>
+      <h2 class="panel-title">${renderIcon("machine", 18, "ico")}Machine Workers</h2>
       <a class="act-btn-quiet" href="/v2/ui/workers">All</a>
     </div>
     ${workerRows}
@@ -866,7 +875,7 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
 
   const modelsRail = `<section class="panel">
     <div class="panel-head">
-      <h2 class="panel-title">${renderIcon("model", 15, "ico")}Fleet State &amp; Models</h2>
+      <h2 class="panel-title">${renderIcon("model", 18, "ico")}Fleet State &amp; Models</h2>
       <a class="act-btn" href="/v2/ui/settings/models">Configure</a>
     </div>
     ${globalFacts}
@@ -875,10 +884,10 @@ export function renderFleetDashboardHtml(opts: FleetDashboardRenderOptions): str
   const mainHtml = `
     ${renderPageHead({
       title: "Overview",
-      iconHtml: renderIcon("overview", 24, "page-title-ico"),
+      iconHtml: renderIcon("overview", 28, "page-title-ico"),
       metaHtml: `<span>Global Control Plane</span><span>Central scheduler</span>`,
       headlineHtml,
-      actionHtml: `<button type="button" class="act-btn hide-mobile" data-open-finder>${renderIcon("search", 14, "ico")}Find milestone</button>`,
+      actionHtml: `<button type="button" class="act-btn hide-mobile" data-open-finder>${renderIcon("search", 16, "ico")}Find milestone</button>`,
     })}
     ${needsYouSection}
     ${renderSectHead("Fleet", "workspace")}
@@ -952,7 +961,7 @@ function renderDjinnThreadHtml(
                 : `<div class="dj-turn-body">${escapeHtml(item.body)}</div>`;
             return `<article class="dj-turn ${roleClass}">
               <div class="dj-turn-head">
-                <span class="dj-turn-role">${isOp ? "" : renderIcon("djinn", 13, "ico")}${escapeHtml(roleLabel)}</span>
+                <span class="dj-turn-role">${isOp ? "" : renderIcon("djinn", 16, "ico")}${escapeHtml(roleLabel)}</span>
                 <span class="dj-turn-time small muted">${renderRelTime(item.createdAt)}</span>
               </div>
               ${bodyHtml}
@@ -984,7 +993,9 @@ export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
   const tabLink = (id: WorkspaceTab, label: string, badgeHtml = ""): string => {
     const on = tab === id ? " on" : "";
     const href = id === "overview" ? `/v2/ui/w/${encodeURIComponent(ws.slug)}` : `/v2/ui/w/${encodeURIComponent(ws.slug)}?tab=${id}`;
-    return `<a class="st-tab${on}" href="${href}">${escapeHtml(label)}${badgeHtml}</a>`;
+    const cur = tab === id ? ` aria-current="page"` : "";
+    const mark = tab === id ? `<i class="st-mark" aria-hidden="true"></i>` : "";
+    return `<a class="st-tab${on}" href="${href}"${cur}>${mark}<span class="st-label">${escapeHtml(label)}</span>${badgeHtml}</a>`;
   };
 
   const tabsHtml = `<nav class="st-tabs" aria-label="Workspace views">
@@ -999,9 +1010,10 @@ export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
   if (tab === "overview") {
     const requirePasskey = opts.passkeyState?.requirePasskeyForApprove === true;
     const canApprove = opts.passkeyState?.canStepUp !== false;
+    const attentionView: AttentionViewOptions = { wsSlugMap, canApprove, requirePasskey };
     const attention = [
-      ...wsCandles.map((c) => renderCandleAttention(c, wsSlugMap, canApprove)),
-      ...wsApprovals.map((a) => renderApprovalAttention(a, wsSlugMap, requirePasskey, canApprove)),
+      ...wsCandles.map((c) => renderCandleAttention(c, attentionView)),
+      ...wsApprovals.map((a) => renderApprovalAttention(a, attentionView)),
       ...waitingDjinns.map((d) => renderDjinnAttention(d, wsSlugMap)),
     ];
     const needsHtml =
@@ -1017,18 +1029,18 @@ export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
       masterDjinn === null
         ? `<section class="panel">
             <div class="panel-head">
-              <h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Master Djinn</h2>
+              <h2 class="panel-title">${renderIcon("djinn", 18, "ico")}Master Djinn</h2>
               <span class="panel-count">Not woken yet</span>
             </div>
             <p class="small muted mt-0">No Djinn has woken in ${escapeHtml(ws.displayName)} yet. Wake its Master Djinn to inspect milestones, query memory, manage Candles, or hand off branch work.</p>
             <div class="btn-group">
-              <a class="act-btn" href="${djinnTabHref}">${renderIcon("djinn", 14, "ico")}Create your first Djinn</a>
+              <a class="act-btn" href="${djinnTabHref}">${renderIcon("djinn", 16, "ico")}Create your first Djinn</a>
             </div>
             ${renderDjinnGuideFold(ws.slug)}
           </section>`
         : `<section class="panel">
             <div class="panel-head">
-              <h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Master Djinn</h2>
+              <h2 class="panel-title">${renderIcon("djinn", 18, "ico")}Master Djinn</h2>
               <div class="dj-head-right">${renderStateMark(masterDjinn.status)}<a class="act-btn" href="${djinnTabHref}">Open chat</a></div>
             </div>
             ${
@@ -1043,7 +1055,7 @@ export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
 
     const recentMs = `<section class="panel">
       <div class="panel-head">
-        <h2 class="panel-title">${renderIcon("milestone", 15, "ico")}Last worked on</h2>
+        <h2 class="panel-title">${renderIcon("milestone", 18, "ico")}Last worked on</h2>
         <a class="act-btn-quiet" href="/v2/ui/w/${encodeURIComponent(ws.slug)}?tab=milestones">All ${String(opts.finder.total)}</a>
       </div>
       ${renderMilestoneListRows(ws.slug, opts.finder.lastWorkedOn, opts.milestoneProgress)}
@@ -1051,14 +1063,14 @@ export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
 
     const newestMs = `<section class="panel">
       <div class="panel-head">
-        <h2 class="panel-title">${renderIcon("milestone", 15, "ico")}Newest</h2>
+        <h2 class="panel-title">${renderIcon("milestone", 18, "ico")}Newest</h2>
         <button type="button" class="act-btn-quiet" data-open-finder>Search (/)</button>
       </div>
       ${renderMilestoneListRows(ws.slug, opts.finder.newest, opts.milestoneProgress, true)}
     </section>`;
 
     const wsFacts = `<section class="panel">
-      <div class="panel-head"><h2 class="panel-title">${renderIcon("workspace", 15, "ico")}Workspace Facts</h2></div>
+      <div class="panel-head"><h2 class="panel-title">${renderIcon("workspace", 18, "ico")}Workspace Facts</h2></div>
       ${renderFactsTable([
         { label: "Slug", valueHtml: `<span class="mono">${escapeHtml(ws.slug)}</span>` },
         { label: "Default isolation", valueHtml: `<span class="mono">${escapeHtml(ws.defaultIsolation)}</span>` },
@@ -1107,7 +1119,7 @@ export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
       <div class="board-col">
         <section class="panel dj-chat-panel">
           <div class="panel-head">
-            <h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Master Djinn</h2>
+            <h2 class="panel-title">${renderIcon("djinn", 18, "ico")}Master Djinn</h2>
             <div class="dj-head-right">${masterDjinn !== null ? renderStateMark(masterDjinn.status) : `<span class="panel-count">Not woken yet</span>`}</div>
           </div>
           ${renderDjinnThreadHtml(opts.masterThread, ws.slug, { tall: true, workspaceName: ws.displayName })}
@@ -1117,21 +1129,21 @@ export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
       <div class="board-col">
         <section class="panel">
           <div class="panel-head">
-            <h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Workspace Djinns</h2>
+            <h2 class="panel-title">${renderIcon("djinn", 18, "ico")}Workspace Djinns</h2>
             <span class="panel-count">${String(wsDjinns.length)}</span>
           </div>
           ${renderDjinnRosterCompact(wsDjinns, ws.slug, wsNameMap)}
         </section>
         <section class="panel">
           <details class="fold dj-rail-fold">
-            <summary><span>${renderIcon("branch", 14, "ico")} Hand off a git branch to a Task Djinn</span></summary>
+            <summary><span>${renderIcon("branch", 16, "ico")} Hand off a git branch to a Task Djinn</span></summary>
             <div class="fold-body">
               <form class="form-grid" data-handoff-form data-ws="${escapeHtml(ws.slug)}">
                 <div class="field"><label>Task title</label><input type="text" name="title" placeholder="Finish API tests"></div>
                 <div class="field"><label>Branch ref</label><input type="text" name="branchRef" placeholder="darius/api-tests"></div>
                 <div class="field"><label>Instructions</label><input type="text" name="note" placeholder="Run full check and report back"></div>
                 <button type="submit" class="act-btn">Spawn Task Djinn</button>
-                <div class="status-msg" data-msg></div>
+                <div class="status-msg" role="status" data-msg></div>
               </form>
             </div>
           </details>
@@ -1142,7 +1154,9 @@ export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
     bodyHtml =
       wsCandles.length === 0
         ? renderEmptyState("candle", "No lit Candles in this workspace. Everything is quiet.")
-        : `<div class="att-list">${wsCandles.map((c) => renderCandleAttention(c, wsSlugMap)).join("")}</div>`;
+        : `<div class="att-list">${wsCandles
+            .map((c) => renderCandleAttention(c, { wsSlugMap, canApprove: opts.passkeyState?.canStepUp !== false, open: true }))
+            .join("")}</div>`;
   } else {
     bodyHtml = renderMemoryExplorerPanel(opts.workspaces, ws.id);
   }
@@ -1160,7 +1174,7 @@ export function renderWorkspaceHtml(opts: WorkspacePageRenderOptions): string {
       iconHtml: renderWorkspaceBadge(ws),
       metaHtml: `<span class="mono">${escapeHtml(ws.slug)}</span><span>Isolation: ${escapeHtml(ws.defaultIsolation)}</span>`,
       headlineHtml,
-      actionHtml: `<button type="button" class="act-btn hide-mobile" data-open-finder>${renderIcon("search", 14, "ico")}Find milestone (/)</button>`,
+      actionHtml: `<button type="button" class="act-btn hide-mobile" data-open-finder>${renderIcon("search", 16, "ico")}Find milestone (/)</button>`,
     })}
     ${tabsHtml}
     ${bodyHtml}
@@ -1233,7 +1247,7 @@ export function renderMilestoneDetailHtml(opts: MilestoneDetailRenderOptions): s
                 : "";
             return `<details class="fold">
               <summary>
-                <span class="cell-entity">${renderStateMark(item.spec.status, "")}<span>${escapeHtml(item.spec.title)}</span></span>
+                <span class="cell-entity">${renderStateMark(item.spec.status === "pending" ? "not_started" : item.spec.status, "")}<span>${escapeHtml(item.spec.title)}</span></span>
                 ${renderProgressBar(specDone, item.checks.length)}
               </summary>
               <div class="fold-body">${checksHtml}${depsHtml}${bodyMdHtml}</div>
@@ -1245,7 +1259,7 @@ export function renderMilestoneDetailHtml(opts: MilestoneDetailRenderOptions): s
     ms.readmeMd.trim().length === 0
       ? ""
       : `${renderSectHead("Milestone README", "overview")}<details class="fold" open>
-          <summary><span>README.md</span><span class="muted small">Safe AST Markdown</span></summary>
+          <summary><span>README.md</span></summary>
           <div class="fold-body">${renderMarkdown(ms.readmeMd)}</div>
         </details>`;
 
@@ -1282,8 +1296,8 @@ export function renderMilestoneDetailHtml(opts: MilestoneDetailRenderOptions): s
         <span class="mono">M${String(ms.number)}</span>
       </div>
       <div class="page-head-row">
-        <div class="page-title-wrap">${renderIcon("milestone", 24, "page-title-ico")}<h1 class="page-title">${escapeHtml(ms.title)}</h1></div>
-        <button type="button" class="act-btn hide-mobile" data-open-finder>${renderIcon("search", 14, "ico")}Switch milestone (/)</button>
+        <div class="page-title-wrap"><span class="page-seal" aria-hidden="true">${renderIcon("milestone", 28, "page-title-ico")}</span><h1 class="page-title">${escapeHtml(ms.title)}</h1></div>
+        <button type="button" class="act-btn hide-mobile" data-open-finder>${renderIcon("search", 16, "ico")}Switch milestone (/)</button>
       </div>
     </header>
     ${summaryCard}
@@ -1324,7 +1338,7 @@ export function renderDjinnsPageHtml(opts: DjinnsPageRenderOptions): string {
   const mainHtml = `
     ${renderPageHead({
       title: "Djinns",
-      iconHtml: renderIcon("djinn", 24, "page-title-ico"),
+      iconHtml: renderIcon("djinn", 28, "page-title-ico"),
       headlineHtml:
         opts.snapshot.djinns.length === 0
           ? `No durable Djinns have woken yet. <span class="quiet-tail">Pick any workspace below and send a message to wake your first Master Djinn.</span>`
@@ -1334,7 +1348,7 @@ export function renderDjinnsPageHtml(opts: DjinnsPageRenderOptions): string {
       <div class="board-col">
         <section class="panel dj-chat-panel">
           <div class="panel-head">
-            <h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Master Djinn Chat</h2>
+            <h2 class="panel-title">${renderIcon("djinn", 18, "ico")}Master Djinn Chat</h2>
             <span class="panel-count">${escapeHtml(selectedWs?.displayName ?? "Select workspace")}</span>
           </div>
           ${renderDjinnThreadHtml(opts.masterThread, selectedSlug, { tall: true, workspaceName: selectedWs?.displayName ?? selectedSlug })}
@@ -1346,13 +1360,13 @@ export function renderDjinnsPageHtml(opts: DjinnsPageRenderOptions): string {
           })}
         </section>
         <section class="panel">
-          <div class="panel-head"><h2 class="panel-title">${renderIcon("djinn", 15, "ico")}Active &amp; Idle Djinns</h2></div>
+          <div class="panel-head"><h2 class="panel-title">${renderIcon("djinn", 18, "ico")}Active &amp; Idle Djinns</h2></div>
           ${renderDjinnTable(opts.snapshot.djinns, wsSlugMap, wsNameMap)}
         </section>
       </div>
       <div class="board-col">
         <section class="panel">
-          <div class="panel-head"><h2 class="panel-title">${renderIcon("branch", 15, "ico")}Branch Handoff</h2></div>
+          <div class="panel-head"><h2 class="panel-title">${renderIcon("branch", 18, "ico")}Branch Handoff</h2></div>
           <p class="small muted mt-0">Spawn an isolated Task Djinn on a non-main <code>darius/...</code> branch on an online machine worker.</p>
           <form class="form-grid" data-handoff-form>
             <div class="field"><label for="ho-ws">Workspace</label><select id="ho-ws" name="workspace">${wsOptions}</select></div>
@@ -1360,11 +1374,11 @@ export function renderDjinnsPageHtml(opts: DjinnsPageRenderOptions): string {
             <div class="field"><label for="ho-branch">Branch ref</label><input id="ho-branch" type="text" name="branchRef" placeholder="darius/verify-parity"></div>
             <div class="field"><label for="ho-note">Instructions</label><input id="ho-note" type="text" name="note" placeholder="Run tests and open Candle if blocked"></div>
             <button type="submit" class="act-btn">Spawn Task Djinn</button>
-            <div class="status-msg" data-msg></div>
+            <div class="status-msg" role="status" data-msg></div>
           </form>
         </section>
         <section class="panel">
-          <div class="panel-head"><h2 class="panel-title">${renderIcon("djinn", 15, "ico")}How Djinns Work</h2></div>
+          <div class="panel-head"><h2 class="panel-title">${renderIcon("djinn", 18, "ico")}How Djinns Work</h2></div>
           ${renderDjinnGuideFold(selectedSlug || "darius")}
         </section>
       </div>
@@ -1397,8 +1411,8 @@ export function renderWorkersPageHtml(opts: WorkersPageRenderOptions): string {
           <tbody>${opts.workers
             .map(
               (w) => `<tr>
-                <td class="cell-primary"><div class="cell-entity">${renderIcon("machine", 15, "ico")}${escapeHtml(w.name)}</div></td>
-                <td data-label="Status">${renderStateMark(w.status)}</td>
+                <td class="cell-primary"><div class="cell-entity">${renderIcon("machine", 18, "ico")}${escapeHtml(w.name)}</div></td>
+                <td data-label="Status" class="cell-state">${renderStateMark(w.status)}</td>
                 <td data-label="Drivers" class="mono small">${escapeHtml(w.drivers.join(", "))}</td>
                 <td data-label="Repos" class="mono small">${renderWorkerReposCell(w.repos)}</td>
                 <td data-label="Protocol" class="mono small">v${String(w.protocolVersion)}</td>
@@ -1420,7 +1434,7 @@ export function renderWorkersPageHtml(opts: WorkersPageRenderOptions): string {
               return `<tr>
                 <td class="cell-primary"><div class="ms-title">${escapeHtml(j.title)}</div><div class="mono muted small">${escapeHtml(j.slug)} · ${escapeHtml(j.triggerKind)}</div></td>
                 <td data-label="Workspace" class="mono small">${escapeHtml(slug)}</td>
-                <td data-label="State">${renderStateMark(st)}</td>
+                <td data-label="State" class="cell-state">${renderStateMark(st)}</td>
                 <td data-label="Schedule" class="mono small">${escapeHtml(j.scheduleCron ?? j.triggerKind)}</td>
                 <td data-label="Failures" class="mono small">${String(j.consecutiveSameFailures)}</td>
                 <td data-label="Next due">${renderRelTime(j.nextDueAt)}</td>
@@ -1432,7 +1446,7 @@ export function renderWorkersPageHtml(opts: WorkersPageRenderOptions): string {
   const mainHtml = `
     ${renderPageHead({
       title: "Workers & Jobs",
-      iconHtml: renderIcon("machine", 24, "page-title-ico"),
+      iconHtml: renderIcon("machine", 28, "page-title-ico"),
       headlineHtml: `${plural(onlineCount, "machine worker", "machine workers")} online. <span class="quiet-tail">Central single-dispatch scheduler holds ${String(activeJobs)}/${String(opts.jobs.length)} v2 jobs with idempotent per-slot deduplication.</span>`,
     })}
     ${renderSectHead("Machine Workers", "machine")}
@@ -1508,7 +1522,7 @@ function renderPasskeysPanel(state?: PasskeyUiState): string {
                 ? `<button type="button" class="act-btn-quiet" disabled title="Enroll a replacement passkey before revoking your last passkey">Last key</button>`
                 : `<button type="button" class="act-btn-danger" data-revoke-passkey data-id="${escapeHtml(cred.id)}" data-label="${escapeHtml(cred.label)}">Revoke</button>`;
               return `<tr>
-                <td class="cell-primary"><div class="cell-entity">${renderIcon("lock", 14, "ico")}${escapeHtml(cred.label)}</div></td>
+                <td class="cell-primary"><div class="cell-entity">${renderIcon("lock", 18, "ico")}${escapeHtml(cred.label)}</div></td>
                 <td data-label="Alg" class="mono small">${escapeHtml(cred.algorithm)}</td>
                 <td data-label="Credential" class="mono small muted" title="${escapeHtml(cred.id)}">${escapeHtml(shortId)}</td>
                 <td data-label="Uses" class="mono small">${String(cred.signCount)}</td>
@@ -1528,7 +1542,7 @@ function renderPasskeysPanel(state?: PasskeyUiState): string {
 
   return `<section class="panel" id="passkeys" data-passkeys-panel>
     <div class="panel-head">
-      <h2 class="panel-title">${renderIcon("lock", 15, "ico")}Passkeys &amp; Approval Step-Up</h2>
+      <h2 class="panel-title">${renderIcon("lock", 18, "ico")}Passkeys &amp; Approval Step-Up</h2>
       <span class="panel-count">${escapeHtml(plural(credentials.length, "passkey", "passkeys"))}</span>
     </div>
     ${factsHtml}
@@ -1539,7 +1553,7 @@ function renderPasskeysPanel(state?: PasskeyUiState): string {
       ${bootstrapField}
       <button type="submit" class="act-btn" id="pk-enroll-btn"${canStepUp ? "" : " disabled"}>${enrollLabel}</button>
     </form>
-    <div class="status-msg" id="pk-msg"></div>
+    <div class="status-msg" role="status" id="pk-msg"></div>
   </section>`;
 }
 
@@ -1613,14 +1627,14 @@ export function renderModelsKeysPageHtml(opts: ModelsKeysPageRenderOptions): str
   const mainHtml = `
     ${renderPageHead({
       title: "Models & Keys",
-      iconHtml: renderIcon("model", 24, "page-title-ico"),
+      iconHtml: renderIcon("model", 28, "page-title-ico"),
       headlineHtml: `${plural(opts.keys.length, "encrypted provider key", "encrypted provider keys")} and ${plural(opts.overrides.length, "trusted model override", "trusted model overrides")} stored globally on the Control Plane. <span class="quiet-tail">Secrets never leave the server vault.</span>`,
     })}
     ${nonApproverBanner}
     <div class="board">
       <div class="board-col">
         <section class="panel">
-          <div class="panel-head"><h2 class="panel-title">${renderIcon("model", 15, "ico")}Trusted Model Overrides</h2></div>
+          <div class="panel-head"><h2 class="panel-title">${renderIcon("model", 18, "ico")}Trusted Model Overrides</h2></div>
           ${overridesTable}
           <form id="override-form" class="form-grid mt-14">
             <div class="field"><label for="ov-from">From model or tier</label><input id="ov-from" type="text" value="${escapeHtml(prefillFrom)}" placeholder="balanced, fast, deep, sonnet"></div>
@@ -1628,13 +1642,13 @@ export function renderModelsKeysPageHtml(opts: ModelsKeysPageRenderOptions): str
             <div class="field"><label for="ov-scope">Scope</label><select id="ov-scope">${ovScopeOptions}</select></div>
             <button type="submit" class="act-btn"${approveDisabled}>Approve Override</button>
           </form>
-          <div class="status-msg" id="ov-msg"></div>
+          <div class="status-msg" role="status" id="ov-msg"></div>
         </section>
 
         <section class="panel">
           <div class="panel-head">
-            <h2 class="panel-title">${renderIcon("refresh", 15, "ico")}Live Provider Catalog</h2>
-            <button type="button" class="act-btn-quiet" id="refresh-models-btn">${renderIcon("refresh", 13, "ico")}Refresh live</button>
+            <h2 class="panel-title">${renderIcon("refresh", 18, "ico")}Live Provider Catalog</h2>
+            <button type="button" class="act-btn-quiet" id="refresh-models-btn">${renderIcon("refresh", 16, "ico")}Refresh live</button>
           </div>
           <div id="live-models-box"><div class="muted small">Loading live models from configured provider APIs...</div></div>
         </section>
@@ -1644,7 +1658,7 @@ export function renderModelsKeysPageHtml(opts: ModelsKeysPageRenderOptions): str
         ${renderPasskeysPanel(opts.passkeyState)}
 
         <section class="panel">
-          <div class="panel-head"><h2 class="panel-title">${renderIcon("key", 15, "ico")}Vaulted API Keys</h2></div>
+          <div class="panel-head"><h2 class="panel-title">${renderIcon("key", 24, "ico")}Vaulted API Keys</h2></div>
           ${keysTable}
           <div class="form-grid mt-14">
             <div class="field">
@@ -1663,23 +1677,23 @@ export function renderModelsKeysPageHtml(opts: ModelsKeysPageRenderOptions): str
             <div class="field"><label for="key-secret">API key or token (write-only)</label><input id="key-secret" type="password" autocomplete="off" placeholder="Paste key or Bearer/Basic token (cleared on save)"></div>
             <button type="button" class="act-btn" id="save-key-btn"${approveDisabled}>Store Encrypted Key</button>
           </div>
-          <div class="status-msg" id="key-msg"></div>
+          <div class="status-msg" role="status" id="key-msg"></div>
         </section>
 
         <section class="panel">
-          <div class="panel-head"><h2 class="panel-title">${renderIcon("lock", 15, "ico")}Paired Device Tokens</h2></div>
+          <div class="panel-head"><h2 class="panel-title">${renderIcon("lock", 18, "ico")}Paired Device Tokens</h2></div>
           ${renderPairedTokensTable(opts.tokens ?? [], wsSlugMap, approveDisabled === "")}
-          <div class="status-msg" id="tok-msg"></div>
+          <div class="status-msg" role="status" id="tok-msg"></div>
         </section>
 
         <section class="panel">
-          <div class="panel-head"><h2 class="panel-title">${renderIcon("search", 15, "ico")}Test Model Resolution</h2></div>
+          <div class="panel-head"><h2 class="panel-title">${renderIcon("search", 18, "ico")}Test Model Resolution</h2></div>
           <form id="resolve-form" class="form-grid">
             <div class="field"><label for="res-requested">Requested model or tier</label><input id="res-requested" type="text" value="sonnet" placeholder="sonnet, balanced, fast"></div>
             <div class="field"><label for="res-ws">Workspace</label><select id="res-ws">${wsOptions}</select></div>
             <button type="submit" class="act-btn-quiet">Test (dry-run)</button>
           </form>
-          <div class="status-msg" id="res-msg"></div>
+          <div class="status-msg" role="status" id="res-msg"></div>
         </section>
       </div>
     </div>
@@ -1713,7 +1727,7 @@ function renderMemoryExplorerPanel(
 
   return `<section class="panel">
     <div class="panel-head">
-      <h2 class="panel-title">${renderIcon("memory", 15, "ico")}Read-Only Workspace SQL Explorer</h2>
+      <h2 class="panel-title">${renderIcon("memory", 18, "ico")}Read-Only Workspace SQL Explorer</h2>
       <span class="panel-count">Two-zone provenance enforced</span>
     </div>
     <div class="chip-row">
@@ -1735,7 +1749,7 @@ function renderMemoryExplorerPanel(
         <button type="submit" class="act-btn">Run Read-Only Query</button>
       </div>
     </form>
-    <div class="status-msg" id="memory-msg"></div>
+    <div class="status-msg" role="status" id="memory-msg"></div>
     <div class="prov-bar mt-10" id="memory-prov"><span>Select a preset or run a query to inspect two-zone provenance.</span></div>
     <div id="memory-results"></div>
   </section>`;
@@ -1746,7 +1760,7 @@ export function renderMemoryPageHtml(opts: MemoryPageRenderOptions): string {
   const mainHtml = `
     ${renderPageHead({
       title: "Memory",
-      iconHtml: renderIcon("memory", 24, "page-title-ico"),
+      iconHtml: renderIcon("memory", 28, "page-title-ico"),
       headlineHtml: `Query workspace event history with read-only SQL. <span class="quiet-tail">Every returned row carries a trusted or untrusted provenance tag.</span>`,
     })}
     ${renderMemoryExplorerPanel(opts.workspaces, opts.defaultWorkspaceId ?? null)}
@@ -1788,11 +1802,11 @@ function renderPairedTokensTable(
       const actionHtml =
         !isRevoked && !isExpired
           ? `<button type="button" class="act-btn-danger" data-revoke-token="${escapeHtml(t.id)}" data-token-label="${escapeHtml(t.label)}" data-token-ws="${escapeHtml(t.workspaceId ?? "")}" data-hold-confirm="1000"${canRevoke ? "" : " disabled"}><span class="hold-label"><span>Hold 1s to Revoke</span></span></button>`
-          : `<span class="muted small">-</span>`;
+          : "";
       return `<tr>
         <td class="cell-primary"><div class="mono">${escapeHtml(t.label)}</div><div class="muted small mono">${escapeHtml(t.id)}</div></td>
         <td data-label="Scope" class="mono small">${escapeHtml(t.scope)} (${escapeHtml(scopeWs)})</td>
-        <td data-label="Status">${statusHtml}</td>
+        <td data-label="Status" class="cell-state">${statusHtml}</td>
         <td data-label="Expires">${expiryHtml}</td>
         <td class="cell-actions">${actionHtml}</td>
       </tr>`;
@@ -1871,6 +1885,9 @@ function renderHandoffCard(
     );
   }
 
+  if (isPending) {
+    facts.push({ label: "Expires", valueHtml: renderRelTime(handoff.expiresAt) });
+  }
   if (!isPending && handoff.resolvedBy !== null) {
     facts.push({ label: "Resolved by", valueHtml: `<span class="mono small">${escapeHtml(handoff.resolvedBy)}</span>` });
   }
@@ -1900,7 +1917,7 @@ function renderHandoffCard(
     : isDone
       ? "Device Paired"
       : "Pair Device & Issue Token";
-  const titleIcon = isDone ? renderIcon("ok", 18, "ico") : renderIcon(isStoreKey ? "key" : "lock", 18, "ico");
+  const titleIcon = isDone ? renderIcon("ok", 24, "ico") : renderIcon(isStoreKey ? "key" : "lock", 24, "ico");
   const replaceWarn =
     isPending && isStoreKey && existingCollision
       ? `<div class="ws-banner-warn mb-14">A credential for <code>${escapeHtml(provider)}/${escapeHtml(label)}</code> already exists in this scope. Approving replaces its secret.</div>`
@@ -1912,7 +1929,7 @@ function renderHandoffCard(
     : `Hold 1s to Pair Device${passkeySuffix}`;
   const inboxVerifyInput =
     isPending && !fromDirectLink
-      ? `<div class="field mb-14"><label for="hv-${escapeHtml(handoff.id)}">Enter 6-character terminal verify code</label><input id="hv-${escapeHtml(handoff.id)}" type="text" name="verifyCode" autocomplete="off" maxlength="10" placeholder="e.g. K7M-4P2"${actionDisabled}></div>`
+      ? `<div class="field mb-14"><label for="hv-${escapeHtml(handoff.id)}">Verify code (6 characters)</label><input id="hv-${escapeHtml(handoff.id)}" class="code-input" type="text" name="verifyCode" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="10" placeholder="Code from your terminal"${actionDisabled}></div>`
       : "";
   const boxVerifyAttr = fromDirectLink
     ? ` data-code="${escapeHtml(handoff.verifyCode)}"`
@@ -1922,11 +1939,11 @@ function renderHandoffCard(
     ? `<div class="mt-14" data-handoff-box data-id="${escapeHtml(handoff.id)}" data-kind="${escapeHtml(handoff.kind)}" data-ws="${escapeHtml(handoff.workspaceId ?? "")}"${boxVerifyAttr}>
         ${inboxVerifyInput}
         <div class="approve-actions">
-          <button type="button" class="act-btn-confirm approve-btn-primary" data-handoff-decision="approved" data-hold-confirm="1000"${actionDisabled}><span class="hold-label">${renderIcon("ok", 16, "ico")}<span>${confirmLabel}</span></span></button>
+          <button type="button" class="act-btn-confirm approve-btn-primary" data-handoff-decision="approved" data-hold-confirm="1000"${actionDisabled}><span class="hold-label">${renderIcon("ok", 20, "ico")}<span>${confirmLabel}</span></span></button>
           <button type="button" class="act-btn-danger" data-handoff-decision="denied"${actionDisabled}>Deny${passkeySuffix}</button>
         </div>
         <div class="approve-hint">Press and hold for 1 second to confirm. Your terminal completes automatically.</div>
-        <div class="status-msg" data-msg></div>
+        <div class="status-msg" role="status" data-msg></div>
       </div>`
     : `<div class="approve-actions">
         <a class="act-btn-quiet" href="/v2/ui/approve">Approvals Inbox</a>
@@ -1954,7 +1971,7 @@ function renderApprovePrefillCard(
 
   const actionDisabled = !canApprove || blockedNoPasskey ? " disabled" : "";
   const passkeySuffix = requirePasskey ? " with Passkey" : "";
-  const prefillTag = `<div class="approve-card-head"><span class="badge-tag">Pre-filled from link</span><span class="muted small">Review before confirming. Nothing changes until you tap confirm.</span></div>`;
+  const prefillTag = `<div class="approve-card-head"><span class="badge-tag">Pre-filled from link</span><span class="muted small">Review before confirming. Nothing changes until you confirm.</span></div>`;
   const sortedWs = opts.workspaces.toSorted((a, b) => a.slug.localeCompare(b.slug));
 
   if (prefill.kind === "invalid") {
@@ -2006,7 +2023,7 @@ function renderApprovePrefillCard(
       ]);
       return `<section class="approve-card approve-card-done" data-approve-prefill="model-override" data-approve-state="active">
         <div class="approve-card-head"><span class="badge-tag badge-tag-ok">Confirmed &amp; Active</span><span class="muted small">Stored on the Control Plane. No further action needed.</span></div>
-        <h2 class="approve-card-title">${renderIcon("ok", 18, "ico")}Model Override Active</h2>
+        <h2 class="approve-card-title">${renderIcon("ok", 24, "ico")}Model Override Active</h2>
         ${activeFactsHtml}
         <div class="approve-actions">
           <a class="act-btn-quiet" href="/v2/ui/settings/models">Open Models &amp; Keys</a>
@@ -2018,8 +2035,8 @@ function renderApprovePrefillCard(
             <div class="field"><label for="ap-ov-from">From model or tier</label><input id="ap-ov-from" name="fromModel" type="text" required value="${escapeHtml(prefill.fromModel)}" placeholder="balanced, fast, deep, sonnet"></div>
             <div class="field"><label for="ap-ov-to">Target live model</label><input id="ap-ov-to" name="toModel" type="text" required value="${escapeHtml(prefill.toModel)}" placeholder="gemini-4-helium"></div>
             <div class="field"><label for="ap-ov-scope">Scope</label><select id="ap-ov-scope" name="scope">${scopeOptions}</select></div>
-            <button type="submit" class="act-btn-confirm approve-btn-primary" data-hold-confirm="1000"${actionDisabled}><span class="hold-label">${renderIcon("ok", 16, "ico")}<span>Hold 1s to Update Override${passkeySuffix}</span></span></button>
-            <div class="status-msg" data-msg></div>
+            <button type="submit" class="act-btn-confirm approve-btn-primary" data-hold-confirm="1000"${actionDisabled}><span class="hold-label">${renderIcon("ok", 20, "ico")}<span>Hold 1s to Update Override${passkeySuffix}</span></span></button>
+            <div class="status-msg" role="status" data-msg></div>
           </form>
         </details>
       </section>`;
@@ -2048,16 +2065,16 @@ function renderApprovePrefillCard(
     const editOpen = prefill.fromModel.length === 0 || prefill.toModel.length === 0 ? " open" : "";
     return `<section class="approve-card" data-approve-prefill="model-override" data-approve-state="pending">
       ${prefillTag}
-      <h2 class="approve-card-title">Confirm Model Override</h2>
+      <h2 class="approve-card-title">${renderIcon("model", 24, "ico")}Confirm Model Override</h2>
       ${missingWsWarn}
       ${factsHtml}
       <form class="mt-14" data-approve-override-form>
         <div class="approve-actions">
-          <button type="submit" class="act-btn-confirm approve-btn-primary" data-hold-confirm="1000"${actionDisabled}><span class="hold-label">${renderIcon("ok", 16, "ico")}<span>Hold 1s to Confirm Model Override${passkeySuffix}</span></span></button>
+          <button type="submit" class="act-btn-confirm approve-btn-primary" data-hold-confirm="1000"${actionDisabled}><span class="hold-label">${renderIcon("ok", 20, "ico")}<span>Hold 1s to Confirm Model Override${passkeySuffix}</span></span></button>
           <a class="act-btn-quiet" href="/v2/ui/settings/models">Open Models &amp; Keys</a>
         </div>
         <div class="approve-hint">Press and hold for 1 second to apply.</div>
-        <div class="status-msg" data-msg></div>
+        <div class="status-msg" role="status" data-msg></div>
         <details class="fold mt-14"${editOpen}>
           <summary>Edit values before confirming</summary>
           <div class="fold-body form-grid">
@@ -2088,7 +2105,7 @@ function renderApprovePrefillCard(
     if (existing === undefined) {
       return `<section class="approve-card approve-card-done" data-approve-prefill="delete-model-override" data-approve-state="active">
         <div class="approve-card-head"><span class="badge-tag badge-tag-ok">Removed</span><span class="muted small">No override is set for this model.</span></div>
-        <h2 class="approve-card-title">${renderIcon("ok", 18, "ico")}Model Override Removed</h2>
+        <h2 class="approve-card-title">${renderIcon("ok", 24, "ico")}Model Override Removed</h2>
         <p class="small mt-0">No override for <strong class="mono">${escapeHtml(prefill.fromModel)}</strong> in <span class="mono">${escapeHtml(scopeLabel)}</span>.</p>
         <div class="approve-actions">
           <a class="act-btn-quiet" href="/v2/ui/settings/models">Open Models &amp; Keys</a>
@@ -2105,7 +2122,7 @@ function renderApprovePrefillCard(
     const deleteScope = effectiveTargetWs === null ? "global" : "workspace";
     return `<section class="approve-card" data-approve-prefill="delete-model-override" data-approve-state="pending">
       ${prefillTag}
-      <h2 class="approve-card-title">Remove Model Override</h2>
+      <h2 class="approve-card-title">${renderIcon("model", 24, "ico")}Remove Model Override</h2>
       ${factsHtml}
       <form class="mt-14" data-approve-delete-override-form data-from="${escapeHtml(fromLower)}" data-ws="${escapeHtml(deleteWsSlug)}" data-ws-id="${escapeHtml(targetWsId ?? "")}" data-scope="${deleteScope}">
         <div class="approve-actions">
@@ -2113,7 +2130,7 @@ function renderApprovePrefillCard(
           <a class="act-btn-quiet" href="/v2/ui/settings/models">Open Models &amp; Keys</a>
         </div>
         <div class="approve-hint">Press and hold for 1 second to remove.</div>
-        <div class="status-msg" data-msg></div>
+        <div class="status-msg" role="status" data-msg></div>
       </form>
     </section>`;
   }
@@ -2123,7 +2140,7 @@ function renderApprovePrefillCard(
     if (existingWs !== null) {
       return `<section class="approve-card approve-card-done" data-approve-prefill="adopt-workspace" data-approve-state="active">
         <div class="approve-card-head"><span class="badge-tag badge-tag-ok">Registered</span><span class="muted small">Stored on the Control Plane.</span></div>
-        <h2 class="approve-card-title">${renderIcon("ok", 18, "ico")}Workspace Already Registered</h2>
+        <h2 class="approve-card-title">${renderIcon("ok", 24, "ico")}Workspace Already Registered</h2>
         <p class="small mt-0">Workspace <strong class="mono">${escapeHtml(existingWs.slug)}</strong> (${escapeHtml(existingWs.displayName)}) is active on the Control Plane.</p>
         <div class="approve-actions">
           <a class="act-btn-confirm approve-btn-primary" href="/v2/ui/w/${encodeURIComponent(existingWs.slug)}">Open ${escapeHtml(existingWs.displayName)}</a>
@@ -2151,16 +2168,16 @@ function renderApprovePrefillCard(
     const editOpen = slugErr !== null ? " open" : "";
     return `<section class="approve-card" data-approve-prefill="adopt-workspace" data-approve-state="pending">
       ${prefillTag}
-      <h2 class="approve-card-title">Confirm &amp; Adopt Workspace</h2>
+      <h2 class="approve-card-title">${renderIcon("workspace", 24, "ico")}Confirm &amp; Adopt Workspace</h2>
       ${slugErr !== null ? `<div class="ws-banner-warn mb-14">${escapeHtml(slugErr)}</div>` : ""}
       ${factsHtml}
       <form class="mt-14" data-approve-adopt-form>
         <div class="approve-actions">
-          <button type="submit" class="act-btn-confirm approve-btn-primary" data-hold-confirm="1000"${actionDisabled}><span class="hold-label">${renderIcon("ok", 16, "ico")}<span>Hold 1s to Adopt Workspace${passkeySuffix}</span></span></button>
+          <button type="submit" class="act-btn-confirm approve-btn-primary" data-hold-confirm="1000"${actionDisabled}><span class="hold-label">${renderIcon("ok", 20, "ico")}<span>Hold 1s to Adopt Workspace${passkeySuffix}</span></span></button>
           <a class="act-btn-quiet" href="/v2/ui">Fleet Overview</a>
         </div>
         <div class="approve-hint">Press and hold for 1 second to adopt.</div>
-        <div class="status-msg" data-msg></div>
+        <div class="status-msg" role="status" data-msg></div>
         <details class="fold mt-14"${editOpen}>
           <summary>Edit values before confirming</summary>
           <div class="fold-body ws-create-grid">
@@ -2203,7 +2220,7 @@ function renderApprovePrefillCard(
       ]);
       return `<section class="approve-card approve-card-done" data-approve-prefill="candle" data-approve-state="active">
         <div class="approve-card-head"><span class="badge-tag badge-tag-ok">Resolved</span><span class="muted small">Candle ruling stored on the Control Plane.</span></div>
-        <h2 class="approve-card-title">${renderIcon("ok", 18, "ico")}${escapeHtml(candle.title)}</h2>
+        <h2 class="approve-card-title">${renderIcon("ok", 24, "ico")}${escapeHtml(candle.title)}</h2>
         ${doneFactsHtml}
         <div class="approve-actions">
           <a class="act-btn-quiet" href="/v2/ui/w/${encodeURIComponent(slug)}?tab=candles">Workspace Candles</a>
@@ -2224,7 +2241,7 @@ function renderApprovePrefillCard(
     };
     return `<section class="approve-card" data-approve-prefill="candle" data-approve-state="pending">
       ${prefillTag}
-      <h2 class="approve-card-title">${escapeHtml(candle.title)}</h2>
+      <h2 class="approve-card-title mo-flame">${renderIcon("candle", 24, "ico")}${escapeHtml(candle.title)}</h2>
       ${factsHtml}
       <div class="approve-body-box">${escapeHtml(candle.body)}</div>
       <form class="form-grid mt-14" data-approve-candle-form data-ws="${escapeHtml(candle.workspaceId)}" data-key="${escapeHtml(candle.key)}">
@@ -2241,11 +2258,11 @@ function renderApprovePrefillCard(
           <input id="ap-candle-note" name="note" type="text" value="${escapeHtml(prefill.note)}" placeholder="Write a trusted operator ruling..."${actionDisabled}>
         </div>
         <div class="approve-actions">
-          <button type="submit" class="act-btn-confirm approve-btn-primary" data-hold-confirm="1000"${actionDisabled}><span class="hold-label">${renderIcon("ok", 16, "ico")}<span>${decisionLabels[prefill.decision]}${passkeySuffix}</span></span></button>
+          <button type="submit" class="act-btn-confirm approve-btn-primary" data-hold-confirm="1000"${actionDisabled}><span class="hold-label">${renderIcon("ok", 20, "ico")}<span>${decisionLabels[prefill.decision]}${passkeySuffix}</span></span></button>
           <a class="act-btn-quiet" href="/v2/ui/w/${encodeURIComponent(slug)}?tab=candles">Workspace Candles</a>
         </div>
         <div class="approve-hint">Press and hold for 1 second to confirm ruling.</div>
-        <div class="status-msg" data-msg></div>
+        <div class="status-msg" role="status" data-msg></div>
       </form>
     </section>`;
   }
@@ -2303,7 +2320,7 @@ function renderApprovePrefillCard(
       ]);
       return `<section class="approve-card approve-card-done" data-approve-prefill="store-key" data-approve-state="active">
         <div class="approve-card-head"><span class="badge-tag badge-tag-ok">Vaulted &amp; Active</span><span class="muted small">Encrypted at rest on Bay. Secrets never enter sandboxes.</span></div>
-        <h2 class="approve-card-title">${renderIcon("ok", 18, "ico")}Credential Vaulted &amp; Active</h2>
+        <h2 class="approve-card-title">${renderIcon("ok", 24, "ico")}Credential Vaulted &amp; Active</h2>
         ${doneFactsHtml}
         <div class="approve-actions">
           <a class="act-btn-quiet" href="/v2/ui/settings/models">Open Models &amp; Keys</a>
@@ -2317,8 +2334,8 @@ function renderApprovePrefillCard(
             <div class="field"><label for="ap-key-scope">Scope</label><select id="ap-key-scope" name="scope">${scopeOptions}</select></div>
             <div class="field"><label for="ap-key-budget">Monthly USD cap (optional)</label><input id="ap-key-budget" name="monthlyBudgetUsd" type="number" min="1" step="1" value="${escapeHtml(budgetVal)}" placeholder="optional"></div>
             <div class="field"><label for="ap-key-secret">New secret (write-only)</label><input id="ap-key-secret" name="secret" type="password" autocomplete="off" required placeholder="Paste new token (cleared on save)"></div>
-            <button type="submit" class="act-btn-confirm approve-btn-primary" data-hold-confirm="1000"${actionDisabled}><span class="hold-label">${renderIcon("ok", 16, "ico")}<span>Hold 1s to Rotate Credential${passkeySuffix}</span></span></button>
-            <div class="status-msg" data-msg></div>
+            <button type="submit" class="act-btn-confirm approve-btn-primary" data-hold-confirm="1000"${actionDisabled}><span class="hold-label">${renderIcon("ok", 20, "ico")}<span>Hold 1s to Rotate Credential${passkeySuffix}</span></span></button>
+            <div class="status-msg" role="status" data-msg></div>
           </form>
         </details>
       </section>`;
@@ -2332,7 +2349,7 @@ function renderApprovePrefillCard(
     const editOpen = labelClean.length === 0 ? " open" : "";
     return `<section class="approve-card" data-approve-prefill="store-key" data-approve-state="pending">
       ${prefillTag}
-      <h2 class="approve-card-title">${renderIcon("key", 18, "ico")}Store Encrypted Credential</h2>
+      <h2 class="approve-card-title">${renderIcon("key", 24, "ico")}Store Encrypted Credential</h2>
       ${missingWsWarn}
       ${factsHtml}
       <form class="form-grid mt-14" data-approve-key-form>
@@ -2341,11 +2358,11 @@ function renderApprovePrefillCard(
           <input id="ap-key-secret" name="secret" type="password" autocomplete="off" required placeholder="Paste token (bare tokens send as Bearer; prefix Basic ... if needed)"${actionDisabled}>
         </div>
         <div class="approve-actions">
-          <button type="submit" class="act-btn-confirm approve-btn-primary" data-hold-confirm="1000"${actionDisabled}><span class="hold-label">${renderIcon("ok", 16, "ico")}<span>Hold 1s to Store Credential${passkeySuffix}</span></span></button>
+          <button type="submit" class="act-btn-confirm approve-btn-primary" data-hold-confirm="1000"${actionDisabled}><span class="hold-label">${renderIcon("ok", 20, "ico")}<span>Hold 1s to Store Credential${passkeySuffix}</span></span></button>
           <a class="act-btn-quiet" href="/v2/ui/settings/models">Open Models &amp; Keys</a>
         </div>
         <div class="approve-hint">Encrypted with AES-256-GCM on Bay. Press and hold for 1 second to save.</div>
-        <div class="status-msg" data-msg></div>
+        <div class="status-msg" role="status" data-msg></div>
         <details class="fold mt-14"${editOpen}>
           <summary>Edit provider, label, or scope</summary>
           <div class="fold-body form-grid">
@@ -2396,30 +2413,37 @@ function renderApprovePrefillCard(
       ? [{ label: "Resolved by", valueHtml: `<span class="mono small">${escapeHtml(matchedApproval.resolvedBy)}</span>` }]
       : []),
   ]);
+  const isExpired = matchedApproval.status === "expired";
   const cardCls = isApproved ? "approve-card approve-card-done" : "approve-card";
+  const statusTagLabel = isApproved ? "Approved" : isExpired ? "Expired" : "Resolved";
   const headHtml = isPending
     ? prefillTag
-    : `<div class="approve-card-head"><span class="badge-tag${isApproved ? " badge-tag-ok" : ""}">${isApproved ? "Approved" : "Resolved"}</span><span class="muted small">Decision stored on the Control Plane.</span></div>`;
+    : `<div class="approve-card-head"><span class="badge-tag${isApproved ? " badge-tag-ok" : ""}">${statusTagLabel}</span><span class="muted small">Decision stored on the Control Plane.</span></div>`;
   return `<section class="${cardCls}" data-approve-prefill="approval" data-approve-state="${isPending ? "pending" : "active"}">
     ${headHtml}
-    <h2 class="approve-card-title">${isApproved ? renderIcon("ok", 18, "ico") : ""}Capability Approval</h2>
+    <h2 class="approve-card-title">${renderIcon(isApproved ? "ok" : "approval", 24, "ico")}Capability Approval</h2>
     ${factsHtml}
     <div class="approve-body-box">${escapeHtml(matchedApproval.summary)}</div>
     ${
       isPending
         ? `<div class="form-grid mt-14" data-approval-box data-id="${escapeHtml(matchedApproval.id)}" data-ws="${escapeHtml(matchedApproval.workspaceId)}" data-payload-sha="${escapeHtml(payloadSha)}">
-            <div class="field"><label for="ap-cap-note">Optional decision note</label><input id="ap-cap-note" type="text" name="note" value="${escapeHtml(prefill.note)}" placeholder="Optional note for this decision..."${actionDisabled}></div>
+            <div class="field"><label for="ap-cap-note">Optional decision note</label><input id="ap-cap-note" type="text" name="note" value="${escapeHtml(prefill.note)}" placeholder="Optional note for this decision..."></div>
             <div class="approve-actions">
-              <button type="button" class="act-btn-confirm approve-btn-primary" data-approval-decision="approved" data-hold-confirm="1000"${actionDisabled}><span class="hold-label">${renderIcon("ok", 16, "ico")}<span>Hold 1s to Approve${passkeySuffix}</span></span></button>
-              <button type="button" class="act-btn-danger" data-approval-decision="denied"${actionDisabled}>Deny${passkeySuffix}</button>
+              <button type="button" class="act-btn-confirm approve-btn-primary" data-approval-decision="approved" data-hold-confirm="1000"${actionDisabled}><span class="hold-label">${renderIcon("ok", 20, "ico")}<span>Hold 1s to Approve${passkeySuffix}</span></span></button>
+              <button type="button" class="act-btn-danger" data-approval-decision="denied">Deny${canApprove ? passkeySuffix : ""}</button>
             </div>
             <div class="approve-hint">Press and hold Approve for 1 second to confirm.</div>
-            <div class="status-msg" data-msg></div>
+            <div class="status-msg" role="status" data-msg></div>
           </div>`
         : `<p class="small muted mt-14 mb-0">Resolved (${escapeHtml(matchedApproval.status)})${matchedApproval.resolutionNote !== null ? `: ${escapeHtml(matchedApproval.resolutionNote)}` : "."}</p>
            <div class="approve-actions"><a class="act-btn-quiet" href="/v2/ui/approve">Approvals Inbox</a></div>`
     }
   </section>`;
+}
+
+function queueGroup(label: string, icon: "key" | "approval" | "candle", cards: readonly string[]): string {
+  if (cards.length === 0) return "";
+  return `${renderSectHead(`${label} (${String(cards.length)})`, icon)}<div class="att-list">${cards.join("")}</div>`;
 }
 
 /** 8. Phone-first Approvals & Pre-filled Confirmation (`/v2/ui/approve`). */
@@ -2445,15 +2469,25 @@ export function renderApprovePageHtml(opts: ApprovePageRenderOptions): string {
   );
   const pendingApprovals = opts.approvals.filter((a) => a.status === "pending");
   const litCandles = opts.snapshot.litCandles;
-  const queueCards: string[] = [
-    ...pendingHandoffs.map((h) => renderHandoffCard(h, opts, wsSlugMap, canApprove, requirePasskey, blockedNoPasskey, false)),
-    ...pendingApprovals.map((a) => renderApprovalAttention(a, wsSlugMap, requirePasskey, canApprove)),
-    ...litCandles.map((c) => renderCandleAttention(c, wsSlugMap, canApprove)),
-  ];
+  const queueCount = pendingHandoffs.length + pendingApprovals.length + litCandles.length;
+  const attentionView: AttentionViewOptions = { wsSlugMap, canApprove, requirePasskey, open: true };
+  const candleBodies = new Map(opts.candles.map((c) => [`${c.workspaceId}\n${c.key}`, c.body]));
 
   const queueHtml =
-    queueCards.length > 0
-      ? `${renderSectHead(`Pending queue (${String(queueCards.length)})`, "approval")}<div class="att-list">${queueCards.join("")}</div>`
+    queueCount > 0
+      ? [
+          queueGroup(
+            "QR handoffs",
+            "key",
+            pendingHandoffs.map((h) => renderHandoffCard(h, opts, wsSlugMap, canApprove, requirePasskey, blockedNoPasskey, false)),
+          ),
+          queueGroup("Capability approvals", "approval", pendingApprovals.map((a) => renderApprovalAttention(a, attentionView))),
+          queueGroup(
+            "Lit Candles",
+            "candle",
+            litCandles.map((c) => renderCandleAttention(c, attentionView, candleBodies.get(`${c.workspaceId}\n${c.key}`))),
+          ),
+        ].join("")
       : prefillCard.length > 0
         ? ""
         : `<section class="panel">${renderEmptyState("approval", "All clear. Zero pending QR handoffs, capability approvals, or lit Candles.")}</section>`;
@@ -2462,19 +2496,21 @@ export function renderApprovePageHtml(opts: ApprovePageRenderOptions): string {
   const headlineHtml =
     opts.prefill !== undefined
       ? `Review the request below and hold 1 second to confirm. <span class="quiet-tail">Opening a link never changes anything until you confirm.</span>`
-      : queueCards.length === 0
+      : queueCount === 0
         ? `Nothing waiting for approval. <span class="quiet-tail">QR handoffs from darius pair or darius vault push, pending capability writes, and lit Candles appear here.</span>`
         : `${plural(totalPendingCount, "pending approval", "pending approvals")} and ${plural(litCandles.length, "lit candle", "lit candles")} waiting for your confirmation.`;
 
   const mainHtml = `
     ${renderPageHead({
       title: "Approvals",
-      iconHtml: renderIcon("approval", 24, "page-title-ico"),
+      iconHtml: renderIcon("approval", 28, "page-title-ico"),
       headlineHtml,
     })}
-    ${deviceBanner}
-    ${prefillCard}
-    ${queueHtml}
+    <div class="approve-col">
+      ${deviceBanner}
+      ${prefillCard}
+      ${queueHtml}
+    </div>
   `;
 
   return renderShell({

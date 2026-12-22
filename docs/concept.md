@@ -2,6 +2,8 @@
 
 Status: architect decision record, 2026-09-27. Supersedes the earlier shape draft.
 
+> **Historical note:** This record describes the earlier local-store generation (called v1 in migration docs). For the current PostgreSQL Control Plane architecture, see [`docs/v2/architecture.md`](v2/architecture.md).
+
 ## Summary
 
 Darius v2 is a small Bun/Node TypeScript CLI with no runtime dependencies. Each project has one local store outside its git repo. The store holds two things: **item files** (one markdown file per ritual, vigil, milestone, spec; frontmatter for facts, body for prose) and **ledgers** (append-only JSONL lines for everything that happens: runs, answers, evidence, notes, lifecycle changes). Status is never stored. It is computed from the ledger. Sync copies the store to one S3 bucket. Ledger chunks and body blobs are immutable objects created with `IfNoneMatch: "*"`. Item files are pushed under a short project lease. The same lease primitive stops two hosts from running the same ritual. A `run-due` command, called by a systemd timer, hands each due ritual to `claude -p` with a policy and records the run, including held questions the operator answers later in a minimal TUI. Claude Code skills talk to darius through the CLI only. Since 0.40.0 darius is also the one CLI for the legacy tracker verbs (decision 16).

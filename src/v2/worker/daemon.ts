@@ -68,7 +68,10 @@ import {
 } from "./worktree.ts";
 import { connectWorkerWebSocket, type WorkerWsClient } from "./ws-client.ts";
 
-const DEFAULT_APPROVAL_TTL_MS = 15 * 60_000;
+export const DEFAULT_APPROVAL_TTL_MS = 12 * 60 * 60_000;
+export const MIN_APPROVAL_TTL_MS = 60_000;
+export const MAX_APPROVAL_TTL_MS = 7 * 24 * 60 * 60_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 const MAX_PENDING_OUTBOUND_FRAMES = 256;
 const MAX_SKILL_FILE_BYTES = 64 * 1024;
 const MAX_HTTP_FETCH_MODEL_BODY_CHARS = 64 * 1024;
@@ -360,12 +363,17 @@ export function computeReconnectDelayMs(attempt: number, randomFraction: number 
   return base + jitter;
 }
 
+interface PendingApprovalEntry {
+  readonly resolve: (decision: ApprovalDecision) => void;
+  readonly timer: ReturnType<typeof setTimeout> | null;
+}
+
 interface ActiveRunState {
   readonly runId: string;
   readonly djinnId: string;
   readonly attempt: number;
   readonly steeringQueue: SteeringMessageRecord[];
-  readonly pendingApprovals: Map<string, (decision: ApprovalDecision) => void>;
+  readonly pendingApprovals: Map<string, PendingApprovalEntry>;
   taintedExternal: boolean;
   readonly taintSourceEventIds: Set<string>;
   sealedFixedAllowedUrls: readonly string[];
@@ -886,15 +894,51 @@ export class WorkerDaemon {
     }
   }
 
+  private awaitApprovalDecision(
+    state: ActiveRunState,
+    approvalId: string,
+    ttlMs: number,
+  ): Promise<ApprovalDecision> {
+    return new Promise<ApprovalDecision>((resolve) => {
+      const delayMs = Math.max(1, Math.min(Math.floor(ttlMs), MAX_TIMEOUT_MS));
+      const timer = setTimeout(() => {
+        if (state.pendingApprovals.delete(approvalId)) {
+          resolve({ approved: false, note: "approval expired" });
+        }
+      }, delayMs);
+      timer.unref?.();
+      state.pendingApprovals.set(approvalId, { resolve, timer });
+    });
+  }
+
+  private settlePendingApproval(
+    state: ActiveRunState,
+    approvalId: string,
+    decision: ApprovalDecision,
+  ): boolean {
+    const entry = state.pendingApprovals.get(approvalId);
+    if (entry === undefined) return false;
+    state.pendingApprovals.delete(approvalId);
+    if (entry.timer !== null) clearTimeout(entry.timer);
+    entry.resolve(decision);
+    return true;
+  }
+
+  private clearPendingApprovals(state: ActiveRunState, note: string): void {
+    const entries = [...state.pendingApprovals.values()];
+    state.pendingApprovals.clear();
+    for (const entry of entries) {
+      if (entry.timer !== null) clearTimeout(entry.timer);
+      entry.resolve({ approved: false, note });
+    }
+  }
+
   async stop(): Promise<void> {
     this.stopped = true;
     this.stopHeartbeat();
     this.pendingOutboundFrames.length = 0;
     for (const active of this.activeRuns.values()) {
-      for (const resolveApproval of active.pendingApprovals.values()) {
-        resolveApproval({ approved: false, note: "worker daemon stopped" });
-      }
-      active.pendingApprovals.clear();
+      this.clearPendingApprovals(active, "worker daemon stopped");
     }
     const current = this.client;
     this.client = null;
@@ -925,10 +969,12 @@ export class WorkerDaemon {
       }
       case "approval.resolved": {
         for (const run of this.activeRuns.values()) {
-          const resolver = run.pendingApprovals.get(frame.approvalId);
-          if (resolver !== undefined) {
-            run.pendingApprovals.delete(frame.approvalId);
-            resolver({ approved: frame.decision === "approved", note: frame.note });
+          if (
+            this.settlePendingApproval(run, frame.approvalId, {
+              approved: frame.decision === "approved",
+              note: frame.note,
+            })
+          ) {
             return;
           }
         }
@@ -954,10 +1000,7 @@ export class WorkerDaemon {
       case "job.cancel": {
         const active = this.activeRuns.get(frame.runId);
         if (active !== undefined) {
-          for (const resolveApproval of active.pendingApprovals.values()) {
-            resolveApproval({ approved: false, note: frame.reason });
-          }
-          active.pendingApprovals.clear();
+          this.clearPendingApprovals(active, frame.reason);
         }
         return;
       }
@@ -1280,9 +1323,7 @@ export class WorkerDaemon {
               expiresAt,
               sourceEventIds: [...state.taintSourceEventIds],
             });
-            return new Promise<ApprovalDecision>((resolve) => {
-              state.pendingApprovals.set(approvalId, resolve);
-            });
+            return this.awaitApprovalDecision(state, approvalId, ttlMs);
           },
           onExternalTool: async (call) => {
             if (call.name === "http_fetch") {
@@ -1394,9 +1435,7 @@ export class WorkerDaemon {
                 expiresAt,
                 sourceEventIds,
               });
-              const decision = await new Promise<ApprovalDecision>((resolve) => {
-                state.pendingApprovals.set(approvalId, resolve);
-              });
+              const decision = await this.awaitApprovalDecision(state, approvalId, ttlMs);
               if (!decision.approved) {
                 return JSON.stringify({
                   ok: false,
@@ -1619,6 +1658,7 @@ export class WorkerDaemon {
         attempt: state.attempt,
       });
     } finally {
+      this.clearPendingApprovals(state, "run finished");
       if (lease !== null) removeRepoWorktree(lease);
       rmSync(worktreeRoot, { recursive: true, force: true });
       if (this.activeRuns.get(frame.runId) === state) {

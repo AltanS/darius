@@ -16,7 +16,7 @@ import {
 } from "../contracts/worker-ws.ts";
 import { drainDjinnMailbox, transitionDjinnStatus } from "./djinn-engine.ts";
 import type { McpEventsHub } from "./mcp-events-hub.ts";
-import { recordRunFailureAndCheckBlock, recordRunSuccess } from "./scheduler.ts";
+import { recordRunFailureAndCheckBlock, recordRunSuccess, unblockWaitingRunAfterRejection } from "./scheduler.ts";
 import type { ControlPlaneStore, DjinnMessageRecord, DjinnRecord, JobRecord, RunRecord } from "./store.ts";
 
 export interface WorkerSocket {
@@ -721,7 +721,7 @@ export class WorkerHub {
     return true;
   }
 
-  /** Send a human approval resolution back to the worker holding the run. */
+  /** Send an approval resolution back to the worker holding the run, or unblock an orphaned run on denial/expiry. */
   notifyApprovalResolved(opts: {
     readonly approvalId: string;
     readonly decision: "approved" | "denied";
@@ -730,12 +730,23 @@ export class WorkerHub {
     const approval = this.store.getApproval(opts.approvalId);
     if (approval === null) return false;
     const run = this.store.getRun(approval.runId);
-    if (run === null || run.workerId === null) return false;
+    if (run === null) return false;
     if ((approval.attempt ?? 1) !== (run.attempt ?? 1)) return false;
-    const conn = this.byWorkerId.get(run.workerId);
-    if (conn === undefined) return false;
-    if (opts.decision === "approved" && run.status === "waiting_approval") {
-      const nowIso = new Date().toISOString();
+    const nowIso = new Date().toISOString();
+    const conn = run.workerId !== null ? this.byWorkerId.get(run.workerId) : undefined;
+    if (conn === undefined) {
+      if (opts.decision === "denied") {
+        unblockWaitingRunAfterRejection(
+          this.store,
+          run.id,
+          run.djinnId,
+          opts.note ?? "approval denied",
+          nowIso,
+        );
+      }
+      return false;
+    }
+    if (run.status === "waiting_approval") {
       this.store.updateRun(run.id, { status: "running" });
       if (this.store.getDjinn(run.djinnId) !== null) {
         transitionDjinnStatus(this.store, run.djinnId, "running", nowIso);

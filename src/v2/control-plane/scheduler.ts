@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 
 import { resolveIsolationDriver } from "../contracts/sandbox.ts";
 import { lightCandle } from "./candles.ts";
-import { ensureWorkspaceMasterDjinn } from "./djinn-engine.ts";
+import { ensureWorkspaceMasterDjinn, transitionDjinnStatus } from "./djinn-engine.ts";
 import type { ControlPlaneStore, JobRecord, RunRecord } from "./store.ts";
 
 export const FAILURE_BLOCK_THRESHOLD = 3;
@@ -273,4 +273,125 @@ export function recordRunSuccess(store: ControlPlaneStore, jobId: string): JobRe
     consecutiveSameFailures: 0,
     lastFailureReason: null,
   });
+}
+
+export interface ExpiredApprovalSummary {
+  readonly approvalId: string;
+  readonly workspaceId: string;
+  readonly djinnId: string;
+  readonly runId: string;
+  readonly expiresAt: string;
+}
+
+/**
+ * Unblock a `waiting_approval` / `waiting_human` run and its owning Djinn when an
+ * approval is denied or expires without an active worker holding the run.
+ */
+export function unblockWaitingRunAfterRejection(
+  store: ControlPlaneStore,
+  runId: string,
+  djinnId: string,
+  reason: string,
+  nowIso: string = new Date().toISOString(),
+): void {
+  const otherPending = store
+    .listApprovals()
+    .some((a) => a.runId === runId && a.status === "pending");
+  if (otherPending) return;
+
+  const run = store.getRun(runId);
+  if (run !== null && (run.status === "waiting_approval" || run.status === "waiting_human")) {
+    store.updateRun(run.id, {
+      status: "failed",
+      failureReason: reason,
+      finishedAt: nowIso,
+    });
+  }
+
+  const djinn = store.getDjinn(djinnId);
+  if (djinn !== null && djinn.status === "waiting_human") {
+    const hasOtherActiveRun = store
+      .listRuns(djinn.workspaceId)
+      .some(
+        (r) =>
+          r.djinnId === djinn.id &&
+          r.id !== runId &&
+          (r.status === "running" || r.status === "waiting_approval" || r.status === "waiting_human"),
+      );
+    if (!hasOtherActiveRun) {
+      transitionDjinnStatus(store, djinn.id, "idle", nowIso);
+    }
+  }
+}
+
+/**
+ * Sweep all `pending` approvals whose `expiresAt` has elapsed, transitioning them
+ * to `expired`, appending an audit event, and unblocking the owning worker or Djinn.
+ */
+export function expireStaleApprovals(
+  store: ControlPlaneStore,
+  nowIso: string = new Date().toISOString(),
+  onApprovalResolved?: (opts: {
+    readonly approvalId: string;
+    readonly decision: "approved" | "denied";
+    readonly note: string | null;
+  }) => void,
+): readonly ExpiredApprovalSummary[] {
+  const nowMs = Date.parse(nowIso);
+  if (Number.isNaN(nowMs)) return [];
+  const expired: ExpiredApprovalSummary[] = [];
+
+  for (const approval of store.listApprovals()) {
+    if (approval.status !== "pending") continue;
+    const exp = approval.expiresAt ?? null;
+    if (exp === null) continue;
+    const expMs = Date.parse(exp);
+    if (Number.isNaN(expMs) || expMs > nowMs) continue;
+
+    store.updateApproval(approval.id, {
+      status: "expired",
+      resolvedBy: "system:expiry",
+      resolvedVia: null,
+      resolutionNote: "approval expired",
+      resolvedAt: nowIso,
+    });
+    store.appendEvent({
+      workspaceId: approval.workspaceId,
+      djinnId: approval.djinnId,
+      runId: approval.runId,
+      kind: "approval.resolved",
+      zone: "untrusted",
+      trustLabel: "untrusted_internal",
+      isHumanOperator: false,
+      sourceEventIds: [],
+      payload: {
+        ruling: "approval_expired",
+        approvalId: approval.id,
+        capability: approval.capability,
+        decision: "expired",
+        expiresAt: exp,
+        resolvedBy: "system:expiry",
+      },
+      createdAt: nowIso,
+    });
+    expired.push({
+      approvalId: approval.id,
+      workspaceId: approval.workspaceId,
+      djinnId: approval.djinnId,
+      runId: approval.runId,
+      expiresAt: exp,
+    });
+
+    if (onApprovalResolved !== undefined) {
+      onApprovalResolved({
+        approvalId: approval.id,
+        decision: "denied",
+        note: "approval expired",
+      });
+    } else {
+      unblockWaitingRunAfterRejection(store, approval.runId, approval.djinnId, "approval expired", nowIso);
+    }
+  }
+
+  return expired;
 }

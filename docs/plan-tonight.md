@@ -1,5 +1,7 @@
 # Plan for the unattended build night, 2026-09-28
 
+> **Historical archive:** Single-night build plan for the earlier local-store generation (v1), kept because source comments reference its contracts. For current v2 architecture and deployment, see [`docs/v2/architecture.md`](v2/architecture.md).
+
 Architect: Fable. Coordinator executes through workers and verifies. Read `docs/concept.md` first;
 this plan only decides what the concept left open for tonight and cuts the work into tasks that
 never share a file.

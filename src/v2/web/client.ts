@@ -19,6 +19,16 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
   };
 
   // Theme & density toggles
+  const themeColorEl = document.getElementById("theme-color");
+  const daylight = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: light)") : null;
+  const syncThemeColor = () => {
+    if (!themeColorEl) return;
+    const theme = document.documentElement.getAttribute("data-theme") || "dark";
+    const isLight = theme === "light" || (theme === "system" && daylight !== null && daylight.matches);
+    themeColorEl.setAttribute("content", isLight ? "#e3d4ae" : "#0f0b07");
+  };
+  syncThemeColor();
+  if (daylight && typeof daylight.addEventListener === "function") daylight.addEventListener("change", syncThemeColor);
   document.querySelectorAll("[data-cycle-theme]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const root = document.documentElement;
@@ -26,6 +36,7 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
       const next = cur === "dark" ? "light" : cur === "light" ? "system" : "dark";
       root.setAttribute("data-theme", next);
       setCookie("darius_theme", next);
+      syncThemeColor();
     });
   });
   document.querySelectorAll("[data-toggle-density]").forEach((btn) => {
@@ -41,15 +52,33 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
   // Mobile drawer
   const rail = document.getElementById("nav-rail");
   const scrim = document.querySelector(".rail-scrim");
+  let railOpener = null;
+  // While the drawer is open, keyboard focus stays inside it.
+  const setPageInert = (on) => {
+    document.querySelectorAll(".mbar, .wa, .tabbar").forEach((el) => { el.inert = on; });
+  };
   const closeRail = () => {
-    if (rail) rail.classList.remove("open");
     if (scrim) scrim.classList.remove("open");
+    if (!rail || !rail.classList.contains("open")) return;
+    rail.classList.remove("open");
+    setPageInert(false);
+    if (railOpener) {
+      railOpener.setAttribute("aria-expanded", "false");
+      railOpener.focus({ preventScroll: true });
+      railOpener = null;
+    }
   };
   document.querySelectorAll("[data-toggle-rail]").forEach((btn) => {
     btn.addEventListener("click", () => {
       if (!rail || !scrim) return;
-      const open = rail.classList.toggle("open");
-      scrim.classList.toggle("open", open);
+      if (rail.classList.contains("open")) { closeRail(); return; }
+      rail.classList.add("open");
+      setPageInert(true);
+      scrim.classList.add("open");
+      railOpener = btn;
+      btn.setAttribute("aria-expanded", "true");
+      const closeBtn = rail.querySelector("[data-close-rail]");
+      if (closeBtn) closeBtn.focus({ preventScroll: true });
     });
   });
   document.querySelectorAll("[data-close-rail]").forEach((btn) => {
@@ -162,8 +191,19 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
   // Helper for JSON API calls with clear status feedback
   const setMsg = (el, text, kind) => {
     if (!el) return;
+    const inline = String(el.className || "").includes("dj-inline-msg") ? " dj-inline-msg" : "";
     el.textContent = text;
-    el.className = "status-msg" + (kind ? " " + kind : "");
+    el.className = "status-msg" + inline + (kind ? " " + kind : "");
+  };
+
+  // A decided card settles out of the list, then the page loads the new state.
+  const RESOLVE_MS = 620;
+  const resolveAndReload = (el) => {
+    const card = el.closest(".att, .approve-card");
+    if (card && card.classList) card.classList.add("is-resolved");
+    const label = el.querySelector(".hold-label > span");
+    if (label) label.textContent = "Done";
+    setTimeout(() => window.location.reload(), RESOLVE_MS);
   };
 
   const apiJson = async (url, method, body) => {
@@ -462,8 +502,8 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
           setMsg(msg, out.json.error || ("HTTP " + out.status), "err");
           return;
         }
-        setMsg(msg, "Candle updated (" + action + "). Reloading...", "ok");
-        setTimeout(() => window.location.reload(), 450);
+        setMsg(msg, "Candle updated (" + action + ").", "ok");
+        resolveAndReload(btn);
       } catch (err) {
         btn.disabled = false;
         setMsg(msg, err instanceof Error ? err.message : String(err), "err");
@@ -471,15 +511,33 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
     });
   });
 
-  // 1-second hold-to-confirm guard for Lut Gholein confirm buttons ([data-hold-confirm])
+  // 1-second hold-to-confirm guard for Lut Gholein confirm buttons ([data-hold-confirm]).
+  // The button fills, its label says "Keep holding", and the card edge repeats the progress
+  // because a thumb covers the button on a phone.
   const findHoldMsgEl = (btn) => {
-    const scope = btn.closest("form, [data-approval-box], [data-candle-box], .approve-card");
+    const scope = btn.closest("form, [data-approval-box], [data-candle-box], [data-handoff-box], .approve-card");
     return scope ? scope.querySelector("[data-msg]") : null;
   };
   document.querySelectorAll("[data-hold-confirm]").forEach((btn) => {
     const rawMs = Number(btn.getAttribute("data-hold-confirm") || "1000");
     const holdMs = Number.isFinite(rawMs) && rawMs >= 200 ? rawMs : 1000;
     btn.style.setProperty("--hold-ms", String(holdMs) + "ms");
+    const card = btn.closest(".att, .approve-card");
+    if (card && card.style) {
+      card.style.setProperty("--hold-ms", String(holdMs) + "ms");
+    }
+    const labelEl = btn.querySelector(".hold-label > span");
+    const restLabel = labelEl ? labelEl.textContent : "";
+    const setHolding = (on) => {
+      btn.classList.toggle("is-holding", on);
+      if (card && card.classList) card.classList.toggle("hold-active", on);
+      if (!labelEl) return;
+      // Lock the size first so the shorter label does not move the button under the thumb.
+      const height = btn.offsetHeight;
+      btn.style.width = on ? String(btn.offsetWidth) + "px" : "";
+      btn.style.minHeight = on ? String(height) + "px" : "";
+      labelEl.textContent = on ? "Keep holding" : restLabel;
+    };
     let holdTimer = null;
     let holding = false;
     let justCompletedAt = 0;
@@ -491,7 +549,7 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
       }
       const wasHolding = holding;
       holding = false;
-      btn.classList.remove("is-holding");
+      if (wasHolding) setHolding(false);
       if (showHint && wasHolding) {
         setMsg(findHoldMsgEl(btn), "Hold for 1 second to confirm.", "");
       }
@@ -501,7 +559,7 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
       holdTimer = null;
       holding = false;
       justCompletedAt = Date.now();
-      btn.classList.remove("is-holding");
+      setHolding(false);
       btn.classList.add("is-confirmed");
       btn.dataset.holdArmed = "1";
       try {
@@ -527,8 +585,8 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
       btn.classList.remove("is-confirmed");
       // Force reflow so rapid retries restart the linear progress bar cleanly.
       void btn.offsetWidth;
-      btn.classList.add("is-holding");
-      setMsg(findHoldMsgEl(btn), "Keep holding...", "");
+      setMsg(findHoldMsgEl(btn), "", "");
+      setHolding(true);
       holdTimer = setTimeout(completeHold, holdMs);
     };
 
@@ -631,7 +689,7 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
           return;
         }
         setMsg(msg, decision === "approved" ? "Confirmed! Your terminal will finish automatically." : "Request denied.", "ok");
-        setTimeout(() => window.location.reload(), 450);
+        resolveAndReload(btn);
       } catch (err) {
         btn.disabled = false;
         setMsg(msg, err instanceof Error ? err.message : String(err), "err");
@@ -687,15 +745,18 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
         const bindingFields = payloadSha
           ? { operation: "approval.resolve", approvalId: id, workspaceId: ws, decision, note: note || null, payloadSha256: payloadSha }
           : { operation: "approval.resolve", approvalId: id, workspaceId: ws, decision, note: note || null };
-        const reqBody = await withPasskeyStepUp(bindingFields, { decision, note: note || null }, msg);
+        const baseBody = { decision, note: note || null };
+        const reqBody = decision === "approved"
+          ? await withPasskeyStepUp(bindingFields, baseBody, msg)
+          : baseBody;
         const out = await apiJson("/v2/approvals/" + encodeURIComponent(id) + "/resolve", "POST", reqBody);
         btn.disabled = false;
         if (!out.ok) {
           setMsg(msg, out.json.error || ("HTTP " + out.status), "err");
           return;
         }
-        setMsg(msg, "Approval " + decision + ". Reloading...", "ok");
-        setTimeout(() => window.location.reload(), 450);
+        setMsg(msg, "Approval " + decision + ".", "ok");
+        resolveAndReload(btn);
       } catch (err) {
         btn.disabled = false;
         setMsg(msg, err instanceof Error ? err.message : String(err), "err");
@@ -1102,6 +1163,8 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
     });
   }
 
+  // The chat shows its own reply, so it needs no live notice until this time.
+  let ownReplyUntil = 0;
   document.querySelectorAll("[data-djinn-steer-form]").forEach((form) => {
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -1154,6 +1217,7 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
       }
 
       const deadline = Date.now() + 45000;
+      if (threadEl) ownReplyUntil = deadline;
       const poll = async () => {
         while (Date.now() < deadline) {
           await new Promise((r) => setTimeout(r, 800));
@@ -1164,6 +1228,7 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
           const djinnCount = data.messages.filter((m) => m.role === "djinn").length;
           if (djinnCount > prevDjinnCount) {
             if (threadEl) renderThreadItems(threadEl, data.messages);
+            ownReplyUntil = Date.now() + 2000;
             setMsg(msg, "", "");
             return;
           }
@@ -1488,7 +1553,7 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
     }
     const provs = out.json.providers || [];
     if (provs.length === 0) {
-      catalogBox.innerHTML = '<div class="empty">No API keys vaulted yet. Store a Gemini, Anthropic, OpenAI, or OpenRouter key above to browse live models.</div>';
+      catalogBox.innerHTML = '<div class="empty">No API keys in the vault yet. Store a Gemini, Anthropic, OpenAI, or OpenRouter key above to browse live models.</div>';
       return;
     }
     let html = "";
@@ -1610,23 +1675,37 @@ export const LUT_GHOLEIN_CLIENT_JS = `(() => {
   const liveBarText = document.getElementById("live-bar-text");
   if (typeof EventSource !== "undefined") {
     try {
-      const es = new EventSource("/v2/mcp/events/stream");
-      es.onopen = () => {
-        if (sseDot) sseDot.classList.remove("off");
-        if (sseLabel) sseLabel.textContent = "Live stream";
-      };
-      es.onerror = () => {
-        if (sseDot) sseDot.classList.add("off");
-        if (sseLabel) sseLabel.textContent = "Reconnecting...";
-      };
       const notify = (label) => () => {
         if (liveBarText) liveBarText.textContent = label + " arrived on the Control Plane.";
         if (liveBar) liveBar.classList.add("show");
+        if (!sseDot) return;
+        sseDot.classList.remove("beat");
+        void sseDot.offsetWidth;
+        sseDot.classList.add("beat");
       };
-      es.addEventListener("candle.lit", notify("A new lit Candle"));
-      es.addEventListener("candle.updated", notify("A Candle update"));
-      es.addEventListener("approval.requested", notify("A new approval request"));
-      es.addEventListener("djinn.completed", notify("A Djinn completion"));
+      const openStream = () => {
+        const source = new EventSource("/v2/mcp/events/stream");
+        source.onopen = () => {
+          if (sseDot) sseDot.classList.remove("off");
+          if (sseLabel) sseLabel.textContent = "Live stream";
+        };
+        source.onerror = () => {
+          if (sseDot) sseDot.classList.add("off");
+          if (sseLabel) sseLabel.textContent = "Reconnecting...";
+        };
+        source.addEventListener("candle.lit", notify("A new lit Candle"));
+        source.addEventListener("candle.updated", notify("A Candle update"));
+        source.addEventListener("approval.requested", notify("A new approval request"));
+        const notifyReply = notify("A Djinn completion");
+        source.addEventListener("djinn.completed", () => { if (Date.now() > ownReplyUntil) notifyReply(); });
+        return source;
+      };
+      let stream = openStream();
+      // A browser allows six connections per host. Free this one before the next page loads.
+      if (typeof window.addEventListener === "function") {
+        window.addEventListener("pagehide", () => stream.close());
+        window.addEventListener("pageshow", (e) => { if (e.persisted) stream = openStream(); });
+      }
     } catch {}
   }
 })();

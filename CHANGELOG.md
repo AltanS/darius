@@ -2,6 +2,20 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.179.0] - 2026-12-22
+
+Lut Gholein web UI design and mobile UX overhaul (carved 24x24 icons, stepped panels, papyrus fiber light theme, animations, zero-swap Cinzel font preloading, and seeded preview server), plus 12-hour scheduled-job approval TTLs, automatic approval expiry on both workers and Control Plane, and fail-safe `order`-scope approval denials.
+
+### Added
+
+- **Lut Gholein UI polish and preview server (`src/v2/web/`, `scripts/v2-ui-preview.ts`).** Upgraded `/v2/ui` with carved stepped-corner panels, battlement friezes, torchlight accents, textured Papyrus light theme (verified 4.5:1+ contrast), custom 24x24 carved icon set, 44px mobile touch targets with 390px card layouts, grouped Approvals with visible controls and button + card-edge hold fill (scroll-canceling), `prefers-reduced-motion`-aware transitions, Models desktop overflow fix, SSE close on page leave, drawer focus trap, Cinzel `.woff2` `<link rel="preload">` with `font-display: fallback` to stop font swapping, and a generic seeded preview server (`scripts/v2-ui-preview.ts`).
+- **Configurable 12-hour worker approval TTL (`src/v2/worker/daemon.ts`, `src/v2/worker/main.ts`, `docs/v2/bay-deploy.md`).** Raised `DEFAULT_APPROVAL_TTL_MS` from 15 minutes to 12 hours (`43200000` ms) and added `DARIUS_WORKER_APPROVAL_TTL_MS` (validated integer between 1 minute and 7 days) so scheduled morning jobs do not expire before an operator reviews them.
+- **Fail-safe `order`-scope approval denial (`src/v2/contracts/api.ts`, `src/v2/control-plane/http.ts`, `src/v2/web/views.ts`, `client.ts`).** Added `approval.deny` at `order` scope so non-approver workstations, CLI sessions, and agents can dismiss unwanted pending approvals (`decision: "denied"`) while `decision: "approved"` stays strictly locked to `APPROVER_DEVICES` / passkey step-up. Non-approver denials record an untrusted `approval.resolved` event (`trustedEventId: null`) so they cannot forge a trusted operator ruling, and `/v2/ui` enables Deny on non-approver devices while keeping Approve disabled.
+
+### Fixed
+
+- **Automatic approval expiry and Djinn unblocking (`src/v2/worker/daemon.ts`, `src/v2/control-plane/scheduler.ts`, `worker-hub.ts`, `http.ts`, `server.ts`, `src/v2/mcp/remote-adapter.ts`).** Added expiry timers to worker `pendingApprovals` (cleaned up on resolution, cancel, finish, and shutdown) plus Control Plane `expireStaleApprovals` sweeps on boot, scheduler ticks, dashboard/status reads, and resolve calls. Expired approvals now transition to `expired` (`resolvedBy: "system:expiry"`), reject late approvals with HTTP `410 approval_expired`, notify connected workers, and unblock orphaned `waiting_approval` runs and `waiting_human` Djinns back to `idle`.
+
 ## [0.178.0] - 2026-12-21
 
 Security hardening for QR approval handoffs and API tokens (revocation, expiry, zero-wire workstation token hashing, handler error safety, workspace-scoped SSE streams, inbox verify-code enforcement, global audit logging), plus QR approval flows across `darius console` and `darius v2 push-tracker`.
