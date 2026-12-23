@@ -588,7 +588,7 @@ function guardChecks(options: RestoreOptions, deps: RestoreDeps): RestoreCheck[]
   return checks;
 }
 
-const BY_HAND = "restore it by hand: docs/backups.md, Restore, By hand";
+const BY_HAND = "restore it (By hand: extract the snapshot tarball into a fresh store directory)";
 
 /**
  * Why a full restore cannot rename the live store, or null. A symlink would

@@ -40,5 +40,11 @@ PROXY_IPS = "100.64.0.1"
 [access]
 mode = "tailnet"
 
+# If your proxy attaches X-Tailnet-Device only on explicit tailnet routes,
+# configure a route entry with identity = true in your fleet manifest:
+# [tailnet.routes.darius]
+# upstream = "darius"
+# identity = true
+
 [deploy.production]
-box = "eu"
+box = "example-box"

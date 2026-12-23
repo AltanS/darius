@@ -1,34 +1,17 @@
 # skills/
 
-Source text for the canonical Darius procedure skills used across both Claude Code installs and the
-MCP server (see [`docs/v2/architecture.md`](../docs/v2/architecture.md) and
-[`docs/v2/cutover.md`](../docs/v2/cutover.md)).
+Source text for canonical Darius procedure skills served over MCP (`src/v2/mcp/skills.ts`) and optional local installs (`darius skill install`).
 
-- Each `<name>.md` listed in `PROCEDURE_SKILLS` (`src/cli/skill.ts`) defines the skill
-  `darius-<name>`.
-- `darius skill install` copies each file to `~/.claude/skills/darius-<name>/SKILL.md` with a
-  versioned hash stamp. `darius setup` refreshes stamped files on `darius update`.
-- `src/v2/mcp/skills.ts` serves the same files directly over MCP as `darius://skills/<slug>`
-  resources and `darius-<slug>` prompts, with zero duplication.
-- The generated `darius` skill comes from the command registry (`src/cli/registry.ts`), not this
-  directory. The standalone `darius` agent is retired; install and setup remove stamped copies.
-- `darius-crystal-compiler/` holds the standalone fast-path helper (`compile.ts`) and contract
-  `SKILL.md` outside `src/v2/`.
+## How skills are delivered
 
-Edit source files here and ship them in a release. Do not patch installed copies by hand;
-`darius skill status` flags them as `edited`.
+- Each `<name>.md` listed in `PROCEDURE_SKILLS` (`src/cli/skill.ts`) defines `darius-<name>`.
+- **v2 MCP (recommended):** `src/v2/mcp/skills.ts` serves every canonical skill on demand as `darius://skills/<slug>` resources, `darius_skills_list` / `darius_skill_get` tools, and `darius-<slug>` prompts with zero local file copying.
+- **Local CLI install:** `darius skill install` copies stamped files to `~/.claude/skills/darius-<name>/SKILL.md`, and `darius setup` refreshes stamped copies on `darius update`.
+- `darius-crystal-compiler/compile.ts` holds the standalone fast-path helper library outside `src/v2/`.
 
 ## Where the tracker lives
 
-`kinds` in `.darius.toml` sets what the darius store owns. With `milestone` in `kinds`, the tracker
-tree lives in the store and the checkout has no `.tracker` path. `darius root --json` prints
-`{mode, trackerRoot, project, linked}`.
-
-Use tracker-relative paths (`M12-cart/01-api.md`, `worklog/<slug>.md`, `archive/<slug>.md`) with
-darius verbs. When reading files directly, take the base path from `trackerRoot` or `absPath`.
-Skills that edit tracker files end with a darius verb (such as `darius index --rebuild`) so edits
-are recorded.
-
-Git mode (a real `.tracker/` folder in git) is deprecated; `darius onboard` moves it into the store.
+- **v2 Control Plane (`darius mcp --remote-only`):** Milestones, specs, checks, and worklogs live in central PostgreSQL 17. Workspace slugs are inferred from `.darius.toml` (`project = "..."`) or `DARIUS_PROJECT`. Local v1 writes fail closed with `remote_only_mode`.
+- **Legacy v1 local mode:** When `milestone` is listed in `.darius.toml` `kinds`, the tracker lives in the local darius store (`darius root --json` prints `{mode, trackerRoot, project, linked}`). Git mode (`.tracker/` in git) is deprecated; migrate to v2 via `darius v2 push-tracker`.
 
 Keep prose short, factual, and free of em dashes.

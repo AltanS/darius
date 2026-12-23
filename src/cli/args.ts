@@ -33,7 +33,7 @@ import type { ParsedArgs } from "./registry.ts";
  * Every flag not listed here takes the next token as its value. A new
  * boolean flag joins this list in the same change that introduces it.
  */
-const BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
+export const BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "json",
   "stdin",
   "findings-stdin",

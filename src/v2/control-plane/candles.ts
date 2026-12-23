@@ -7,7 +7,13 @@ import { randomUUID } from "node:crypto";
 
 import type { CandleSeverity, CandleState, EventKind } from "../contracts/events.ts";
 import { ensureWorkspaceMasterDjinn, enqueueDjinnMessage } from "./djinn-engine.ts";
-import type { CandleRecord, ControlPlaneStore, StoredEventRecord } from "./store.ts";
+import type {
+  CandleRecord,
+  ControlPlaneStore,
+  DjinnMessageRecord,
+  JobRecord,
+  StoredEventRecord,
+} from "./store.ts";
 
 export interface LightCandleInput {
   readonly workspaceId: string;
@@ -23,6 +29,8 @@ export interface LightCandleInput {
 export interface CandleMutationResult {
   readonly candle: CandleRecord;
   readonly event: StoredEventRecord;
+  readonly wakeMessage?: DjinnMessageRecord | null;
+  readonly unblockedJob?: JobRecord | null;
 }
 
 /** Light (or refresh) one keyed Candle for a workspace, linked to its owning Djinn. */
@@ -142,8 +150,9 @@ export function applyCandleAction(
   });
 
   // Wake the owning Djinn immediately on a human answer or accept.
+  let wakeMessage: DjinnMessageRecord | null = null;
   if (input.isHumanOperator && (input.action === "answer" || input.action === "accept") && candle.owningDjinnId !== null) {
-    enqueueDjinnMessage(store, {
+    wakeMessage = enqueueDjinnMessage(store, {
       djinnId: candle.owningDjinnId,
       senderKind: "operator",
       senderId: input.actorId,
@@ -154,5 +163,21 @@ export function applyCandleAction(
     });
   }
 
-  return { candle, event };
+  // Resolving a job-blocked:<slug> Candle as a human operator clears the job block.
+  let unblockedJob: JobRecord | null = null;
+  if (input.isHumanOperator && candle.key.startsWith("job-blocked:")) {
+    const blockedSlug = candle.key.slice("job-blocked:".length);
+    const matchingJob = store
+      .listJobs(candle.workspaceId)
+      .find((job) => job.slug === blockedSlug && job.blockedReason !== null);
+    if (matchingJob !== undefined) {
+      unblockedJob = store.upsertJob({
+        ...matchingJob,
+        blockedReason: null,
+        consecutiveSameFailures: 0,
+      });
+    }
+  }
+
+  return { candle, event, wakeMessage, unblockedJob };
 }

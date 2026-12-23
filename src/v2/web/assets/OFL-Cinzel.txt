@@ -1,0 +1,5 @@
+Cinzel fonts (`cinzel-500.woff2`, `cinzel-600.woff2`)
+Copyright (c) 2012-2019, Natanael Gama (https://github.com/NDISCOVER/Cinzel)
+
+Licensed under the SIL Open Font License, Version 1.1.
+Full license text: https://openfontlicense.org/

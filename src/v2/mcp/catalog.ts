@@ -950,7 +950,7 @@ export interface HumanOnlyActionDescriptor {
  * `code: "human_approval_required"` guidance pointing to `/v2/ui` if an agent
  * ever guesses one of these names, while never listing them in `tools/list`.
  */
-const HUMAN_ONLY_ACTIONS: ReadonlyMap<string, HumanOnlyActionDescriptor> = new Map([
+export const HUMAN_ONLY_ACTIONS: ReadonlyMap<string, HumanOnlyActionDescriptor> = new Map([
   [
     "darius_candle_answer",
     {

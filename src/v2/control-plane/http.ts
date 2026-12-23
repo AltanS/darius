@@ -3661,7 +3661,7 @@ async function dispatchControlPlaneRequest(
     const approvedPrincipal = approval.principal;
 
     try {
-      const { candle, event } = applyCandleAction(deps.store, {
+      const { candle, event, wakeMessage, unblockedJob } = applyCandleAction(deps.store, {
         workspaceId: act.workspaceId,
         key: act.key,
         action: act.action,
@@ -3669,12 +3669,24 @@ async function dispatchControlPlaneRequest(
         actorId: approvedPrincipal.actorId,
         isHumanOperator: approvedPrincipal.isHumanSession,
       });
+      if (wakeMessage !== undefined && wakeMessage !== null) {
+        deps.onDjinnMessage?.(wakeMessage);
+      }
       deps.eventsHub.publish({
         name: "candle.updated",
         workspaceId: candle.workspaceId,
         data: { candleId: candle.id, key: candle.key, state: candle.state, eventId: event.event_id },
       });
-      return { status: 200, body: { ok: true, candleId: candle.id, state: candle.state, trustedEventId: candle.trustedEventId } };
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          candleId: candle.id,
+          state: candle.state,
+          trustedEventId: candle.trustedEventId,
+          unblockedJobSlug: unblockedJob?.slug ?? null,
+        },
+      };
     } catch (cause) {
       return jsonError(404, cause instanceof Error ? cause.message : String(cause));
     }

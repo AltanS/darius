@@ -74,7 +74,7 @@ function printHelpText(): void {
   console.log("\nTracker verbs (milestones, specs, worklogs, vigils). They act on the tracker tree: in the darius");
   console.log("store when the marker's kinds list milestone (darius root prints where), else in .tracker/:");
   console.log(`  ${[...LEGACY_VERBS].join(", ")}`);
-  console.log("\nThe full command surface is planned in docs/concept.md.");
+  console.log("\nSee docs/v2/architecture.md and 'darius help <command>' for command details.");
 }
 
 const helpCommand: Command = {

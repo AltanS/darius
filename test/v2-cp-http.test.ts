@@ -199,3 +199,78 @@ test("SEP-3415 poll supports cursors + truncation and cross-workspace routing ch
   );
   assert.equal(okRoute.status, 200);
 });
+
+test("POST /v2/candles/action invokes onDjinnMessage immediately and clears job.blockedReason for job-blocked Candles", async () => {
+  const wokeMessages: string[] = [];
+  const baseDeps = makeFixture();
+  const deps = {
+    ...baseDeps,
+    onDjinnMessage: (msg: { readonly body: string }) => {
+      wokeMessages.push(msg.body);
+    },
+  };
+
+  deps.store.upsertJob({
+    id: "job_feed",
+    workspaceId: "ws_a",
+    djinnId: null,
+    slug: "feed-import",
+    title: "Feed import",
+    triggerKind: "schedule",
+    scheduleCron: "*/30 * * * *",
+    checkCommand: null,
+    isolationOverride: null,
+    readsUntrustedExt: false,
+    paused: false,
+    blockedReason: "3 identical consecutive failures: HTTP 404",
+    consecutiveSameFailures: 3,
+    lastFailureReason: "HTTP 404",
+    nextDueAt: "2026-12-24T00:30:00Z",
+  });
+
+  const light = await handleControlPlaneRequest(
+    {
+      method: "POST",
+      path: "/v2/candles/light",
+      host: "darius.example.internal",
+      remoteIp: "127.0.0.1",
+      authorization: "Bearer order-token-plain",
+      tailnetDevice: null,
+      body: JSON.stringify({
+        workspaceId: "ws_a",
+        key: "job-blocked:feed-import",
+        title: "feed-import blocked",
+        body: "3 identical failures",
+        severity: "high",
+      }),
+    },
+    deps,
+  );
+  assert.equal(light.status, 200);
+
+  const answer = await handleControlPlaneRequest(
+    {
+      method: "POST",
+      path: "/v2/candles/action",
+      host: "darius.example.internal",
+      remoteIp: "100.64.0.1",
+      authorization: null,
+      tailnetDevice: "phone-1",
+      body: JSON.stringify({
+        workspaceId: "ws_a",
+        key: "job-blocked:feed-import",
+        action: "answer",
+        note: "Feed URL moved; retry with updated endpoint.",
+      }),
+    },
+    deps,
+  );
+  assert.equal(answer.status, 200);
+  assert.equal(wokeMessages.length, 1);
+  assert.match(wokeMessages[0] ?? "", /job-blocked:feed-import answered/u);
+
+  const jobAfter = deps.store.listJobs("ws_a").find((j) => j.slug === "feed-import");
+  assert.ok(jobAfter !== undefined);
+  assert.equal(jobAfter.blockedReason, null);
+  assert.equal(jobAfter.consecutiveSameFailures, 0);
+});

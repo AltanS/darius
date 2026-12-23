@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 import html
 import json
-import os
 import re
 import shutil
 import sys
@@ -29,6 +28,25 @@ class DocPage:
     body_html: str
 
 
+# Curated public docs published from default `docs/` (excludes internal/historical records
+# such as concept.md, backlog.md, and legacy drafts).
+PUBLIC_DOC_PATHS: tuple[str, ...] = (
+    "v2/quickstart.md",
+    "v2/install.md",
+    "v2/architecture.md",
+    "v2/mcp.md",
+    "v2/console-and-ui.md",
+    "v2/self-hosting.md",
+    "v2/security.md",
+    "v2/bay-deploy.md",
+    "v2/cutover.md",
+    "glossary.md",
+    "marker.md",
+    "keys.md",
+    "collie.md",
+)
+
+
 def build_leak_patterns() -> list[tuple[str, re.Pattern[str]]]:
     """Build secret and private-host detection regexes without embedding literal key prefixes."""
     ant_prefix = "-".join(["sk", "ant", "api"])
@@ -42,21 +60,59 @@ def build_leak_patterns() -> list[tuple[str, re.Pattern[str]]]:
         ("github_pat", re.compile(re.escape(gh_prefix) + r"[A-Za-z0-9]{20,}")),
         ("aws_access_key", re.compile(re.escape(aws_prefix) + r"[0-9A-Z]{16}")),
         ("private_key_block", re.compile(priv_key)),
-        ("private_tailnet_domain", re.compile(r"\.ts\.[a-z0-9-]+\.com\b", re.IGNORECASE)),
+        (
+            "private_tailnet_domain",
+            re.compile(r"\.ts\.[a-z0-9-]+\.com\b|\b[a-z0-9-]+\.ts\.net\b", re.IGNORECASE),
+        ),
     ]
 
 
-def scan_for_leaks(docs_dir: Path) -> list[str]:
+def scan_files_for_leaks(paths: list[Path], base_dir: Path) -> list[str]:
     patterns = build_leak_patterns()
     findings: list[str] = []
-    for md_path in sorted(docs_dir.rglob("*.md")):
-        rel = md_path.relative_to(docs_dir).as_posix()
-        text = md_path.read_text(encoding="utf-8")
+    for file_path in sorted(paths):
+        if not file_path.is_file():
+            continue
+        try:
+            rel = file_path.relative_to(base_dir).as_posix()
+        except ValueError:
+            rel = file_path.as_posix()
+        text = file_path.read_text(encoding="utf-8", errors="ignore")
         for line_no, line in enumerate(text.splitlines(), start=1):
             for label, regex in patterns:
                 if regex.search(line):
                     findings.append(f"{rel}:{line_no}: matched {label}")
     return findings
+
+
+def scan_for_leaks(docs_dir: Path, repo_root: Path | None = None) -> list[str]:
+    paths: list[Path] = list(docs_dir.rglob("*.md"))
+    base_dir = docs_dir
+    if repo_root is not None:
+        base_dir = repo_root
+        readme = repo_root / "README.md"
+        if readme.is_file():
+            paths.append(readme)
+        skills_dir = repo_root / "skills"
+        if skills_dir.is_dir():
+            paths.extend(skills_dir.rglob("*.md"))
+        deploy_dir = repo_root / "deploy"
+        if deploy_dir.is_dir():
+            paths.extend(p for p in deploy_dir.rglob("*") if p.is_file())
+    return scan_files_for_leaks(paths, base_dir)
+
+
+def rewrite_doc_href(href: str) -> str:
+    if href.startswith(("http://", "https://", "/", "#")):
+        return href
+    if "#" in href:
+        path_part, anchor = href.split("#", 1)
+        if path_part.endswith(".md"):
+            return f"{path_part[:-3]}.html#{anchor}"
+        return href
+    if href.endswith(".md"):
+        return f"{href[:-3]}.html"
+    return href
 
 
 def render_inline(text: str) -> str:
@@ -74,8 +130,11 @@ def render_inline(text: str) -> str:
     def replace_link(match: re.Match[str]) -> str:
         label = match.group(1)
         href = match.group(2).strip()
-        if href.startswith(("http://", "https://", "/", "#", "./", "../")):
-            return f'<a href="{href}">{label}</a>'
+        if href.startswith(("http://", "https://", "/", "#", "./", "../")) or re.match(
+            r"^[A-Za-z0-9_./-]+\.(?:md|html)(?:#[A-Za-z0-9_-]+)?$", href
+        ):
+            rewritten = rewrite_doc_href(href)
+            return f'<a href="{rewritten}">{label}</a>'
         return label
 
     escaped = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", replace_link, escaped)
@@ -85,6 +144,20 @@ def render_inline(text: str) -> str:
     for idx, token in enumerate(code_tokens):
         escaped = escaped.replace(f"\x00CODE{idx}\x00", token)
     return escaped
+
+
+def split_table_row(line: str) -> list[str]:
+    trimmed = line.strip()
+    if trimmed.startswith("|"):
+        trimmed = trimmed[1:]
+    if trimmed.endswith("|"):
+        trimmed = trimmed[:-1]
+    return [cell.strip() for cell in trimmed.split("|")]
+
+
+def is_table_separator(line: str) -> bool:
+    cells = split_table_row(line)
+    return len(cells) > 0 and all(re.match(r"^:?-{3,}:?$", c) is not None for c in cells)
 
 
 def markdown_to_html(md_text: str) -> tuple[str, str]:
@@ -110,13 +183,18 @@ def markdown_to_html(md_text: str) -> tuple[str, str]:
             out.append(f"</{list_tag}>")
             list_tag = None
 
-    for raw_line in lines:
-        if raw_line.startswith("```"):
+    idx = 0
+    total = len(lines)
+    while idx < total:
+        raw_line = lines[idx]
+        stripped = raw_line.strip()
+
+        if stripped.startswith("```"):
             flush_para()
             close_list()
             if not in_code:
                 in_code = True
-                code_lang = html.escape(raw_line[3:].strip(), quote=True)
+                code_lang = html.escape(stripped[3:].strip(), quote=True)
                 code_lines = []
             else:
                 cls = f' class="lang-{code_lang}"' if code_lang else ""
@@ -125,16 +203,25 @@ def markdown_to_html(md_text: str) -> tuple[str, str]:
                 in_code = False
                 code_lang = ""
                 code_lines = []
+            idx += 1
             continue
 
         if in_code:
             code_lines.append(raw_line)
+            idx += 1
             continue
 
-        stripped = raw_line.strip()
         if not stripped:
             flush_para()
             close_list()
+            idx += 1
+            continue
+
+        if re.match(r"^-{3,}$", stripped):
+            flush_para()
+            close_list()
+            out.append("<hr />")
+            idx += 1
             continue
 
         heading = re.match(r"^(#{1,4})\s+(.+)$", stripped)
@@ -147,12 +234,34 @@ def markdown_to_html(md_text: str) -> tuple[str, str]:
                 title = raw_heading
             slug = re.sub(r"[^a-z0-9]+", "-", raw_heading.lower()).strip("-") or "section"
             out.append(f'<h{level} id="{slug}">{render_inline(raw_heading)}</h{level}>')
+            idx += 1
+            continue
+
+        # GFM pipe table: header row followed by separator row.
+        if "|" in stripped and idx + 1 < total and is_table_separator(lines[idx + 1]):
+            flush_para()
+            close_list()
+            headers = split_table_row(stripped)
+            idx += 2
+            rows: list[list[str]] = []
+            while idx < total and "|" in lines[idx].strip() and lines[idx].strip():
+                rows.append(split_table_row(lines[idx]))
+                idx += 1
+            th_html = "".join(f"<th>{render_inline(h)}</th>" for h in headers)
+            body_rows = []
+            for row in rows:
+                td_html = "".join(f"<td>{render_inline(c)}</td>" for c in row)
+                body_rows.append(f"<tr>{td_html}</tr>")
+            out.append(
+                f"<table><thead><tr>{th_html}</tr></thead><tbody>{''.join(body_rows)}</tbody></table>"
+            )
             continue
 
         if stripped.startswith("> "):
             flush_para()
             close_list()
             out.append(f"<blockquote><p>{render_inline(stripped[2:].strip())}</p></blockquote>")
+            idx += 1
             continue
 
         ul_match = re.match(r"^[-*]\s+(.+)$", stripped)
@@ -163,6 +272,7 @@ def markdown_to_html(md_text: str) -> tuple[str, str]:
                 list_tag = "ul"
                 out.append("<ul>")
             out.append(f"<li>{render_inline(ul_match.group(1))}</li>")
+            idx += 1
             continue
 
         ol_match = re.match(r"^\d+\.\s+(.+)$", stripped)
@@ -173,10 +283,12 @@ def markdown_to_html(md_text: str) -> tuple[str, str]:
                 list_tag = "ol"
                 out.append("<ol>")
             out.append(f"<li>{render_inline(ol_match.group(1))}</li>")
+            idx += 1
             continue
 
         close_list()
         para_lines.append(stripped)
+        idx += 1
 
     flush_para()
     close_list()
@@ -286,6 +398,19 @@ blockquote {
   border-radius: 8px;
   background: var(--surface-alt);
 }
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 14px 0;
+  font-size: 14px;
+}
+th, td {
+  border: 1px solid var(--border);
+  padding: 8px 10px;
+  text-align: left;
+}
+th { background: var(--surface-alt); }
+hr { border: 0; border-top: 1px solid var(--border); margin: 20px 0; }
 """
 
 SITE_JS = """
@@ -383,9 +508,17 @@ def read_package_version(repo_root: Path) -> str:
     return "0.0.0"
 
 
-def build_site(docs_dir: Path, out_dir: Path, version: str) -> list[DocPage]:
+def collect_markdown_files(docs_dir: Path, use_curated: bool) -> list[Path]:
+    if use_curated:
+        curated = [docs_dir / rel for rel in PUBLIC_DOC_PATHS if (docs_dir / rel).is_file()]
+        if curated:
+            return curated
+    return sorted(docs_dir.rglob("*.md"))
+
+
+def build_site(docs_dir: Path, out_dir: Path, version: str, use_curated: bool = False) -> list[DocPage]:
     pages: list[DocPage] = []
-    for md_path in sorted(docs_dir.rglob("*.md")):
+    for md_path in collect_markdown_files(docs_dir, use_curated):
         rel = md_path.relative_to(docs_dir)
         rel_posix = rel.as_posix()
         out_html = rel.with_suffix(".html").as_posix()
@@ -420,11 +553,11 @@ def build_site(docs_dir: Path, out_dir: Path, version: str) -> list[DocPage]:
     ]
     index_body = (
         f"<h1>darius Documentation (v{html.escape(version)})</h1>"
-        "<p>Workflow scheduler and speakable durable Djinn platform.</p>"
+        "<p>Self-hosted control plane and sandboxed runner for autonomous engineering tasks, scheduled checks, and milestone tracking.</p>"
         "<h2>v2 Platform Guides</h2><ul>"
         + "".join(v2_cards)
         + "</ul>"
-        + ("<h2>Additional Reference</h2><ul>" + "".join(ref_cards) + "</ul>" if ref_cards else "")
+        + ("<h2>Reference</h2><ul>" + "".join(ref_cards) + "</ul>" if ref_cards else "")
     )
     (out_dir / "index.html").write_text(
         render_page_html("Overview", version, "index.html", pages, index_body),
@@ -453,8 +586,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: docs directory not found: {docs_dir}", file=sys.stderr)
         return 1
 
+    is_default_docs = docs_dir == (repo_root / "docs").resolve()
+
     if args.check_leaks:
-        leaks = scan_for_leaks(docs_dir)
+        leaks = scan_for_leaks(docs_dir, repo_root if is_default_docs else None)
         if leaks:
             print("ERROR: public-repo leak check failed:", file=sys.stderr)
             for item in leaks:
@@ -462,7 +597,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
     version = args.version.strip() or read_package_version(repo_root)
-    pages = build_site(docs_dir, out_dir, version)
+    pages = build_site(docs_dir, out_dir, version, use_curated=is_default_docs)
     print(f"Built {len(pages)} doc pages into {out_dir} (v{version})")
     return 0
 

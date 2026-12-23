@@ -61,7 +61,7 @@ A short stub from a long execution trace is the correct outcome, not a failure t
 
 ## Keywords
 
-<one greppable line: entity names, error strings, slugs, route/CPT names, file names>
+<one greppable line: entity names, error strings, slugs, route/model names, file names>
 
 ## Trail
 

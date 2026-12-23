@@ -987,9 +987,9 @@ test("DuckDB CLI backend spawns with stripped env (zero VAULT_MASTER_KEY_HEX) an
 });
 
 test("External Crystal Compiler Skill splits deterministically, fails closed on held-out mismatches, and builds honest Candles", async () => {
-  const skillDoc = readFileSync(join(ROOT, "skills/darius-crystal-compiler/SKILL.md"), "utf8");
-  assert.equal(skillDoc.includes("\u2014"), false, "SKILL.md must not contain em dashes");
-  assert.equal(skillDoc.includes("\u2013"), false, "SKILL.md must not contain en dashes");
+  const skillDoc = readFileSync(join(ROOT, "skills/crystal-compiler.md"), "utf8");
+  assert.equal(skillDoc.includes("\u2014"), false, "crystal-compiler.md must not contain em dashes");
+  assert.equal(skillDoc.includes("\u2013"), false, "crystal-compiler.md must not contain en dashes");
   assert.match(skillDoc, /splitTrainAndHeldOut/u);
   assert.match(skillDoc, /evaluateCandidateFastPath/u);
   assert.match(skillDoc, /buildPromotionCandleProposal/u);

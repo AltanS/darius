@@ -17,11 +17,20 @@ test("build_docs_site.py builds clean self-contained HTML with leak check, sideb
     const archPath = join(outDir, "v2", "architecture.html");
     const cutoverPath = join(outDir, "v2", "cutover.html");
     const bayPath = join(outDir, "v2", "bay-deploy.html");
+    const quickstartPath = join(outDir, "v2", "quickstart.html");
+    const installPath = join(outDir, "v2", "install.html");
+    const securityPath = join(outDir, "v2", "security.html");
 
     assert.equal(existsSync(indexPath), true);
     assert.equal(existsSync(archPath), true);
     assert.equal(existsSync(cutoverPath), true);
     assert.equal(existsSync(bayPath), true);
+    assert.equal(existsSync(quickstartPath), true);
+    assert.equal(existsSync(installPath), true);
+    assert.equal(existsSync(securityPath), true);
+    // Internal historical records and backlogs must never publish onto the public site.
+    assert.equal(existsSync(join(outDir, "concept.html")), false);
+    assert.equal(existsSync(join(outDir, "backlog.html")), false);
 
     const indexHtml = readFileSync(indexPath, "utf8");
     assert.ok(indexHtml.includes('id="doc-filter"'));
@@ -33,6 +42,10 @@ test("build_docs_site.py builds clean self-contained HTML with leak check, sideb
     const archHtml = readFileSync(archPath, "utf8");
     assert.ok(archHtml.includes("Speakable Durable Djinns"));
     assert.ok(archHtml.includes("Candles"));
+
+    const installHtml = readFileSync(installPath, "utf8");
+    assert.ok(installHtml.includes("<table>"), "GFM tables must render as HTML tables");
+    assert.ok(installHtml.includes('href="self-hosting.html"'), "relative .md links must rewrite to .html");
 
     const cutoverHtml = readFileSync(cutoverPath, "utf8");
     assert.ok(cutoverHtml.includes("Operator Approval Gate"));
@@ -56,6 +69,17 @@ test("build_docs_site.py --check-leaks exits non-zero when a private tailnet hos
     );
     assert.notEqual(res.status, 0);
     assert.ok(res.stderr.includes("private_tailnet_domain"));
+
+    // Standard Tailscale MagicDNS (*.ts.net) domains must also fail the leak check.
+    const fakeTsNet = ["box", "tail1234", "ts", "net"].join(".");
+    writeFileSync(join(docsDir, "leaked.md"), `# Bad Doc\n\nReachable at ${fakeTsNet}.\n`, "utf8");
+    const resTsNet = spawnSync(
+      "python3",
+      ["scripts/build_docs_site.py", "--docs-dir", docsDir, "--out", outDir, "--check-leaks"],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(resTsNet.status, 0);
+    assert.ok(resTsNet.stderr.includes("private_tailnet_domain"));
   } finally {
     rmSync(docsDir, { recursive: true, force: true });
     rmSync(outDir, { recursive: true, force: true });

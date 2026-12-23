@@ -2,6 +2,31 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.180.0] - 2026-12-23
+
+Public documentation overhaul and code-generated `schemaVersion: 1` reference exporter for Darius v2.
+
+### Added
+
+- **Declarative v2 env spec (`src/v2/contracts/env-spec.ts`).** Single source of truth for Control Plane, S3 sink, worker, and CLI/MCP environment variables, checked against runtime parsers by `test/v2-docs-export.test.ts`.
+- **Reference JSON exporter (`scripts/export_docs_ref.ts`).** Exports `schemaVersion: 1` JSON (`manifest.json`, `cli.json`, `console.json`, `mcp.json`, `env.json`, `data-model.json`) directly from code contracts with built-in leak checks.
+- **Public v2 guides (`docs/v2/{quickstart,install,mcp,console-and-ui,self-hosting,security}.md`).** Concise guides covering only shipped v2 behavior.
+- **Cinzel font attribution (`src/v2/web/assets/OFL-Cinzel.txt`).** SIL OFL 1.1 notice for bundled display fonts and MIT attribution in `README.md`.
+
+### Changed
+
+- **Truth-aligned docs (`README.md`, `AGENTS.md`, `docs/v2/{architecture,bay-deploy,cutover}.md`, `docs/{marker,keys,collie,glossary}.md`, `skills/{README,v2,crystal-compiler}.md`).** Replaced stale v1 instructions and un-wired overclaims with lean v2 docs and explicit experimental boundaries.
+- **Hardened static builder and leak scanner (`scripts/build_docs_site.py`).** Added curated public page allowlist (excluding internal `concept.md` and `backlog.md`), GFM table rendering, indented code fence parsing, relative `.md` link rewriting, `*.ts.net` leak detection, and repo-wide scanning across `README.md`, `skills/`, and `deploy/`.
+
+### Fixed
+
+- **Candle action Djinn wake and job unblock (`src/v2/control-plane/candles.ts`, `src/v2/control-plane/http.ts`).** `POST /v2/candles/action` now invokes `onDjinnMessage` immediately after enqueuing a trusted operator reply, and human resolution of a `job-blocked:<slug>` Candle clears `blockedReason` and resets `consecutiveSameFailures` on the matching job.
+- **Public example cleanup (`deploy/bay.toml.example`).** Replaced production box name with `example-box` and documented explicit `[tailnet.routes.darius]` identity routing.
+
+### Removed
+
+- Deleted obsolete v1 docs (`docs/backups.md`, `docs/plan-tonight.md`, `docs/ui-atoms.md`) and duplicate `skills/darius-crystal-compiler/SKILL.md`.
+
 ## [0.179.2] - 2026-12-23
 
 Correct `/v2/ui` banner text and unquote YAML frontmatter scalars during tracker import and in existing Postgres rows.
