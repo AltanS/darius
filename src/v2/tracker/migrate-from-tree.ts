@@ -83,6 +83,46 @@ function stripHtmlTags(text: string): string {
   return text.replace(/<[^>]*>/gu, " ").replace(/\s+/gu, " ").trim();
 }
 
+/** Unquote a valid single- or double-quoted YAML scalar while leaving plain strings untouched. */
+export function unquoteYamlScalar(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length < 2) return trimmed;
+  if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    const inner = trimmed.slice(1, -1);
+    if (inner.replaceAll("''", "").includes("'")) return trimmed;
+    return inner.replaceAll("''", "'");
+  }
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    const inner = trimmed.slice(1, -1);
+    let out = "";
+    for (let i = 0; i < inner.length; i += 1) {
+      const ch = inner[i] ?? "";
+      if (ch === '"') return trimmed;
+      if (ch === "\\") {
+        if (i + 1 >= inner.length) return trimmed;
+        const next = inner[i + 1] ?? "";
+        if (next === '"') out += '"';
+        else if (next === "\\") out += "\\";
+        else if (next === "n") out += "\n";
+        else if (next === "r") out += "\r";
+        else if (next === "t") out += "\t";
+        else if (next === "/") out += "/";
+        else out += `\\${next}`;
+        i += 1;
+        continue;
+      }
+      out += ch;
+    }
+    return out;
+  }
+  return trimmed;
+}
+
+function nonEmptyField(frontmatter: ParsedFrontmatter, key: string): string | null {
+  const value = frontmatter.fields.get(key);
+  return value !== undefined && value.length > 0 ? value : null;
+}
+
 function parseFrontmatter(raw: string): ParsedFrontmatter {
   const fields = new Map<string, string>();
   const lists = new Map<string, string[]>();
@@ -107,7 +147,7 @@ function parseFrontmatter(raw: string): ParsedFrontmatter {
     const listMatch = /^\s+-\s+(.+)$/u.exec(line);
     if (listMatch !== null && currentListKey !== null) {
       const target = lists.get(currentListKey);
-      if (target !== undefined) target.push((listMatch[1] ?? "").trim());
+      if (target !== undefined) target.push(unquoteYamlScalar(listMatch[1] ?? ""));
       continue;
     }
     const kvMatch = /^([A-Za-z0-9_-]+):\s*(.*)$/u.exec(line);
@@ -120,9 +160,12 @@ function parseFrontmatter(raw: string): ParsedFrontmatter {
     if (val === "") {
       currentListKey = key;
       lists.set(key, []);
+    } else if (val === "[]") {
+      currentListKey = null;
+      lists.set(key, []);
     } else {
       currentListKey = null;
-      fields.set(key, val);
+      fields.set(key, unquoteYamlScalar(val));
     }
   }
   const body = lines.slice(endIndex + 1).join("\n");
@@ -379,7 +422,7 @@ export function importTrackerTree(store: ControlPlaneStore, opts: ImportTrackerT
       title,
       summary,
       status: deriveMilestoneStatus(fm, importedSpecs),
-      owner: fm.fields.get("owner") ?? null,
+      owner: nonEmptyField(fm, "owner"),
       targetDate: parseOptionalTargetDate(fm.fields.get("target")),
       readmeMd: readmeRaw,
       lastWorkAt: latestWorkIso,
@@ -414,7 +457,7 @@ export function importTrackerTree(store: ControlPlaneStore, opts: ImportTrackerT
       title,
       summary,
       status: "archived",
-      owner: fm.fields.get("owner") ?? null,
+      owner: nonEmptyField(fm, "owner"),
       targetDate: null,
       readmeMd: raw,
       lastWorkAt: completedAt,

@@ -220,6 +220,7 @@ export function renderShell(opts: ShellRenderOptions): string {
       ? ""
       : `\n<script type="application/json" id="passkey-config">${safeJsonScript(JSON.stringify(opts.passkeyConfig))}</script>`;
 
+  const needsYouText = `${String(approvalsPendingCount)} ${approvalsPendingCount === 1 ? "item needs" : "items need"} you`;
   const mbarApproveCls = [
     "mbar-approve",
     approvalsPendingCount > 0 ? "has-pending" : "",
@@ -227,7 +228,7 @@ export function renderShell(opts: ShellRenderOptions): string {
   ]
     .filter((c) => c.length > 0)
     .join(" ");
-  const mbarApproveHtml = `<a class="${mbarApproveCls}" href="/v2/ui/approve" aria-label="Approvals${approvalsPendingCount > 0 ? ` (${String(approvalsPendingCount)} outstanding)` : ""}">${renderIcon("approval", 20, "ico")}<span class="mbar-approve-label">Approvals</span>${approvalsPendingCount > 0 ? `<span class="mbar-approve-count">${String(approvalsPendingCount)}</span>` : ""}</a>`;
+  const mbarApproveHtml = `<a class="${mbarApproveCls}" href="/v2/ui/approve" aria-label="Approvals${approvalsPendingCount > 0 ? ` (${needsYouText})` : ""}">${renderIcon("approval", 20, "ico")}<span class="mbar-approve-label">Approvals</span>${approvalsPendingCount > 0 ? `<span class="mbar-approve-count">${String(approvalsPendingCount)}</span>` : ""}</a>`;
 
   const approveBarParts: string[] = [];
   if (opts.snapshot.pendingApprovals > 0) {
@@ -242,7 +243,7 @@ export function renderShell(opts: ShellRenderOptions): string {
   }
   const approveBarHtml =
     approvalsPendingCount > 0 && opts.activeSection !== "approve"
-      ? `<div class="approve-bar" role="status"><span class="approve-bar-text">${renderIcon("approval", 20, "ico")}<strong>${String(approvalsPendingCount)} ${approvalsPendingCount === 1 ? "approval" : "approvals"} outstanding</strong><span class="muted small">(${escapeHtml(approveBarParts.join(", "))})</span></span><a class="act-btn" href="/v2/ui/approve">Review</a></div>`
+      ? `<div class="approve-bar" role="status"><span class="approve-bar-text">${renderIcon("approval", 20, "ico")}<strong>${needsYouText}</strong><span class="muted small">(${escapeHtml(approveBarParts.join(", "))})</span></span><a class="act-btn" href="/v2/ui/approve">Review</a></div>`
       : "";
 
   return `<!doctype html>

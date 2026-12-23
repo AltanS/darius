@@ -8,6 +8,7 @@ import { MemoryControlPlaneStore } from "../src/v2/control-plane/store.ts";
 import {
   exportTrackerSnapshotMarkdown,
   importTrackerTree,
+  unquoteYamlScalar,
   verifyTrackerMigrationParity,
 } from "../src/v2/tracker/migrate-from-tree.ts";
 
@@ -237,4 +238,99 @@ test("acquireSpecClaim enforces exclusive TTL lock and allows takeover after exp
   assert.equal(store.releaseSpecClaim("sp:ms_1:01-schema", "djinn_a"), false);
   assert.equal(store.releaseSpecClaim("sp:ms_1:01-schema", "djinn_b"), true);
   assert.equal(store.getSpecClaim("sp:ms_1:01-schema", "2026-12-14T10:07:30Z"), null);
+});
+
+test("unquoteYamlScalar and importTrackerTree strip YAML quotes while preserving literal heading quotes", () => {
+  assert.equal(unquoteYamlScalar("'Simple: title'"), "Simple: title");
+  assert.equal(unquoteYamlScalar("'The token''s body: part 2'"), "The token's body: part 2");
+  assert.equal(unquoteYamlScalar('"Double: quoted \\"value\\" \\\\ path"'), 'Double: quoted "value" \\ path');
+  assert.equal(unquoteYamlScalar('""'), "");
+  assert.equal(unquoteYamlScalar("''"), "");
+  // Literal headings that begin and end with quotes around distinct phrases are not valid YAML scalars.
+  assert.equal(
+    unquoteYamlScalar('"Cannot tell": the screen now, "It arrived", "Send again"'),
+    '"Cannot tell": the screen now, "It arrived", "Send again"',
+  );
+  assert.equal(
+    unquoteYamlScalar("'First' and 'Second'"),
+    "'First' and 'Second'",
+  );
+
+  const treeDir = mkdtempSync(join(tmpdir(), "darius-v2-tracker-yaml-"));
+  try {
+    const m3Dir = join(treeDir, "M3-quoted-fields");
+    const archiveDir = join(treeDir, "archive");
+    mkdirSync(m3Dir, { recursive: true });
+    mkdirSync(archiveDir, { recursive: true });
+
+    writeFileSync(
+      join(m3Dir, "00-README.md"),
+      `---
+name: 'A durable agent: the token''s body'
+owner: "operator"
+target: ""
+---
+
+# A durable agent: the token's body
+
+## Goal
+
+Ensure YAML quotes never leak into imported titles.
+`,
+      "utf8",
+    );
+
+    writeFileSync(
+      join(m3Dir, "01-quoted-deps.md"),
+      `---
+updated: 2026-12-23
+depends_on:
+  - '00'
+  - "02"
+---
+
+# "Cannot tell": the screen now, "It arrived", "Send again"
+
+## Verification Checklist
+
+- [ ] Works cleanly
+`,
+      "utf8",
+    );
+
+    writeFileSync(
+      join(archiveDir, "M1-double-quoted.md"),
+      `---
+name: "Steer or queue: mid-turn sends"
+owner: 'maintainer'
+goal: 'Archived goal: keep it clean'
+---
+
+# Steer or queue: mid-turn sends
+`,
+      "utf8",
+    );
+
+    const store = new MemoryControlPlaneStore();
+    importTrackerTree(store, { treeDir, workspaceId: "ws_yaml" });
+
+    const activeMs = store.getMilestone("ws_yaml", "M3-quoted-fields");
+    assert.ok(activeMs !== null);
+    assert.equal(activeMs.title, "A durable agent: the token's body");
+    assert.equal(activeMs.owner, "operator");
+    assert.equal(activeMs.targetDate, null);
+
+    const specs = store.listSpecs(activeMs.id);
+    assert.equal(specs.length, 1);
+    assert.equal(specs[0]?.title, '"Cannot tell": the screen now, "It arrived", "Send again"');
+    assert.deepEqual(specs[0]?.dependsOn, ["00", "02"]);
+
+    const archivedMs = store.getMilestone("ws_yaml", "M1-double-quoted");
+    assert.ok(archivedMs !== null);
+    assert.equal(archivedMs.title, "Steer or queue: mid-turn sends");
+    assert.equal(archivedMs.owner, "maintainer");
+    assert.equal(archivedMs.summary, "Archived goal: keep it clean");
+  } finally {
+    rmSync(treeDir, { recursive: true, force: true });
+  }
 });

@@ -2,6 +2,16 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.179.2] - 2026-12-23
+
+Correct `/v2/ui` banner text and unquote YAML frontmatter scalars during tracker import and in existing Postgres rows.
+
+### Fixed
+
+- **Approvals banner (`src/v2/web/shell.ts`).** The banner and the Approvals button label now say "1 item needs you". They no longer call a lit Candle an approval.
+- **Tracker frontmatter YAML unquoting (`src/v2/tracker/migrate-from-tree.ts`).** `parseFrontmatter()` now unquotes valid single-quoted (`'...'`, `''` -> `'`) and double-quoted (`"..."`, `\"`, `\\`) YAML scalars in fields and list items (`name`, `owner`, `goal`, `depends_on`) while leaving literal quotes in Markdown headings untouched.
+- **Stored tracker scalar repair (`sql/v2/009_unquote_tracker_yaml_scalars.sql`).** Idempotent migration cleans previously imported YAML-quoted milestone titles (verified against `readme_md` frontmatter `name:`), milestone owners, and `specs.depends_on_refs` entries.
+
 ## [0.179.1] - 2026-12-22
 
 Small `/v2/ui` fixes for real workspace data on phones.

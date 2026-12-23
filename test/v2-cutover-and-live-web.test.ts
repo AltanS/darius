@@ -1545,7 +1545,8 @@ test("0.176.1: phone-first /v2/ui/approve pre-fill route, /v2/ui/approvals redir
   assert.match(homeWithOutstanding.rawBody, /class="mbar-approve has-pending" href="\/v2\/ui\/approve"/u);
   assert.match(homeWithOutstanding.rawBody, /class="mbar-approve-count">1</u);
   assert.match(homeWithOutstanding.rawBody, /class="approve-bar"/u);
-  assert.match(homeWithOutstanding.rawBody, /1 approval outstanding/u);
+  assert.match(homeWithOutstanding.rawBody, /<strong>1 item needs you<\/strong>/u);
+  assert.match(homeWithOutstanding.rawBody, /aria-label="Approvals \(1 item needs you\)"/u);
 
   // 3. Non-approver device gets warning banner and disabled Confirm button.
   const nonApprover = await handleControlPlaneRequest(

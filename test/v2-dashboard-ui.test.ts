@@ -292,14 +292,18 @@ test("/v2/ui copy and empty states stay correct with one open item, no Djinn, an
     return res.rawBody ?? "";
   };
 
-  // Two open items take the plural verb.
-  assert.match(await page("/v2/ui"), /1 lit candle<\/a> and <a [^>]*>1 pending approval<\/a> need you\./u);
+  // Two open items take the plural verb, in the headline and in the banner.
+  const twoOpen = await page("/v2/ui");
+  assert.match(twoOpen, /1 lit candle<\/a> and <a [^>]*>1 pending approval<\/a> need you\./u);
+  assert.ok(twoOpen.includes("<strong>2 items need you</strong>"));
 
   // One open item takes the singular verb.
   const approval = deps.store.getApproval("apr_1");
   assert.ok(approval);
   deps.store.createApproval({ ...approval, status: "denied", resolvedAt: "2026-12-14T10:06:00Z" });
-  assert.match(await page("/v2/ui"), /1 lit candle<\/a> needs you\./u);
+  const oneOpen = await page("/v2/ui");
+  assert.match(oneOpen, /1 lit candle<\/a> needs you\./u);
+  assert.ok(oneOpen.includes("<strong>1 item needs you</strong>"));
 
   // An empty thread shows its heading, and the hint does not name a side of the screen.
   deps.store.upsertWorkspace({
