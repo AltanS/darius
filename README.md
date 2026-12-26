@@ -4,6 +4,8 @@ Darius is a self-hosted control plane and sandboxed runner for autonomous engine
 
 A central PostgreSQL 17 server coordinates durable workspace agents (**Djinns**), scheduled jobs, and an immutable event log queryable via read-only SQL (plus optional S3 Parquet exports for DuckDB). Human operators control spend, risky external writes, and open decisions (**Candles**) through an MCP server, a terminal console (`darius console`), and a phone-first web UI (`/v2/ui`).
 
+**Website & Docs:** [https://darius.sprqvntrs.com](https://darius.sprqvntrs.com) · **Quickstart:** [docs/v2/quickstart.md](docs/v2/quickstart.md) · **Glossary:** [docs/glossary.md](docs/glossary.md)
+
 ## Install
 
 Requires **Bun 1.1+** or **Node.js 22.6+**. Sandboxed worker runs use rootless **Podman** on Linux.
@@ -45,6 +47,7 @@ See [5-Minute Quickstart](docs/v2/quickstart.md) for PostgreSQL setup, adding va
 
 ## Documentation
 
+- **Website:** [https://darius.sprqvntrs.com](https://darius.sprqvntrs.com)
 - **Start:** [5-Minute Quickstart](docs/v2/quickstart.md), [Install & Runtimes](docs/v2/install.md)
 - **Learn:** [Architecture & Core Concepts](docs/v2/architecture.md), [MCP Server & Events](docs/v2/mcp.md), [Console & Web UI](docs/v2/console-and-ui.md), [Glossary](docs/glossary.md)
 - **Operate:** [Self-Hosting Control Plane & Workers](docs/v2/self-hosting.md), [Security & Approvals](docs/v2/security.md), [Workspace Marker (.darius.toml)](docs/marker.md), [Vaulted Keys & Spend Caps](docs/keys.md)
