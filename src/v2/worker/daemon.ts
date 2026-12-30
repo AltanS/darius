@@ -900,7 +900,10 @@ export class WorkerDaemon {
     ttlMs: number,
   ): Promise<ApprovalDecision> {
     return new Promise<ApprovalDecision>((resolve) => {
-      const delayMs = Math.max(1, Math.min(Math.floor(ttlMs), MAX_TIMEOUT_MS));
+      // Give the Control Plane's 15s expiry sweep a grace buffer on normal TTLs
+      // so it transitions `waiting_approval` -> `running` before our local timeout fires.
+      const graceMs = ttlMs >= 60_000 ? 20_000 : 0;
+      const delayMs = Math.max(1, Math.min(Math.floor(ttlMs) + graceMs, MAX_TIMEOUT_MS));
       const timer = setTimeout(() => {
         if (state.pendingApprovals.delete(approvalId)) {
           resolve({ approved: false, note: "approval expired" });

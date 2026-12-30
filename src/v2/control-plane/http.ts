@@ -3384,6 +3384,10 @@ async function dispatchControlPlaneRequest(
     }
     const fixedAllowedUrls = (rawFixedAllowedUrls ?? []).filter((url) => url.trim().length > 0);
 
+    // Sweep expired pending approvals before checking run.status so a worker whose
+    // local approval timer fires ahead of the periodic tick does not hit a spurious 409.
+    expireStaleApprovals(deps.store, new Date().toISOString(), deps.onApprovalResolved);
+
     const run = deps.store.getRun(rec.runId);
     if (run === null || run.workspaceId !== rec.workspaceId) {
       return jsonError(404, "unknown run for workspace");

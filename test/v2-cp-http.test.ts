@@ -274,3 +274,182 @@ test("POST /v2/candles/action invokes onDjinnMessage immediately and clears job.
   assert.equal(jobAfter.blockedReason, null);
   assert.equal(jobAfter.consecutiveSameFailures, 0);
 });
+
+test("POST /v2/worker/llm-step sweeps expired pending approvals before checking run.status", async () => {
+  const baseDeps = makeFixture();
+  const resolvedCalls: Array<{ approvalId: string; decision: string; note: string | null }> = [];
+  const deps = {
+    ...baseDeps,
+    onApprovalResolved: (resolved: { readonly approvalId: string; readonly decision: "approved" | "denied"; readonly note: string | null }) => {
+      resolvedCalls.push({ approvalId: resolved.approvalId, decision: resolved.decision, note: resolved.note });
+      const approval = baseDeps.store.getApproval(resolved.approvalId);
+      if (approval !== null) {
+        baseDeps.store.updateRun(approval.runId, { status: "running" });
+      }
+    },
+    providerFactory: () => ({
+      name: "stub",
+      async step() {
+        return {
+          text: "Approval expired cleanly; finished without write.",
+          toolCalls: [],
+          done: true,
+          costUsd: 0.001,
+          inputTokens: 10,
+          outputTokens: 8,
+        };
+      },
+    }),
+  };
+
+  // Seed a workspace key so model resolution passes.
+  await handleControlPlaneRequest(
+    {
+      method: "POST",
+      path: "/v2/keys",
+      host: "darius.example.internal",
+      remoteIp: "100.64.0.1",
+      authorization: null,
+      tailnetDevice: "phone-1",
+      body: JSON.stringify({
+        workspaceId: "ws_a",
+        provider: "anthropic",
+        label: "main",
+        secret: "placeholder-provider-secret",
+        monthlyBudgetUsd: 100,
+      }),
+    },
+    deps,
+  );
+
+  deps.store.createDjinn({
+    id: "dj_task_exp",
+    workspaceId: "ws_a",
+    role: "task",
+    parentDjinnId: null,
+    title: "Daily Brief",
+    status: "waiting_human",
+    harness: "pi",
+    model: "balanced",
+    isolation: "container",
+    branchRef: null,
+    baseCommitSha: null,
+    createdAt: "2026-12-29T08:00:00Z",
+    updatedAt: "2026-12-29T08:00:00Z",
+  });
+
+  deps.store.createRun({
+    id: "run_wait_live",
+    workspaceId: "ws_a",
+    djinnId: "dj_task_exp",
+    jobId: null,
+    workerId: "worker-1",
+    idempotencyKey: "run-wait-live",
+    status: "waiting_approval",
+    isolation: "container",
+    branchRef: null,
+    commitSha: null,
+    failureReason: null,
+    costUsd: 0,
+    createdAt: "2026-12-29T08:00:00Z",
+    finishedAt: null,
+  });
+
+  // Unexpired approval must still fail closed with 409.
+  const futureIso = new Date(Date.now() + 600_000).toISOString();
+  deps.store.createApproval({
+    id: "apr_live",
+    workspaceId: "ws_a",
+    djinnId: "dj_task_exp",
+    runId: "run_wait_live",
+    capability: "demo.publish",
+    summary: "Publish demo post",
+    status: "pending",
+    resolvedBy: null,
+    resolvedVia: null,
+    resolutionNote: null,
+    trustedEventId: null,
+    createdAt: "2026-12-29T08:00:00Z",
+    resolvedAt: null,
+    expiresAt: futureIso,
+  });
+
+  const activeWaitRes = await handleControlPlaneRequest(
+    {
+      method: "POST",
+      path: "/v2/worker/llm-step",
+      host: "darius.example.internal",
+      remoteIp: "127.0.0.1",
+      authorization: "Bearer order-token-plain",
+      tailnetDevice: null,
+      body: JSON.stringify({
+        runId: "run_wait_live",
+        workspaceId: "ws_a",
+        attempt: 1,
+        messages: [{ role: "user", content: "Continue" }],
+      }),
+    },
+    deps,
+  );
+  assert.equal(activeWaitRes.status, 409);
+  assert.equal(resolvedCalls.length, 0);
+
+  // Once an approval expires, llm-step sweeps it immediately instead of returning 409.
+  deps.store.createRun({
+    id: "run_wait_exp",
+    workspaceId: "ws_a",
+    djinnId: "dj_task_exp",
+    jobId: null,
+    workerId: "worker-1",
+    idempotencyKey: "run-wait-exp",
+    status: "waiting_approval",
+    isolation: "container",
+    branchRef: null,
+    commitSha: null,
+    failureReason: null,
+    costUsd: 0,
+    createdAt: "2026-12-29T08:00:00Z",
+    finishedAt: null,
+  });
+  const pastIso = new Date(Date.now() - 1_000).toISOString();
+  deps.store.createApproval({
+    id: "apr_expired",
+    workspaceId: "ws_a",
+    djinnId: "dj_task_exp",
+    runId: "run_wait_exp",
+    capability: "demo.publish",
+    summary: "Publish demo post",
+    status: "pending",
+    resolvedBy: null,
+    resolvedVia: null,
+    resolutionNote: null,
+    trustedEventId: null,
+    createdAt: "2026-12-29T08:00:00Z",
+    resolvedAt: null,
+    expiresAt: pastIso,
+  });
+
+  const afterExpiryRes = await handleControlPlaneRequest(
+    {
+      method: "POST",
+      path: "/v2/worker/llm-step",
+      host: "darius.example.internal",
+      remoteIp: "127.0.0.1",
+      authorization: "Bearer order-token-plain",
+      tailnetDevice: null,
+      body: JSON.stringify({
+        runId: "run_wait_exp",
+        workspaceId: "ws_a",
+        attempt: 1,
+        messages: [{ role: "user", content: "Continue after expiry" }],
+      }),
+    },
+    deps,
+  );
+  assert.equal(afterExpiryRes.status, 200);
+  assert.equal(resolvedCalls.length, 1);
+  assert.equal(resolvedCalls[0]?.approvalId, "apr_expired");
+  assert.equal(resolvedCalls[0]?.decision, "denied");
+  assert.equal(deps.store.getApproval("apr_expired")?.status, "expired");
+  assert.equal(deps.store.getRun("run_wait_exp")?.status, "running");
+});
