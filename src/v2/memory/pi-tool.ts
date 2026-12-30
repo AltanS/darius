@@ -9,6 +9,7 @@ import { isFiniteNumber, isString } from "../contracts/json.ts";
 import type { PiToolCall } from "../worker/pi-runtime.ts";
 import {
   executeScopedMemoryQuery,
+  queryMemoryTemplate,
   type DuckDbSqlBackend,
   type MemoryDataset,
   type MemoryQueryResult,
@@ -64,11 +65,29 @@ export function createMemoryQueryTool(opts: {
     if (call.name !== "query_memory") {
       return `error: unsupported memory tool '${call.name}'`;
     }
+    const maxRows = isFiniteNumber(call.input.maxRows)
+      ? call.input.maxRows
+      : isFiniteNumber(call.input.limit)
+        ? call.input.limit
+        : opts.defaultMaxRows;
+
+    const template = call.input.template;
+    if (isString(template) && template.trim().length > 0) {
+      const res = await queryMemoryTemplate(opts.backend, {
+        workspaceId: opts.workspaceId,
+        template: template.trim(),
+        query: isString(call.input.query) ? call.input.query : undefined,
+        kind: isString(call.input.kind) ? call.input.kind : undefined,
+        limit: maxRows,
+      });
+      if (!res.ok) return `error: ${res.error}`;
+      return formatMemoryResultForModel(res.value);
+    }
+
     const sql = call.input.sql;
     if (!isString(sql) || sql.trim().length === 0) {
-      return "error: query_memory requires a non-empty string 'sql' argument";
+      return "error: query_memory requires a 'template' or non-empty string 'sql' argument";
     }
-    const maxRows = isFiniteNumber(call.input.maxRows) ? call.input.maxRows : opts.defaultMaxRows;
     const rawDataset = call.input.dataset;
     if (rawDataset !== undefined && rawDataset !== "trusted_only" && rawDataset !== "all_untrusted") {
       return "error: query_memory dataset must be 'trusted_only' or 'all_untrusted'";

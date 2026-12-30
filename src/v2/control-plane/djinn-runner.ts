@@ -14,12 +14,16 @@ import type { CandleSeverity } from "../contracts/events.ts";
 import { isFiniteNumber, isNonEmptyString, isString } from "../contracts/json.ts";
 import { validateBranchHandoff } from "../contracts/sandbox.ts";
 import {
-  createStoreMemoryBackend,
   executeScopedMemoryQuery,
+  queryMemoryTemplate,
   type DuckDbSqlBackend,
   type MemoryDataset,
 } from "../memory/duckdb-memory.ts";
+import { resolveWakeProvenance } from "../memory/beliefs.ts";
+import { createHybridMemoryBackend } from "../memory/hybrid-backend.ts";
+import { renderProjectMemoryCard } from "../memory/memory-card.ts";
 import { formatMemoryResultForModel } from "../memory/pi-tool.ts";
+import { acquireWakeLease, markWakePending, releaseWakeLease } from "../memory/wake-lease.ts";
 import type {
   PiModelProvider,
   PiToolCall,
@@ -105,17 +109,23 @@ const MASTER_DJINN_TOOLS: readonly PiToolDefinition[] = [
   },
   {
     name: "query_memory",
-    description: "Run a read-only SQL query against this workspace's immutable event memory (views: v_workspace_events, v_trusted_rulings, v_lit_candles, v_recent_findings).",
+    description: "Run a read-only parameterized memory template (recent_events, search_text, trusted_rulings, lit_candles, recent_findings, vigil_latest, by_kind) or scoped SELECT SQL against this workspace's immutable event memory.",
     parameters: {
       type: "object",
       properties: {
-        sql: { type: "string", description: "Read-only SELECT SQL query." },
+        template: {
+          type: "string",
+          description: "Preferred safe template: recent_events, search_text, trusted_rulings, lit_candles, recent_findings, vigil_latest, or by_kind.",
+        },
+        query: { type: "string", description: "Search string when template is 'search_text'." },
+        kind: { type: "string", description: "EventKind filter when template is 'by_kind'." },
+        limit: { type: "number", description: "Max rows to return (default 50)." },
+        sql: { type: "string", description: "Optional read-only SELECT SQL query when template is omitted." },
         dataset: {
           type: "string",
           description: "Optional provenance dataset selector ('trusted_only' or 'all_untrusted').",
         },
       },
-      required: ["sql"],
     },
   },
   {
@@ -365,22 +375,38 @@ async function executeMasterTool(
   }
 
   if (call.name === "query_memory") {
-    const sql = call.input.sql;
-    if (!isNonEmptyString(sql)) return toolResultText("error: sql must be a non-empty string");
-    const rawDataset = call.input.dataset;
-    if (rawDataset !== undefined && rawDataset !== "trusted_only" && rawDataset !== "all_untrusted") {
-      return toolResultText("error: dataset must be 'trusted_only' or 'all_untrusted'");
-    }
-    const dataset: MemoryDataset | undefined =
-      rawDataset === "trusted_only" || rawDataset === "all_untrusted" ? rawDataset : undefined;
-    const backend = deps.memoryBackend ?? createStoreMemoryBackend(store);
-    const res = await executeScopedMemoryQuery(backend, {
-      workspaceId,
-      sql,
-      maxRows: 50,
-      dataset,
-      excludeExternalTrustLabel: true,
-    });
+    const backend = deps.memoryBackend ?? createHybridMemoryBackend({ store });
+    const limit = isFiniteNumber(call.input.limit) ? call.input.limit : 50;
+    const template = call.input.template;
+    const res =
+      isNonEmptyString(template)
+        ? await queryMemoryTemplate(backend, {
+            workspaceId,
+            template: template.trim(),
+            query: isString(call.input.query) ? call.input.query : undefined,
+            kind: isString(call.input.kind) ? call.input.kind : undefined,
+            limit,
+            excludeExternalTrustLabel: true,
+          })
+        : await (async () => {
+            const sql = call.input.sql;
+            if (!isNonEmptyString(sql)) {
+              return { ok: false as const, error: "template or non-empty sql is required" };
+            }
+            const rawDataset = call.input.dataset;
+            if (rawDataset !== undefined && rawDataset !== "trusted_only" && rawDataset !== "all_untrusted") {
+              return { ok: false as const, error: "dataset must be 'trusted_only' or 'all_untrusted'" };
+            }
+            const dataset: MemoryDataset | undefined =
+              rawDataset === "trusted_only" || rawDataset === "all_untrusted" ? rawDataset : undefined;
+            return executeScopedMemoryQuery(backend, {
+              workspaceId,
+              sql,
+              maxRows: limit,
+              dataset,
+              excludeExternalTrustLabel: true,
+            });
+          })();
     if (!res.ok) return toolResultText(`error: ${res.error}`);
     const memoryEventIds: string[] = [];
     for (const row of res.value.rows) {
@@ -584,14 +610,16 @@ export class MasterDjinnRunner {
     readonly toolsUsed: readonly string[];
     readonly sourceEventIds: readonly string[];
     readonly nowIso: string;
-  }): void {
-    this.deps.store.appendEvent({
+  }): string {
+    const ev = this.deps.store.appendEvent({
       workspaceId: opts.djinn.workspaceId,
       djinnId: opts.djinn.id,
       runId: opts.runId,
       kind: "djinn.reply",
       zone: "untrusted",
       trustLabel: "untrusted_internal",
+      originTrust: "internal_tool",
+      parentEventIds: [...opts.sourceEventIds],
       isHumanOperator: false,
       sourceEventIds: [...opts.sourceEventIds],
       payload: {
@@ -614,15 +642,43 @@ export class MasterDjinnRunner {
       },
       timestamp: opts.nowIso,
     });
+    return ev.event_id;
   }
 
   private async executeWake(djinnId: string): Promise<MasterDjinnWakeResult> {
-    const { store, authConfig, eventsHub } = this.deps;
+    const { store } = this.deps;
     const djinn = store.getDjinn(djinnId);
     if (djinn === null || djinn.role !== "master") {
       return { ok: false, djinnId, runId: null, reply: "", model: null, costUsd: 0, toolsUsed: [] };
     }
 
+    const holderId = `master_runner:${djinn.id}:${randomUUID().slice(0, 8)}`;
+    const acquired = acquireWakeLease(store, {
+      workspaceId: djinn.workspaceId,
+      holderId,
+    });
+    if (!acquired.acquired) {
+      markWakePending(store, djinn.workspaceId);
+      return {
+        ok: false,
+        djinnId: djinn.id,
+        runId: null,
+        reply: "Workspace wake lease is held by another runner; wake coalesced.",
+        model: null,
+        costUsd: 0,
+        toolsUsed: [],
+      };
+    }
+
+    try {
+      return await this.executeWakeUnderLease(djinn);
+    } finally {
+      releaseWakeLease(store, { workspaceId: djinn.workspaceId, holderId });
+    }
+  }
+
+  private async executeWakeUnderLease(djinn: DjinnRecord): Promise<MasterDjinnWakeResult> {
+    const { store, authConfig, eventsHub } = this.deps;
     const nowIso = new Date().toISOString();
     const ws = store.getWorkspace(djinn.workspaceId);
     const workspaceSlug = ws?.slug ?? djinn.workspaceId;
@@ -631,6 +687,14 @@ export class MasterDjinnRunner {
     // Drain pending mailbox messages for this wake.
     drainDjinnMailbox(store, djinn.id, nowIso);
     const history = buildConversationHistory(store, djinn, workspaceSlug, workspaceName);
+    const memoryCard = renderProjectMemoryCard(store, { workspaceId: djinn.workspaceId });
+    const wakeRead = resolveWakeProvenance(store, {
+      workspaceId: djinn.workspaceId,
+      inputEventIds: history.sourceEventIds,
+      inputBeliefIds: memoryCard.includedBeliefIds,
+      cardHash: memoryCard.cardHash,
+      nowIso,
+    });
 
     // 1. Enforce daily spend cap before running.
     if (ws !== null && ws.dailySpendCap !== null) {
@@ -810,7 +874,7 @@ export class MasterDjinnRunner {
         finishedAt,
       });
       transitionDjinnStatus(store, djinn.id, "idle", finishedAt);
-      this.persistReply({
+      const replyEventId = this.persistReply({
         djinn,
         runId: run.id,
         body: finalReply,
@@ -820,6 +884,7 @@ export class MasterDjinnRunner {
         sourceEventIds: [...sourceEventIdSet],
         nowIso: finishedAt,
       });
+      store.appendWakeEmittedEvents(wakeRead.wakeId, [replyEventId]);
       return {
         ok: true,
         djinnId: djinn.id,
@@ -840,7 +905,7 @@ export class MasterDjinnRunner {
       });
       transitionDjinnStatus(store, djinn.id, "failed", finishedAt);
       const reply = `Master Djinn failed: ${errMsg}`;
-      this.persistReply({
+      const replyEventId = this.persistReply({
         djinn,
         runId: run.id,
         body: reply,
@@ -850,6 +915,7 @@ export class MasterDjinnRunner {
         sourceEventIds: [...sourceEventIdSet],
         nowIso: finishedAt,
       });
+      store.appendWakeEmittedEvents(wakeRead.wakeId, [replyEventId]);
       return {
         ok: false,
         djinnId: djinn.id,

@@ -9,7 +9,7 @@ const ROOT = join(import.meta.dirname, "..");
 
 test("loadMigrationFiles loads numbered Postgres SQL files and applyMigrations is idempotent and tamper-detecting", async () => {
   const files = loadMigrationFiles(join(ROOT, "sql/v2"));
-  assert.equal(files.length, 9);
+  assert.equal(files.length, 10);
   assert.equal(files[0]?.name, "001_initial.sql");
   assert.equal(files[1]?.name, "002_store_persistence_columns.sql");
   assert.equal(files[2]?.name, "003_model_routing.sql");
@@ -19,6 +19,7 @@ test("loadMigrationFiles loads numbered Postgres SQL files and applyMigrations i
   assert.equal(files[6]?.name, "007_handoffs.sql");
   assert.equal(files[7]?.name, "008_handoff_hardening.sql");
   assert.equal(files[8]?.name, "009_unquote_tracker_yaml_scalars.sql");
+  assert.equal(files[9]?.name, "010_m118_memory_and_leases.sql");
 
   const { db } = createFakeMigrationDb();
   const first = await applyMigrations(db, files);
@@ -32,6 +33,7 @@ test("loadMigrationFiles loads numbered Postgres SQL files and applyMigrations i
     "007_handoffs.sql",
     "008_handoff_hardening.sql",
     "009_unquote_tracker_yaml_scalars.sql",
+    "010_m118_memory_and_leases.sql",
   ]);
   assert.deepEqual(first.skipped, []);
 
@@ -47,6 +49,7 @@ test("loadMigrationFiles loads numbered Postgres SQL files and applyMigrations i
     "007_handoffs.sql",
     "008_handoff_hardening.sql",
     "009_unquote_tracker_yaml_scalars.sql",
+    "010_m118_memory_and_leases.sql",
   ]);
 
   await assert.rejects(

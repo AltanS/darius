@@ -204,7 +204,7 @@ export interface ExportDocsBundle {
   readonly dataModel: DataModelRefDoc;
 }
 
-const V2_CLI_COMMANDS = new Set(["console", "mcp", "pair", "v2", "vault", "skill", "update", "help"]);
+const V2_CLI_COMMANDS = new Set(["console", "mcp", "memory", "pair", "v2", "vault", "skill", "update", "help"]);
 
 function slugifyId(raw: string): string {
   return raw

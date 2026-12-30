@@ -104,11 +104,12 @@ import {
 import type { PiModelProvider, PiToolCall, PiToolDefinition, PiTurnMessage } from "../worker/pi-runtime.ts";
 import { createPiModelProvider } from "../worker/providers.ts";
 import {
-  createStoreMemoryBackend,
   executeScopedMemoryQuery,
+  queryMemoryTemplate,
   type DuckDbSqlBackend,
   type MemoryDataset,
 } from "../memory/duckdb-memory.ts";
+import { createHybridMemoryBackend } from "../memory/hybrid-backend.ts";
 import { isDuckDbCliAvailable, type EventSinkController, type EventSinkStatus } from "../memory/event-sink.ts";
 import { buildMilestoneFinder } from "../tracker/finder.ts";
 import { exportTrackerSnapshotMarkdown } from "../tracker/migrate-from-tree.ts";
@@ -3931,17 +3932,23 @@ async function dispatchControlPlaneRequest(
     }
   }
 
-  // POST /v2/memory/query (read-only workspace-scoped DuckDB SQL query)
+  // POST /v2/memory/query (read-only workspace-scoped DuckDB SQL or template query)
   if (req.method === "POST" && path === "/v2/memory/query") {
     const parsed = parseJsonRecord(req.body);
     if (!parsed.ok) return jsonError(400, parsed.error);
     const rec = parsed.value;
-    if (!isNonEmptyString(rec.workspaceId) || !isNonEmptyString(rec.sql)) {
-      return jsonError(400, "workspaceId and sql are required");
+    const hasSql = isNonEmptyString(rec.sql);
+    const hasTemplate = isNonEmptyString(rec.template);
+    if (!isNonEmptyString(rec.workspaceId) || (!hasSql && !hasTemplate)) {
+      return jsonError(400, "workspaceId and either template or sql are required");
     }
     const denied = requireAuth(principal, "memory.query", rec.workspaceId);
     if (denied !== null) return denied;
-    const maxRows = isFiniteNumber(rec.maxRows) ? rec.maxRows : undefined;
+    const maxRows = isFiniteNumber(rec.maxRows)
+      ? rec.maxRows
+      : isFiniteNumber(rec.limit)
+        ? rec.limit
+        : undefined;
     let dataset: MemoryDataset | undefined;
     if (rec.dataset !== undefined) {
       if (rec.dataset !== "trusted_only" && rec.dataset !== "all_untrusted") {
@@ -3949,14 +3956,22 @@ async function dispatchControlPlaneRequest(
       }
       dataset = rec.dataset;
     }
-    const backend = deps.memoryBackend ?? createStoreMemoryBackend(deps.store);
+    const backend = deps.memoryBackend ?? createHybridMemoryBackend({ store: deps.store });
     try {
-      const res = await executeScopedMemoryQuery(backend, {
-        workspaceId: rec.workspaceId,
-        sql: rec.sql,
-        maxRows,
-        dataset,
-      });
+      const res = hasTemplate && isString(rec.template)
+        ? await queryMemoryTemplate(backend, {
+            workspaceId: rec.workspaceId,
+            template: rec.template,
+            query: isString(rec.query) ? rec.query : undefined,
+            kind: isString(rec.kind) ? rec.kind : undefined,
+            limit: maxRows,
+          })
+        : await executeScopedMemoryQuery(backend, {
+            workspaceId: rec.workspaceId,
+            sql: isString(rec.sql) ? rec.sql : "",
+            maxRows,
+            dataset,
+          });
       if (!res.ok) return jsonError(400, res.error);
       return {
         status: 200,

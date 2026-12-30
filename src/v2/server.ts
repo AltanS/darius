@@ -31,6 +31,8 @@ import {
   type EventSinkController,
   type S3EventSinkConfig,
 } from "./memory/event-sink.ts";
+import type { DuckDbSqlBackend } from "./memory/duckdb-memory.ts";
+import { createHybridMemoryBackend } from "./memory/hybrid-backend.ts";
 
 const WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_WS_BUFFER_BYTES = 32 * 1024 * 1024;
@@ -146,6 +148,8 @@ export interface StartControlPlaneOptions {
   readonly bayWriteAllowedDomains?: readonly string[];
   readonly eventSinkConfig?: S3EventSinkConfig | null;
   readonly eventSinkController?: EventSinkController | null;
+  readonly coldArchiveDir?: string | null;
+  readonly memoryBackend?: DuckDbSqlBackend;
 }
 
 export interface RunningControlPlane {
@@ -189,10 +193,22 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
     });
   }
 
+  const memoryBackend =
+    opts.memoryBackend ??
+    createHybridMemoryBackend({
+      store,
+      coldArchiveDir: opts.coldArchiveDir ?? null,
+      s3Config:
+        opts.coldArchiveDir !== undefined && opts.coldArchiveDir !== null
+          ? (opts.eventSinkConfig ?? null)
+          : null,
+    });
+
   const djinnRunner = new MasterDjinnRunner({
     store,
     authConfig: opts.authConfig,
     eventsHub,
+    memoryBackend,
     providerFactory: opts.providerFactory,
     onTaskDjinnSpawned: (_task, run) => {
       workerHub.dispatchRun(run);
@@ -203,6 +219,7 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
     store,
     authConfig: opts.authConfig,
     eventsHub,
+    memoryBackend,
     modelCatalog,
     enableModelPrefetch: true,
     providerFactory: opts.providerFactory,

@@ -907,7 +907,12 @@ test("DuckDB CLI backend spawns with stripped env (zero VAULT_MASTER_KEY_HEX) an
     limit: 10,
     dataset: "all_untrusted",
   });
-  assert.match(scriptAll, /^CREATE TEMP TABLE raw_events AS SELECT \* FROM read_parquet/u);
+  assert.match(scriptAll, /CREATE TEMP TABLE _darius_quarantined/u);
+  assert.match(scriptAll, /read_parquet\('\/data\/ws_alpha\/\*\.parquet', union_by_name=true\)/u);
+  assert.match(scriptAll, /CREATE TEMP TABLE raw_events AS SELECT \* EXCLUDE \(origin_trust\), COALESCE\(origin_trust,/u);
+  assert.match(scriptAll, /LEFT ANTI JOIN _darius_quarantined USING \(event_id\)/u);
+  assert.match(scriptAll, /SET allow_unsigned_extensions = false;/u);
+  assert.match(scriptAll, /SET disabled_filesystems = 'LocalFileSystem';/u);
   assert.match(scriptAll, /SET enable_external_access = false;/u);
   assert.match(scriptAll, /SET lock_configuration = true;/u);
   assert.ok(

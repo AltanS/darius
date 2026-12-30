@@ -100,6 +100,8 @@ export function partitionEventKey(opts: {
 export function serializeEventsNdjson(events: readonly StoredEventRecord[]): string {
   const lines: string[] = [];
   for (const ev of events) {
+    const originTrust =
+      ev.originTrust ?? ev.origin_trust ?? (ev.zone === "trusted" ? "human_verified" : "external_untrusted");
     lines.push(
       JSON.stringify({
         event_id: ev.event_id,
@@ -110,6 +112,8 @@ export function serializeEventsNdjson(events: readonly StoredEventRecord[]): str
         kind: ev.kind,
         zone: ev.zone,
         trust_label: ev.trust_label ?? ev.zone,
+        origin_trust: originTrust,
+        parent_event_ids: ev.parentEventIds ?? ev.parent_event_ids ?? ev.source_event_ids,
         source_event_ids: ev.source_event_ids,
         payload_json: JSON.stringify(ev.payload),
         created_at: ev.created_at,
@@ -313,6 +317,7 @@ export async function flushEventsToSink(store: ControlPlaneStore, opts: FlushOpt
   }
 
   const partitions: FlushPartitionResult[] = [];
+  const touchedWorkspaces = new Set<string>();
   let flushedCount = 0;
 
   for (const [bucketKey, batch] of grouped.entries()) {
@@ -337,6 +342,7 @@ export async function flushEventsToSink(store: ControlPlaneStore, opts: FlushOpt
       key,
     );
     flushedCount += marked;
+    touchedWorkspaces.add(workspaceId);
     partitions.push({
       workspaceId,
       utcDate,
@@ -345,6 +351,20 @@ export async function flushEventsToSink(store: ControlPlaneStore, opts: FlushOpt
       eventCount: sorted.length,
       byteLength: bytes.byteLength,
     });
+  }
+
+  // Advance atomic hot/cold watermark per flushed workspace strictly to the contiguous flushed seq prefix.
+  const nowIso = new Date().toISOString();
+  for (const workspaceId of touchedWorkspaces) {
+    const wsEvents = store.listEventsSince(0, workspaceId).toSorted((a, b) => a.seq - b.seq);
+    let contiguousFlushedMaxSeq = 0;
+    for (const ev of wsEvents) {
+      if (ev.flushedParquetKey === null) break;
+      contiguousFlushedMaxSeq = ev.seq;
+    }
+    if (contiguousFlushedMaxSeq > 0) {
+      store.advanceMemoryWatermark(workspaceId, contiguousFlushedMaxSeq, nowIso);
+    }
   }
 
   return { flushedCount, partitions };

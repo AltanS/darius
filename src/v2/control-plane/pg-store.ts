@@ -13,14 +13,19 @@ import { randomUUID } from "node:crypto";
 import type { JsonValue } from "../../core/model.ts";
 import {
   canWriteTrustZone,
+  deriveOriginTrust,
+  isBeliefTopic,
   isEventKind,
+  isOriginTrust,
   isTrustLabel,
+  type BeliefTopic,
   type CandleSeverity,
   type CandleState,
   type DjinnRole,
   type DjinnStatus,
   type EventKind,
   type IsolationDriver,
+  type OriginTrust,
   type TokenScope,
   type TrustLabel,
   type TrustZone,
@@ -35,6 +40,7 @@ import {
 } from "../contracts/json.ts";
 import type { WorkspaceEventEdge } from "../contracts/mcp-events.ts";
 import type { FastPathPin } from "../contracts/sandbox.ts";
+import { scrubJsonRecord } from "../memory/scrubber.ts";
 import {
   runPsqlSync,
   sqlByteaHex,
@@ -46,23 +52,34 @@ import {
   MemoryControlPlaneStore,
   type AcquireSpecClaimInput,
   type AcquireSpecClaimResult,
+  type AcquireWakeLeaseInput,
+  type AcquireWakeLeaseResult,
   type ApiTokenRecord,
   type AppendEventInput,
   type ApprovalHandoffRecord,
   type ApprovalRecord,
   type ApprovalUpdatePatch,
+  type BeliefRecord,
+  type BeliefStatus,
   type CandleRecord,
+  type ClaudeMdPinRecord,
   type ControlPlaneStore,
   type DjinnMessageRecord,
   type DjinnRecord,
   type EncryptedWorkspaceKeyRecord,
+  type EventLineageRecord,
   type HandoffKind,
   type HandoffStatus,
   type JobRecord,
+  type MemoryWatermarkRecord,
   type MilestoneRecord,
   type MilestoneStatus,
   type ModelOverrideRecord,
   type OperatorAuditRecord,
+  type ProjectBindingRecord,
+  type ProposalRecord,
+  type ProposalStatus,
+  type ReleaseWakeLeaseResult,
   type ResolveHandoffPatch,
   type RunBlobKind,
   type RunBlobRecord,
@@ -77,6 +94,8 @@ import {
   type StoredEventRecord,
   type TrackerBatchInput,
   type TrackerBatchResult,
+  type WakeLeaseRecord,
+  type WakeReadRecord,
   type WorkerRecord,
   type WorklogEntryKind,
   type WorklogEntryRecord,
@@ -204,8 +223,46 @@ SELECT json_build_object(
   ) t), '[]'::json),
   'events', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
     SELECT event_id, seq, workspace_id, djinn_id, run_id, kind, zone, trust_label,
+           origin_trust, parent_event_ids, quarantined_at,
            source_event_ids, payload_json, created_at, flushed_parquet_key
     FROM events ORDER BY seq ASC
+  ) t), '[]'::json),
+  'project_bindings', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT workspace_id, project_id, bound_at, verified_by
+    FROM project_bindings ORDER BY bound_at ASC
+  ) t), '[]'::json),
+  'event_lineage', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT event_id, seq, workspace_id, parent_event_ids, origin_trust, quarantined_at
+    FROM event_lineage ORDER BY seq ASC
+  ) t), '[]'::json),
+  'wake_reads', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT wake_id, workspace_id, input_event_ids, input_belief_ids, card_hash,
+           wake_trust, emitted_event_ids, created_at
+    FROM wake_reads ORDER BY created_at ASC
+  ) t), '[]'::json),
+  'beliefs', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT belief_id, workspace_id, topic, key, value, valid_from, valid_to,
+           recorded_at, superseded_at, supersedes_id, origin_trust,
+           source_event_ids, quote, status
+    FROM beliefs ORDER BY recorded_at ASC
+  ) t), '[]'::json),
+  'proposals', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT proposal_id, workspace_id, topic, key, value, supersedes_id,
+           origin_trust, source_event_ids, quote, status, decided_by,
+           decided_at, created_at
+    FROM proposals ORDER BY created_at ASC
+  ) t), '[]'::json),
+  'claude_md_pins', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT workspace_id, approved_sha256, approved_by, approved_at
+    FROM claude_md_pins ORDER BY workspace_id ASC
+  ) t), '[]'::json),
+  'project_wake_leases', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT workspace_id, holder_id, acquired_at, expires_at, wake_pending
+    FROM project_wake_leases ORDER BY workspace_id ASC
+  ) t), '[]'::json),
+  'memory_watermarks', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT workspace_id, cold_max_seq, updated_at
+    FROM memory_watermarks ORDER BY workspace_id ASC
   ) t), '[]'::json),
   'milestones', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
     SELECT id, workspace_id, number, slug, title, summary, status, owner,
@@ -403,6 +460,24 @@ function asEventKind(val: JsonValue | undefined): EventKind {
 
 function asTrustLabel(val: JsonValue | undefined, fallback: TrustLabel = "untrusted_internal"): TrustLabel {
   return isString(val) && isTrustLabel(val) ? val : fallback;
+}
+
+function asOriginTrust(val: JsonValue | undefined, fallback: OriginTrust = "external_untrusted"): OriginTrust {
+  return isString(val) && isOriginTrust(val) ? val : fallback;
+}
+
+function asBeliefTopic(val: JsonValue | undefined): BeliefTopic {
+  return isString(val) && isBeliefTopic(val) ? val : "decision";
+}
+
+function asBeliefStatus(val: JsonValue | undefined): BeliefStatus {
+  if (val === "superseded" || val === "quarantined") return val;
+  return "active";
+}
+
+function asProposalStatus(val: JsonValue | undefined): ProposalStatus {
+  if (val === "approved" || val === "rejected" || val === "quarantined") return val;
+  return "pending";
 }
 
 function asRunBlobKind(val: JsonValue | undefined): RunBlobKind {
@@ -757,6 +832,11 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
       const payload = isJsonRecord(row.payload_json) ? row.payload_json : {};
       const zone = asTrustZone(row.zone);
       const trustLabel = asTrustLabel(row.trust_label, defaultTrustLabelForZone(zone));
+      const fallbackOrigin: OriginTrust = zone === "trusted" ? "human_verified" : "external_untrusted";
+      const originTrust = asOriginTrust(row.origin_trust, fallbackOrigin);
+      const parentEventIds = asStringArray(row.parent_event_ids);
+      const sourceEventIds = asStringArray(row.source_event_ids);
+      const quarantinedAt = nullableStr(row.quarantined_at);
       this.cache.hydrateEvent({
         seq: numOr(row.seq, 0),
         event_id: strOr(row.event_id),
@@ -767,10 +847,116 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
         zone,
         trust_label: trustLabel,
         trustLabel,
-        source_event_ids: asStringArray(row.source_event_ids),
+        origin_trust: originTrust,
+        originTrust,
+        parent_event_ids: parentEventIds.length > 0 ? parentEventIds : sourceEventIds,
+        parentEventIds: parentEventIds.length > 0 ? parentEventIds : sourceEventIds,
+        quarantined_at: quarantinedAt,
+        quarantinedAt,
+        source_event_ids: sourceEventIds,
         payload,
         created_at: strOr(row.created_at),
         flushedParquetKey: nullableStr(row.flushed_parquet_key),
+      });
+    }
+
+    for (const row of asRecords(snap.project_bindings)) {
+      this.cache.upsertProjectBinding({
+        workspaceId: strOr(row.workspace_id),
+        projectId: strOr(row.project_id),
+        boundAt: strOr(row.bound_at),
+        verifiedBy: nullableStr(row.verified_by),
+      });
+    }
+
+    for (const row of asRecords(snap.event_lineage)) {
+      this.cache.hydrateEventLineage({
+        eventId: strOr(row.event_id),
+        seq: numOr(row.seq, 0),
+        workspaceId: strOr(row.workspace_id),
+        parentEventIds: asStringArray(row.parent_event_ids),
+        originTrust: asOriginTrust(row.origin_trust, "external_untrusted"),
+        quarantinedAt: nullableStr(row.quarantined_at),
+      });
+    }
+
+    for (const row of asRecords(snap.wake_reads)) {
+      this.cache.recordWakeRead({
+        wakeId: strOr(row.wake_id),
+        workspaceId: strOr(row.workspace_id),
+        inputEventIds: asStringArray(row.input_event_ids),
+        inputBeliefIds: asStringArray(row.input_belief_ids),
+        cardHash: nullableStr(row.card_hash),
+        wakeTrust: asOriginTrust(row.wake_trust, "external_untrusted"),
+        emittedEventIds: asStringArray(row.emitted_event_ids),
+        createdAt: strOr(row.created_at),
+      });
+    }
+
+    for (const row of asRecords(snap.beliefs)) {
+      this.cache.upsertBelief({
+        beliefId: strOr(row.belief_id),
+        workspaceId: strOr(row.workspace_id),
+        topic: asBeliefTopic(row.topic),
+        key: strOr(row.key),
+        value: strOr(row.value),
+        validFrom: strOr(row.valid_from),
+        validTo: nullableStr(row.valid_to),
+        recordedAt: strOr(row.recorded_at),
+        supersededAt: nullableStr(row.superseded_at),
+        supersedesId: nullableStr(row.supersedes_id),
+        originTrust: asOriginTrust(row.origin_trust, "external_untrusted"),
+        sourceEventIds: asStringArray(row.source_event_ids),
+        quote: nullableStr(row.quote),
+        status: asBeliefStatus(row.status),
+      });
+    }
+
+    for (const row of asRecords(snap.proposals)) {
+      this.cache.upsertProposal({
+        proposalId: strOr(row.proposal_id),
+        workspaceId: strOr(row.workspace_id),
+        topic: asBeliefTopic(row.topic),
+        key: strOr(row.key),
+        value: strOr(row.value),
+        supersedesId: nullableStr(row.supersedes_id),
+        originTrust: asOriginTrust(row.origin_trust, "external_untrusted"),
+        sourceEventIds: asStringArray(row.source_event_ids),
+        quote: nullableStr(row.quote),
+        status: asProposalStatus(row.status),
+        decidedBy: nullableStr(row.decided_by),
+        decidedAt: nullableStr(row.decided_at),
+        createdAt: strOr(row.created_at),
+      });
+    }
+
+    for (const row of asRecords(snap.claude_md_pins)) {
+      const sha = strOr(row.approved_sha256);
+      if (/^[0-9a-f]{64}$/iu.test(sha)) {
+        this.cache.upsertClaudeMdPin({
+          workspaceId: strOr(row.workspace_id),
+          approvedSha256: sha,
+          approvedBy: strOr(row.approved_by),
+          approvedAt: strOr(row.approved_at),
+        });
+      }
+    }
+
+    for (const row of asRecords(snap.project_wake_leases)) {
+      this.cache.hydrateWakeLease({
+        workspaceId: strOr(row.workspace_id),
+        holderId: strOr(row.holder_id),
+        acquiredAt: strOr(row.acquired_at),
+        expiresAt: strOr(row.expires_at),
+        wakePending: boolOr(row.wake_pending, false),
+      });
+    }
+
+    for (const row of asRecords(snap.memory_watermarks)) {
+      this.cache.hydrateMemoryWatermark({
+        workspaceId: strOr(row.workspace_id),
+        coldMaxSeq: numOr(row.cold_max_seq, 0),
+        updatedAt: strOr(row.updated_at),
       });
     }
 
@@ -1668,16 +1854,38 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
     if (!canWriteTrustZone(input.zone, input.isHumanOperator)) {
       throw new Error("only verified human operator sessions may write trusted events");
     }
+    const originTrust = deriveOriginTrust({
+      zone: input.zone,
+      trustLabel: input.trustLabel,
+      isHumanOperator: input.isHumanOperator,
+      requestedOriginTrust: input.originTrust,
+    });
+    const knownSecrets =
+      input.knownSecrets !== undefined && input.knownSecrets.length > 0
+        ? [...this.cache.getScrubberSecrets(), ...input.knownSecrets]
+        : [...this.cache.getScrubberSecrets()];
+    const scrubbedPayload = scrubJsonRecord(input.payload, { knownSecrets });
+    const parentEventIds = [...new Set((input.parentEventIds ?? input.sourceEventIds).filter((id) => id.length > 0))];
+
     const createdAt = input.createdAt ?? new Date().toISOString();
     const eventId = `ev_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
     const trustLabel = defaultTrustLabelForZone(input.zone, input.trustLabel);
     const returned = this.driver.queryJsonValue(`
-      INSERT INTO events (event_id, workspace_id, djinn_id, run_id, kind, zone, trust_label, source_event_ids, payload_json, created_at)
-      VALUES (${sqlLiteral(eventId)}, ${sqlLiteral(input.workspaceId)}, ${sqlLiteral(input.djinnId)},
-              ${sqlLiteral(input.runId)}, ${sqlLiteral(input.kind)}, ${sqlLiteral(input.zone)},
-              ${sqlLiteral(trustLabel)}, ${sqlTextArray(input.sourceEventIds)}, ${sqlJsonb(input.payload)},
-              ${sqlLiteral(createdAt)}::TIMESTAMPTZ)
-      RETURNING json_build_object('seq', seq)::text;
+      WITH ins AS (
+        INSERT INTO events (event_id, workspace_id, djinn_id, run_id, kind, zone, trust_label, origin_trust, parent_event_ids, source_event_ids, payload_json, created_at)
+        VALUES (${sqlLiteral(eventId)}, ${sqlLiteral(input.workspaceId)}, ${sqlLiteral(input.djinnId)},
+                ${sqlLiteral(input.runId)}, ${sqlLiteral(input.kind)}, ${sqlLiteral(input.zone)},
+                ${sqlLiteral(trustLabel)}, ${sqlLiteral(originTrust)}, ${sqlTextArray(parentEventIds)},
+                ${sqlTextArray(input.sourceEventIds)}, ${sqlJsonb(scrubbedPayload)},
+                ${sqlLiteral(createdAt)}::TIMESTAMPTZ)
+        RETURNING event_id, seq, workspace_id, parent_event_ids, origin_trust
+      ),
+      lin AS (
+        INSERT INTO event_lineage (event_id, seq, workspace_id, parent_event_ids, origin_trust)
+        SELECT event_id, seq, workspace_id, parent_event_ids, origin_trust FROM ins
+        ON CONFLICT (event_id) DO NOTHING
+      )
+      SELECT json_build_object('seq', seq)::text FROM ins;
     `);
     const seq = isJsonRecord(returned) && isFiniteNumber(returned.seq) ? returned.seq : 1;
     const record: StoredEventRecord = {
@@ -1690,8 +1898,14 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
       zone: input.zone,
       trust_label: trustLabel,
       trustLabel,
+      origin_trust: originTrust,
+      originTrust,
+      parent_event_ids: parentEventIds,
+      parentEventIds,
+      quarantined_at: null,
+      quarantinedAt: null,
       source_event_ids: [...input.sourceEventIds],
-      payload: input.payload,
+      payload: scrubbedPayload,
       created_at: createdAt,
       flushedParquetKey: null,
     };
@@ -1715,6 +1929,364 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
       WHERE event_id = ANY(${sqlTextArray(eventIds)}) AND flushed_parquet_key IS NULL;
     `);
     return this.cache.markEventsFlushed(eventIds, objectKey);
+  }
+
+  registerScrubberSecrets(secrets: readonly string[]): void {
+    this.cache.registerScrubberSecrets(secrets);
+  }
+
+  getScrubberSecrets(): readonly string[] {
+    return this.cache.getScrubberSecrets();
+  }
+
+  upsertProjectBinding(binding: ProjectBindingRecord): ProjectBindingRecord {
+    this.driver.exec(`
+      INSERT INTO project_bindings (workspace_id, project_id, bound_at, verified_by)
+      VALUES (${sqlLiteral(binding.workspaceId)}, ${sqlLiteral(binding.projectId)},
+              ${sqlLiteral(binding.boundAt)}::TIMESTAMPTZ, ${sqlLiteral(binding.verifiedBy)})
+      ON CONFLICT (workspace_id) DO UPDATE SET
+        project_id = EXCLUDED.project_id,
+        bound_at = EXCLUDED.bound_at,
+        verified_by = EXCLUDED.verified_by;
+    `);
+    return this.cache.upsertProjectBinding(binding);
+  }
+
+  getProjectBinding(workspaceId: string): ProjectBindingRecord | null {
+    return this.cache.getProjectBinding(workspaceId);
+  }
+
+  findWorkspaceByProjectId(projectId: string): ProjectBindingRecord | null {
+    return this.cache.findWorkspaceByProjectId(projectId);
+  }
+
+  getEventLineage(eventId: string): EventLineageRecord | null {
+    return this.cache.getEventLineage(eventId);
+  }
+
+  listEventLineage(workspaceId?: string): readonly EventLineageRecord[] {
+    return this.cache.listEventLineage(workspaceId);
+  }
+
+  listQuarantinedEventIds(workspaceId: string): readonly string[] {
+    return this.cache.listQuarantinedEventIds(workspaceId);
+  }
+
+  markEventsQuarantined(workspaceId: string, eventIds: readonly string[], quarantinedAt: string): number {
+    if (eventIds.length === 0) return 0;
+    this.driver.exec(`
+      BEGIN;
+      UPDATE events
+      SET quarantined_at = COALESCE(quarantined_at, ${sqlLiteral(quarantinedAt)}::TIMESTAMPTZ)
+      WHERE workspace_id = ${sqlLiteral(workspaceId)} AND event_id = ANY(${sqlTextArray(eventIds)});
+      UPDATE event_lineage
+      SET quarantined_at = COALESCE(quarantined_at, ${sqlLiteral(quarantinedAt)}::TIMESTAMPTZ)
+      WHERE workspace_id = ${sqlLiteral(workspaceId)} AND event_id = ANY(${sqlTextArray(eventIds)});
+      COMMIT;
+    `);
+    return this.cache.markEventsQuarantined(workspaceId, eventIds, quarantinedAt);
+  }
+
+  tombstoneEvent(workspaceId: string, eventId: string, purgedAt: string): boolean {
+    const tombstonePayload = { tombstone: true, purgedAt };
+    this.driver.exec(`
+      BEGIN;
+      UPDATE events
+      SET payload_json = ${sqlJsonb(tombstonePayload)},
+          quarantined_at = COALESCE(quarantined_at, ${sqlLiteral(purgedAt)}::TIMESTAMPTZ)
+      WHERE workspace_id = ${sqlLiteral(workspaceId)} AND event_id = ${sqlLiteral(eventId)};
+      UPDATE event_lineage
+      SET quarantined_at = COALESCE(quarantined_at, ${sqlLiteral(purgedAt)}::TIMESTAMPTZ)
+      WHERE workspace_id = ${sqlLiteral(workspaceId)} AND event_id = ${sqlLiteral(eventId)};
+      COMMIT;
+    `);
+    return this.cache.tombstoneEvent(workspaceId, eventId, purgedAt);
+  }
+
+  recordWakeRead(record: WakeReadRecord): WakeReadRecord {
+    this.driver.exec(`
+      INSERT INTO wake_reads (wake_id, workspace_id, input_event_ids, input_belief_ids, card_hash, wake_trust, emitted_event_ids, created_at)
+      VALUES (${sqlLiteral(record.wakeId)}, ${sqlLiteral(record.workspaceId)},
+              ${sqlTextArray(record.inputEventIds)}, ${sqlTextArray(record.inputBeliefIds)},
+              ${sqlLiteral(record.cardHash)}, ${sqlLiteral(record.wakeTrust)},
+              ${sqlTextArray(record.emittedEventIds)}, ${sqlLiteral(record.createdAt)}::TIMESTAMPTZ)
+      ON CONFLICT (wake_id) DO UPDATE SET
+        input_event_ids = EXCLUDED.input_event_ids,
+        input_belief_ids = EXCLUDED.input_belief_ids,
+        card_hash = EXCLUDED.card_hash,
+        wake_trust = EXCLUDED.wake_trust,
+        emitted_event_ids = EXCLUDED.emitted_event_ids;
+    `);
+    return this.cache.recordWakeRead(record);
+  }
+
+  appendWakeEmittedEvents(wakeId: string, emittedEventIds: readonly string[]): WakeReadRecord | null {
+    const updated = this.cache.appendWakeEmittedEvents(wakeId, emittedEventIds);
+    if (updated === null) return null;
+    this.driver.exec(`
+      UPDATE wake_reads
+      SET emitted_event_ids = ${sqlTextArray(updated.emittedEventIds)}
+      WHERE wake_id = ${sqlLiteral(wakeId)};
+    `);
+    return updated;
+  }
+
+  listWakeReads(workspaceId: string): readonly WakeReadRecord[] {
+    return this.cache.listWakeReads(workspaceId);
+  }
+
+  upsertBelief(belief: BeliefRecord): BeliefRecord {
+    if (belief.quote !== null && belief.quote.length > 300) {
+      throw new Error("belief quote must be at most 300 characters");
+    }
+    this.driver.exec(`
+      INSERT INTO beliefs (belief_id, workspace_id, topic, key, value, valid_from, valid_to, recorded_at, superseded_at, supersedes_id, origin_trust, source_event_ids, quote, status)
+      VALUES (${sqlLiteral(belief.beliefId)}, ${sqlLiteral(belief.workspaceId)}, ${sqlLiteral(belief.topic)},
+              ${sqlLiteral(belief.key)}, ${sqlLiteral(belief.value)}, ${sqlLiteral(belief.validFrom)}::TIMESTAMPTZ,
+              ${sqlLiteral(belief.validTo)}::TIMESTAMPTZ, ${sqlLiteral(belief.recordedAt)}::TIMESTAMPTZ,
+              ${sqlLiteral(belief.supersededAt)}::TIMESTAMPTZ, ${sqlLiteral(belief.supersedesId)},
+              ${sqlLiteral(belief.originTrust)}, ${sqlTextArray(belief.sourceEventIds)},
+              ${sqlLiteral(belief.quote)}, ${sqlLiteral(belief.status)})
+      ON CONFLICT (belief_id) DO UPDATE SET
+        topic = EXCLUDED.topic,
+        key = EXCLUDED.key,
+        value = EXCLUDED.value,
+        valid_from = EXCLUDED.valid_from,
+        valid_to = EXCLUDED.valid_to,
+        superseded_at = EXCLUDED.superseded_at,
+        supersedes_id = EXCLUDED.supersedes_id,
+        origin_trust = EXCLUDED.origin_trust,
+        source_event_ids = EXCLUDED.source_event_ids,
+        quote = EXCLUDED.quote,
+        status = EXCLUDED.status;
+    `);
+    return this.cache.upsertBelief(belief);
+  }
+
+  getBelief(beliefId: string): BeliefRecord | null {
+    return this.cache.getBelief(beliefId);
+  }
+
+  listBeliefs(
+    workspaceId: string,
+    opts?: { readonly status?: BeliefStatus; readonly currentOnly?: boolean; readonly topic?: BeliefTopic },
+  ): readonly BeliefRecord[] {
+    return this.cache.listBeliefs(workspaceId, opts);
+  }
+
+  upsertProposal(proposal: ProposalRecord): ProposalRecord {
+    if (proposal.quote !== null && proposal.quote.length > 300) {
+      throw new Error("proposal quote must be at most 300 characters");
+    }
+    this.driver.exec(`
+      INSERT INTO proposals (proposal_id, workspace_id, topic, key, value, supersedes_id, origin_trust, source_event_ids, quote, status, decided_by, decided_at, created_at)
+      VALUES (${sqlLiteral(proposal.proposalId)}, ${sqlLiteral(proposal.workspaceId)}, ${sqlLiteral(proposal.topic)},
+              ${sqlLiteral(proposal.key)}, ${sqlLiteral(proposal.value)}, ${sqlLiteral(proposal.supersedesId)},
+              ${sqlLiteral(proposal.originTrust)}, ${sqlTextArray(proposal.sourceEventIds)},
+              ${sqlLiteral(proposal.quote)}, ${sqlLiteral(proposal.status)},
+              ${sqlLiteral(proposal.decidedBy)}, ${sqlLiteral(proposal.decidedAt)}::TIMESTAMPTZ,
+              ${sqlLiteral(proposal.createdAt)}::TIMESTAMPTZ)
+      ON CONFLICT (proposal_id) DO UPDATE SET
+        topic = EXCLUDED.topic,
+        key = EXCLUDED.key,
+        value = EXCLUDED.value,
+        supersedes_id = EXCLUDED.supersedes_id,
+        origin_trust = EXCLUDED.origin_trust,
+        source_event_ids = EXCLUDED.source_event_ids,
+        quote = EXCLUDED.quote,
+        status = EXCLUDED.status,
+        decided_by = EXCLUDED.decided_by,
+        decided_at = EXCLUDED.decided_at;
+    `);
+    return this.cache.upsertProposal(proposal);
+  }
+
+  getProposal(proposalId: string): ProposalRecord | null {
+    return this.cache.getProposal(proposalId);
+  }
+
+  listProposals(workspaceId: string, status?: ProposalStatus): readonly ProposalRecord[] {
+    return this.cache.listProposals(workspaceId, status);
+  }
+
+  upsertClaudeMdPin(pin: ClaudeMdPinRecord): ClaudeMdPinRecord {
+    if (!/^[0-9a-f]{64}$/iu.test(pin.approvedSha256)) {
+      throw new Error("approvedSha256 must be a 64-character hex SHA-256 digest");
+    }
+    const shaLower = pin.approvedSha256.toLowerCase();
+    this.driver.exec(`
+      INSERT INTO claude_md_pins (workspace_id, approved_sha256, approved_by, approved_at)
+      VALUES (${sqlLiteral(pin.workspaceId)}, ${sqlLiteral(shaLower)},
+              ${sqlLiteral(pin.approvedBy)}, ${sqlLiteral(pin.approvedAt)}::TIMESTAMPTZ)
+      ON CONFLICT (workspace_id) DO UPDATE SET
+        approved_sha256 = EXCLUDED.approved_sha256,
+        approved_by = EXCLUDED.approved_by,
+        approved_at = EXCLUDED.approved_at;
+    `);
+    return this.cache.upsertClaudeMdPin({ ...pin, approvedSha256: shaLower });
+  }
+
+  getClaudeMdPin(workspaceId: string): ClaudeMdPinRecord | null {
+    return this.cache.getClaudeMdPin(workspaceId);
+  }
+
+  getWakeLease(workspaceId: string): WakeLeaseRecord | null {
+    return this.cache.getWakeLease(workspaceId);
+  }
+
+  acquireWakeLeaseRow(input: AcquireWakeLeaseInput): AcquireWakeLeaseResult {
+    const nowIso = input.nowIso ?? new Date().toISOString();
+    const nowMs = Date.parse(nowIso);
+    const ttlMs = Math.max(1, Math.floor(input.ttlMs));
+    const expiresAt = new Date(nowMs + ttlMs).toISOString();
+    const returned = this.driver.queryJsonValue(`
+      WITH upsert AS (
+        INSERT INTO project_wake_leases (workspace_id, holder_id, acquired_at, expires_at, wake_pending)
+        VALUES (${sqlLiteral(input.workspaceId)}, ${sqlLiteral(input.holderId)},
+                ${sqlLiteral(nowIso)}::TIMESTAMPTZ, ${sqlLiteral(expiresAt)}::TIMESTAMPTZ, false)
+        ON CONFLICT (workspace_id) DO UPDATE SET
+          holder_id = EXCLUDED.holder_id,
+          acquired_at = EXCLUDED.acquired_at,
+          expires_at = EXCLUDED.expires_at,
+          wake_pending = false
+        WHERE project_wake_leases.expires_at <= ${sqlLiteral(nowIso)}::TIMESTAMPTZ
+           OR project_wake_leases.holder_id = EXCLUDED.holder_id
+        RETURNING workspace_id, holder_id, acquired_at, expires_at, wake_pending
+      ),
+      current_row AS (
+        SELECT workspace_id, holder_id, acquired_at, expires_at, wake_pending
+        FROM project_wake_leases
+        WHERE workspace_id = ${sqlLiteral(input.workspaceId)}
+        LIMIT 1
+      )
+      SELECT json_build_object(
+        'acquired', EXISTS (SELECT 1 FROM upsert),
+        'lease', (SELECT row_to_json(u) FROM upsert u LIMIT 1),
+        'existing', (SELECT row_to_json(c) FROM current_row c LIMIT 1)
+      )::text;
+    `);
+    if (isJsonRecord(returned) && isBoolean(returned.acquired)) {
+      if (returned.acquired && isJsonRecord(returned.lease)) {
+        const lease: WakeLeaseRecord = {
+          workspaceId: strOr(returned.lease.workspace_id, input.workspaceId),
+          holderId: strOr(returned.lease.holder_id, input.holderId),
+          acquiredAt: strOr(returned.lease.acquired_at, nowIso),
+          expiresAt: strOr(returned.lease.expires_at, expiresAt),
+          wakePending: boolOr(returned.lease.wake_pending, false),
+        };
+        this.cache.hydrateWakeLease(lease);
+        return { acquired: true, lease };
+      }
+      if (!returned.acquired && isJsonRecord(returned.existing)) {
+        const existing: WakeLeaseRecord = {
+          workspaceId: strOr(returned.existing.workspace_id, input.workspaceId),
+          holderId: strOr(returned.existing.holder_id),
+          acquiredAt: strOr(returned.existing.acquired_at),
+          expiresAt: strOr(returned.existing.expires_at),
+          wakePending: boolOr(returned.existing.wake_pending, false),
+        };
+        this.cache.hydrateWakeLease(existing);
+        return { acquired: false, existing };
+      }
+    }
+    return this.cache.acquireWakeLeaseRow({ ...input, nowIso });
+  }
+
+  heartbeatWakeLeaseRow(input: {
+    readonly workspaceId: string;
+    readonly holderId: string;
+    readonly ttlMs: number;
+    readonly nowIso?: string;
+  }): WakeLeaseRecord | null {
+    const nowIso = input.nowIso ?? new Date().toISOString();
+    const nowMs = Date.parse(nowIso);
+    const ttlMs = Math.max(1, Math.floor(input.ttlMs));
+    const expiresAt = new Date(nowMs + ttlMs).toISOString();
+    const returned = this.driver.queryJsonValue(`
+      UPDATE project_wake_leases
+      SET expires_at = ${sqlLiteral(expiresAt)}::TIMESTAMPTZ
+      WHERE workspace_id = ${sqlLiteral(input.workspaceId)}
+        AND holder_id = ${sqlLiteral(input.holderId)}
+      RETURNING row_to_json(project_wake_leases)::text;
+    `);
+    if (isJsonRecord(returned) && isString(returned.workspace_id)) {
+      const updated: WakeLeaseRecord = {
+        workspaceId: strOr(returned.workspace_id, input.workspaceId),
+        holderId: strOr(returned.holder_id, input.holderId),
+        acquiredAt: strOr(returned.acquired_at, nowIso),
+        expiresAt: strOr(returned.expires_at, expiresAt),
+        wakePending: boolOr(returned.wake_pending, false),
+      };
+      this.cache.hydrateWakeLease(updated);
+      return updated;
+    }
+    return this.cache.heartbeatWakeLeaseRow({ ...input, nowIso });
+  }
+
+  markWakeLeasePendingRow(workspaceId: string): WakeLeaseRecord | null {
+    const returned = this.driver.queryJsonValue(`
+      UPDATE project_wake_leases
+      SET wake_pending = true
+      WHERE workspace_id = ${sqlLiteral(workspaceId)}
+      RETURNING row_to_json(project_wake_leases)::text;
+    `);
+    if (isJsonRecord(returned) && isString(returned.workspace_id)) {
+      const updated: WakeLeaseRecord = {
+        workspaceId: strOr(returned.workspace_id, workspaceId),
+        holderId: strOr(returned.holder_id),
+        acquiredAt: strOr(returned.acquired_at),
+        expiresAt: strOr(returned.expires_at),
+        wakePending: boolOr(returned.wake_pending, true),
+      };
+      this.cache.hydrateWakeLease(updated);
+      return updated;
+    }
+    return this.cache.markWakeLeasePendingRow(workspaceId);
+  }
+
+  releaseWakeLeaseRow(input: { readonly workspaceId: string; readonly holderId: string }): ReleaseWakeLeaseResult {
+    const returned = this.driver.queryJsonValue(`
+      WITH del AS (
+        DELETE FROM project_wake_leases
+        WHERE workspace_id = ${sqlLiteral(input.workspaceId)}
+          AND holder_id = ${sqlLiteral(input.holderId)}
+        RETURNING wake_pending
+      )
+      SELECT json_build_object(
+        'released', EXISTS (SELECT 1 FROM del),
+        'wake_pending', COALESCE((SELECT wake_pending FROM del LIMIT 1), false)
+      )::text;
+    `);
+    if (isJsonRecord(returned) && isBoolean(returned.released)) {
+      if (returned.released) {
+        this.cache.releaseWakeLeaseRow(input);
+      }
+      return {
+        released: returned.released,
+        wakePending: boolOr(returned.wake_pending, false),
+      };
+    }
+    return this.cache.releaseWakeLeaseRow(input);
+  }
+
+  getMemoryWatermark(workspaceId: string): MemoryWatermarkRecord | null {
+    return this.cache.getMemoryWatermark(workspaceId);
+  }
+
+  advanceMemoryWatermark(
+    workspaceId: string,
+    coldMaxSeq: number,
+    updatedAt: string = new Date().toISOString(),
+  ): MemoryWatermarkRecord {
+    const safeSeq = Math.max(0, Math.floor(coldMaxSeq));
+    this.driver.exec(`
+      INSERT INTO memory_watermarks (workspace_id, cold_max_seq, updated_at)
+      VALUES (${sqlLiteral(workspaceId)}, ${sqlLiteral(safeSeq)}, ${sqlLiteral(updatedAt)}::TIMESTAMPTZ)
+      ON CONFLICT (workspace_id) DO UPDATE SET
+        cold_max_seq = GREATEST(memory_watermarks.cold_max_seq, EXCLUDED.cold_max_seq),
+        updated_at = EXCLUDED.updated_at;
+    `);
+    return this.cache.advanceMemoryWatermark(workspaceId, safeSeq, updatedAt);
   }
 
   upsertMilestone(milestone: MilestoneRecord): MilestoneRecord {

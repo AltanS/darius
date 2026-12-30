@@ -56,11 +56,12 @@ import type {
   WorkspaceRecord,
 } from "../control-plane/store.ts";
 import {
-  createStoreMemoryBackend,
   executeScopedMemoryQuery,
+  queryMemoryTemplate,
   UNTRUSTED_QUOTE_NOTICE,
   type MemoryDataset,
 } from "../memory/duckdb-memory.ts";
+import { createHybridMemoryBackend } from "../memory/hybrid-backend.ts";
 import { buildMilestoneFinder } from "../tracker/finder.ts";
 import {
   DARIUS_MCP_TOOLS,
@@ -1518,12 +1519,13 @@ export function createRemoteMcpAdapter(input: RemoteMcpAdapterInput): McpServerA
       case "darius_memory_query": {
         const wsArg = strArg(args, "workspace");
         const sql = strArg(args, "sql");
-        if (wsArg === null || sql === null) {
-          return toolError("workspace and sql are required", { code: "invalid_params" });
+        const template = strArg(args, "template");
+        if (wsArg === null || (sql === null && template === null)) {
+          return toolError("workspace and either template or sql are required", { code: "invalid_params" });
         }
         const resolved = requireExistingWorkspace(wsArg, "memory.query");
         if (!resolved.ok) return resolved.result;
-        const maxRows = intArg(args, "maxRows") ?? undefined;
+        const maxRows = intArg(args, "maxRows") ?? intArg(args, "limit") ?? undefined;
         let dataset: MemoryDataset | undefined;
         const rawDataset = args.dataset;
         if (rawDataset !== undefined) {
@@ -1532,13 +1534,22 @@ export function createRemoteMcpAdapter(input: RemoteMcpAdapterInput): McpServerA
           }
           dataset = rawDataset;
         }
-        const backend = deps.memoryBackend ?? createStoreMemoryBackend(store);
-        const queryRes = await executeScopedMemoryQuery(backend, {
-          workspaceId: resolved.ws.id,
-          sql,
-          maxRows,
-          dataset,
-        });
+        const backend = deps.memoryBackend ?? createHybridMemoryBackend({ store });
+        const queryRes =
+          template !== null
+            ? await queryMemoryTemplate(backend, {
+                workspaceId: resolved.ws.id,
+                template,
+                query: strArg(args, "query") ?? undefined,
+                kind: strArg(args, "kind") ?? undefined,
+                limit: maxRows,
+              })
+            : await executeScopedMemoryQuery(backend, {
+                workspaceId: resolved.ws.id,
+                sql: sql ?? "",
+                maxRows,
+                dataset,
+              });
         if (!queryRes.ok) {
           return toolError(queryRes.error, { code: "invalid_query" });
         }

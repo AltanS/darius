@@ -7,6 +7,7 @@
 import { randomUUID } from "node:crypto";
 
 import type {
+  BeliefTopic,
   CandleSeverity,
   CandleState,
   DjinnRole,
@@ -14,14 +15,16 @@ import type {
   EventKind,
   ImmutableEvent,
   IsolationDriver,
+  OriginTrust,
   TokenScope,
   TrustLabel,
   TrustZone,
 } from "../contracts/events.ts";
-import { canWriteTrustZone } from "../contracts/events.ts";
+import { canWriteTrustZone, deriveOriginTrust } from "../contracts/events.ts";
 import type { JsonRecord } from "../contracts/json.ts";
 import type { WorkspaceEventEdge } from "../contracts/mcp-events.ts";
 import type { FastPathPin } from "../contracts/sandbox.ts";
+import { scrubJsonRecord } from "../memory/scrubber.ts";
 import type { PasskeyCredentialRecord } from "./webauthn.ts";
 
 export interface WorkspaceRecord {
@@ -276,7 +279,111 @@ export interface ModelOverrideRecord {
 export interface StoredEventRecord extends ImmutableEvent {
   readonly seq: number;
   readonly trustLabel?: TrustLabel;
+  readonly originTrust?: OriginTrust;
+  readonly parentEventIds?: readonly string[];
+  readonly quarantinedAt?: string | null;
   readonly flushedParquetKey: string | null;
+}
+
+export interface ProjectBindingRecord {
+  readonly workspaceId: string;
+  readonly projectId: string;
+  readonly boundAt: string;
+  readonly verifiedBy: string | null;
+}
+
+export interface EventLineageRecord {
+  readonly eventId: string;
+  readonly seq: number;
+  readonly workspaceId: string;
+  readonly parentEventIds: readonly string[];
+  readonly originTrust: OriginTrust;
+  readonly quarantinedAt: string | null;
+}
+
+export interface WakeReadRecord {
+  readonly wakeId: string;
+  readonly workspaceId: string;
+  readonly inputEventIds: readonly string[];
+  readonly inputBeliefIds: readonly string[];
+  readonly cardHash: string | null;
+  readonly wakeTrust: OriginTrust;
+  readonly emittedEventIds: readonly string[];
+  readonly createdAt: string;
+}
+
+export type BeliefStatus = "active" | "superseded" | "quarantined";
+
+export interface BeliefRecord {
+  readonly beliefId: string;
+  readonly workspaceId: string;
+  readonly topic: BeliefTopic;
+  readonly key: string;
+  readonly value: string;
+  readonly validFrom: string;
+  readonly validTo: string | null;
+  readonly recordedAt: string;
+  readonly supersededAt: string | null;
+  readonly supersedesId: string | null;
+  readonly originTrust: OriginTrust;
+  readonly sourceEventIds: readonly string[];
+  readonly quote: string | null;
+  readonly status: BeliefStatus;
+}
+
+export type ProposalStatus = "pending" | "approved" | "rejected" | "quarantined";
+
+export interface ProposalRecord {
+  readonly proposalId: string;
+  readonly workspaceId: string;
+  readonly topic: BeliefTopic;
+  readonly key: string;
+  readonly value: string;
+  readonly supersedesId: string | null;
+  readonly originTrust: OriginTrust;
+  readonly sourceEventIds: readonly string[];
+  readonly quote: string | null;
+  readonly status: ProposalStatus;
+  readonly decidedBy: string | null;
+  readonly decidedAt: string | null;
+  readonly createdAt: string;
+}
+
+export interface ClaudeMdPinRecord {
+  readonly workspaceId: string;
+  readonly approvedSha256: string;
+  readonly approvedBy: string;
+  readonly approvedAt: string;
+}
+
+export interface WakeLeaseRecord {
+  readonly workspaceId: string;
+  readonly holderId: string;
+  readonly acquiredAt: string;
+  readonly expiresAt: string;
+  readonly wakePending: boolean;
+}
+
+export interface AcquireWakeLeaseInput {
+  readonly workspaceId: string;
+  readonly holderId: string;
+  readonly ttlMs: number;
+  readonly nowIso?: string;
+}
+
+export type AcquireWakeLeaseResult =
+  | { readonly acquired: true; readonly lease: WakeLeaseRecord }
+  | { readonly acquired: false; readonly existing: WakeLeaseRecord };
+
+export interface ReleaseWakeLeaseResult {
+  readonly released: boolean;
+  readonly wakePending: boolean;
+}
+
+export interface MemoryWatermarkRecord {
+  readonly workspaceId: string;
+  readonly coldMaxSeq: number;
+  readonly updatedAt: string;
 }
 
 export type MilestoneStatus =
@@ -394,10 +501,13 @@ export interface AppendEventInput {
   readonly kind: EventKind;
   readonly zone: TrustZone;
   readonly trustLabel?: TrustLabel;
+  readonly originTrust?: OriginTrust;
+  readonly parentEventIds?: readonly string[];
   readonly isHumanOperator: boolean;
   readonly sourceEventIds: readonly string[];
   readonly payload: JsonRecord;
   readonly createdAt?: string;
+  readonly knownSecrets?: readonly string[];
 }
 
 export type RunUpdatePatch = Partial<
@@ -509,6 +619,50 @@ export interface ControlPlaneStore {
   listEventsSince(afterSeq: number, workspaceId?: string): readonly StoredEventRecord[];
   listUnflushedEvents(limit?: number): readonly StoredEventRecord[];
   markEventsFlushed(eventIds: readonly string[], objectKey: string): number;
+  registerScrubberSecrets(secrets: readonly string[]): void;
+  getScrubberSecrets(): readonly string[];
+
+  upsertProjectBinding(binding: ProjectBindingRecord): ProjectBindingRecord;
+  getProjectBinding(workspaceId: string): ProjectBindingRecord | null;
+  findWorkspaceByProjectId(projectId: string): ProjectBindingRecord | null;
+
+  getEventLineage(eventId: string): EventLineageRecord | null;
+  listEventLineage(workspaceId?: string): readonly EventLineageRecord[];
+  listQuarantinedEventIds(workspaceId: string): readonly string[];
+  markEventsQuarantined(workspaceId: string, eventIds: readonly string[], quarantinedAt: string): number;
+  tombstoneEvent(workspaceId: string, eventId: string, purgedAt: string): boolean;
+
+  recordWakeRead(record: WakeReadRecord): WakeReadRecord;
+  appendWakeEmittedEvents(wakeId: string, emittedEventIds: readonly string[]): WakeReadRecord | null;
+  listWakeReads(workspaceId: string): readonly WakeReadRecord[];
+
+  upsertBelief(belief: BeliefRecord): BeliefRecord;
+  getBelief(beliefId: string): BeliefRecord | null;
+  listBeliefs(
+    workspaceId: string,
+    opts?: { readonly status?: BeliefStatus; readonly currentOnly?: boolean; readonly topic?: BeliefTopic },
+  ): readonly BeliefRecord[];
+
+  upsertProposal(proposal: ProposalRecord): ProposalRecord;
+  getProposal(proposalId: string): ProposalRecord | null;
+  listProposals(workspaceId: string, status?: ProposalStatus): readonly ProposalRecord[];
+
+  upsertClaudeMdPin(pin: ClaudeMdPinRecord): ClaudeMdPinRecord;
+  getClaudeMdPin(workspaceId: string): ClaudeMdPinRecord | null;
+
+  getWakeLease(workspaceId: string): WakeLeaseRecord | null;
+  acquireWakeLeaseRow(input: AcquireWakeLeaseInput): AcquireWakeLeaseResult;
+  heartbeatWakeLeaseRow(input: {
+    readonly workspaceId: string;
+    readonly holderId: string;
+    readonly ttlMs: number;
+    readonly nowIso?: string;
+  }): WakeLeaseRecord | null;
+  markWakeLeasePendingRow(workspaceId: string): WakeLeaseRecord | null;
+  releaseWakeLeaseRow(input: { readonly workspaceId: string; readonly holderId: string }): ReleaseWakeLeaseResult;
+
+  getMemoryWatermark(workspaceId: string): MemoryWatermarkRecord | null;
+  advanceMemoryWatermark(workspaceId: string, coldMaxSeq: number, updatedAt?: string): MemoryWatermarkRecord;
 
   upsertMilestone(milestone: MilestoneRecord): MilestoneRecord;
   getMilestone(workspaceId: string, slugOrId: string): MilestoneRecord | null;
@@ -542,10 +696,27 @@ interface MutableStoredEventRecord {
   zone: TrustZone;
   trust_label?: TrustLabel;
   trustLabel?: TrustLabel;
+  origin_trust?: OriginTrust;
+  originTrust?: OriginTrust;
+  parent_event_ids?: readonly string[];
+  parentEventIds?: readonly string[];
+  quarantined_at?: string | null;
+  quarantinedAt?: string | null;
   source_event_ids: readonly string[];
   payload: JsonRecord;
   created_at: string;
   flushedParquetKey: string | null;
+}
+
+function dedupeStrings(items: readonly string[]): readonly string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    if (item.length === 0 || seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+  }
+  return out;
 }
 
 /** Strict in-memory ControlPlaneStore enforcing all schema invariants for fast tests and local dev. */
@@ -566,6 +737,15 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
   private readonly modelOverrides = new Map<string, ModelOverrideRecord>();
   private readonly mcpEdges = new Map<string, WorkspaceEventEdge>();
   private readonly events: StoredEventRecord[] = [];
+  private readonly projectBindings = new Map<string, ProjectBindingRecord>();
+  private readonly eventLineage = new Map<string, EventLineageRecord>();
+  private readonly wakeReads = new Map<string, WakeReadRecord>();
+  private readonly beliefs = new Map<string, BeliefRecord>();
+  private readonly proposals = new Map<string, ProposalRecord>();
+  private readonly claudeMdPins = new Map<string, ClaudeMdPinRecord>();
+  private readonly wakeLeases = new Map<string, WakeLeaseRecord>();
+  private readonly memoryWatermarks = new Map<string, MemoryWatermarkRecord>();
+  private readonly scrubberSecrets = new Set<string>();
   private readonly milestones = new Map<string, MilestoneRecord>();
   private readonly specs = new Map<string, SpecRecord>();
   private readonly specChecks = new Map<string, SpecCheckRecord>();
@@ -1030,17 +1210,37 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
     if (!canWriteTrustZone(input.zone, input.isHumanOperator)) {
       throw new Error("only verified human operator sessions may write trusted events");
     }
+    const originTrust = deriveOriginTrust({
+      zone: input.zone,
+      trustLabel: input.trustLabel,
+      isHumanOperator: input.isHumanOperator,
+      requestedOriginTrust: input.originTrust,
+    });
+    const knownSecrets =
+      input.knownSecrets !== undefined && input.knownSecrets.length > 0
+        ? [...this.scrubberSecrets, ...input.knownSecrets]
+        : [...this.scrubberSecrets];
+    const scrubbedPayload = scrubJsonRecord(input.payload, { knownSecrets });
+    const parentIds = dedupeStrings(input.parentEventIds ?? input.sourceEventIds);
+
     this.eventSeq += 1;
+    const eventId = `ev_${String(this.eventSeq).padStart(8, "0")}_${randomUUID().slice(0, 8)}`;
     const record: MutableStoredEventRecord = {
       seq: this.eventSeq,
-      event_id: `ev_${String(this.eventSeq).padStart(8, "0")}_${randomUUID().slice(0, 8)}`,
+      event_id: eventId,
       workspace_id: input.workspaceId,
       djinn_id: input.djinnId,
       run_id: input.runId,
       kind: input.kind,
       zone: input.zone,
+      origin_trust: originTrust,
+      originTrust,
+      parent_event_ids: parentIds,
+      parentEventIds: parentIds,
+      quarantined_at: null,
+      quarantinedAt: null,
       source_event_ids: [...input.sourceEventIds],
-      payload: input.payload,
+      payload: scrubbedPayload,
       created_at: input.createdAt ?? new Date().toISOString(),
       flushedParquetKey: null,
     };
@@ -1049,6 +1249,14 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
       record.trustLabel = input.trustLabel;
     }
     this.events.push(record);
+    this.eventLineage.set(eventId, {
+      eventId,
+      seq: this.eventSeq,
+      workspaceId: input.workspaceId,
+      parentEventIds: parentIds,
+      originTrust,
+      quarantinedAt: null,
+    });
     return record;
   }
 
@@ -1074,6 +1282,298 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
       }
     }
     return updated;
+  }
+
+  registerScrubberSecrets(secrets: readonly string[]): void {
+    for (const secret of secrets) {
+      if (secret.length >= 6) {
+        this.scrubberSecrets.add(secret);
+      }
+    }
+  }
+
+  getScrubberSecrets(): readonly string[] {
+    return [...this.scrubberSecrets];
+  }
+
+  upsertProjectBinding(binding: ProjectBindingRecord): ProjectBindingRecord {
+    for (const existing of this.projectBindings.values()) {
+      if (existing.projectId === binding.projectId && existing.workspaceId !== binding.workspaceId) {
+        throw new Error(`project_id '${binding.projectId}' is already bound to workspace '${existing.workspaceId}'`);
+      }
+    }
+    this.projectBindings.set(binding.workspaceId, binding);
+    return binding;
+  }
+
+  getProjectBinding(workspaceId: string): ProjectBindingRecord | null {
+    return this.projectBindings.get(workspaceId) ?? null;
+  }
+
+  findWorkspaceByProjectId(projectId: string): ProjectBindingRecord | null {
+    for (const binding of this.projectBindings.values()) {
+      if (binding.projectId === projectId) return binding;
+    }
+    return null;
+  }
+
+  getEventLineage(eventId: string): EventLineageRecord | null {
+    return this.eventLineage.get(eventId) ?? null;
+  }
+
+  listEventLineage(workspaceId?: string): readonly EventLineageRecord[] {
+    const all = [...this.eventLineage.values()];
+    const filtered = workspaceId === undefined ? all : all.filter((item) => item.workspaceId === workspaceId);
+    return filtered.toSorted((a, b) => a.seq - b.seq);
+  }
+
+  listQuarantinedEventIds(workspaceId: string): readonly string[] {
+    const ids = new Set<string>();
+    for (const entry of this.eventLineage.values()) {
+      if (entry.workspaceId === workspaceId && entry.quarantinedAt !== null) {
+        ids.add(entry.eventId);
+      }
+    }
+    for (const ev of this.events) {
+      if (ev.workspace_id === workspaceId && (ev.quarantinedAt ?? ev.quarantined_at ?? null) !== null) {
+        ids.add(ev.event_id);
+      }
+    }
+    return [...ids];
+  }
+
+  markEventsQuarantined(workspaceId: string, eventIds: readonly string[], quarantinedAt: string): number {
+    const targets = new Set(eventIds);
+    let count = 0;
+    for (let i = 0; i < this.events.length; i += 1) {
+      const ev = this.events[i];
+      if (ev !== undefined && ev.workspace_id === workspaceId && targets.has(ev.event_id)) {
+        const nextQuarantinedAt = ev.quarantinedAt ?? ev.quarantined_at ?? quarantinedAt;
+        if ((ev.quarantinedAt ?? ev.quarantined_at ?? null) === null) count += 1;
+        this.events[i] = {
+          ...ev,
+          quarantined_at: nextQuarantinedAt,
+          quarantinedAt: nextQuarantinedAt,
+        };
+      }
+    }
+    for (const eventId of targets) {
+      const lineage = this.eventLineage.get(eventId);
+      if (lineage !== undefined && lineage.workspaceId === workspaceId) {
+        if (lineage.quarantinedAt === null) {
+          this.eventLineage.set(eventId, { ...lineage, quarantinedAt });
+        }
+      }
+    }
+    return count;
+  }
+
+  tombstoneEvent(workspaceId: string, eventId: string, purgedAt: string): boolean {
+    let found = false;
+    for (let i = 0; i < this.events.length; i += 1) {
+      const ev = this.events[i];
+      if (ev !== undefined && ev.workspace_id === workspaceId && ev.event_id === eventId) {
+        const nextQuarantinedAt = ev.quarantinedAt ?? ev.quarantined_at ?? purgedAt;
+        this.events[i] = {
+          ...ev,
+          payload: { tombstone: true, purgedAt },
+          quarantined_at: nextQuarantinedAt,
+          quarantinedAt: nextQuarantinedAt,
+        };
+        found = true;
+        break;
+      }
+    }
+    const lineage = this.eventLineage.get(eventId);
+    if (lineage !== undefined && lineage.workspaceId === workspaceId) {
+      if (lineage.quarantinedAt === null) {
+        this.eventLineage.set(eventId, { ...lineage, quarantinedAt: purgedAt });
+      }
+      found = true;
+    }
+    return found;
+  }
+
+  recordWakeRead(record: WakeReadRecord): WakeReadRecord {
+    const copy: WakeReadRecord = {
+      ...record,
+      inputEventIds: dedupeStrings(record.inputEventIds),
+      inputBeliefIds: dedupeStrings(record.inputBeliefIds),
+      emittedEventIds: dedupeStrings(record.emittedEventIds),
+    };
+    this.wakeReads.set(copy.wakeId, copy);
+    return copy;
+  }
+
+  appendWakeEmittedEvents(wakeId: string, emittedEventIds: readonly string[]): WakeReadRecord | null {
+    const existing = this.wakeReads.get(wakeId);
+    if (existing === undefined) return null;
+    const updated: WakeReadRecord = {
+      ...existing,
+      emittedEventIds: dedupeStrings([...existing.emittedEventIds, ...emittedEventIds]),
+    };
+    this.wakeReads.set(wakeId, updated);
+    return updated;
+  }
+
+  listWakeReads(workspaceId: string): readonly WakeReadRecord[] {
+    return [...this.wakeReads.values()]
+      .filter((item) => item.workspaceId === workspaceId)
+      .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt) || a.wakeId.localeCompare(b.wakeId));
+  }
+
+  upsertBelief(belief: BeliefRecord): BeliefRecord {
+    if (belief.quote !== null && belief.quote.length > 300) {
+      throw new Error("belief quote must be at most 300 characters");
+    }
+    const copy: BeliefRecord = {
+      ...belief,
+      sourceEventIds: dedupeStrings(belief.sourceEventIds),
+    };
+    this.beliefs.set(copy.beliefId, copy);
+    return copy;
+  }
+
+  getBelief(beliefId: string): BeliefRecord | null {
+    return this.beliefs.get(beliefId) ?? null;
+  }
+
+  listBeliefs(
+    workspaceId: string,
+    opts?: { readonly status?: BeliefStatus; readonly currentOnly?: boolean; readonly topic?: BeliefTopic },
+  ): readonly BeliefRecord[] {
+    return [...this.beliefs.values()]
+      .filter((item) => {
+        if (item.workspaceId !== workspaceId) return false;
+        if (opts?.topic !== undefined && item.topic !== opts.topic) return false;
+        if (opts?.status !== undefined && item.status !== opts.status) return false;
+        if (opts?.currentOnly === true) {
+          if (item.status !== "active" || item.validTo !== null || item.supersededAt !== null) return false;
+        }
+        return true;
+      })
+      .toSorted((a, b) => a.topic.localeCompare(b.topic) || a.key.localeCompare(b.key) || a.beliefId.localeCompare(b.beliefId));
+  }
+
+  upsertProposal(proposal: ProposalRecord): ProposalRecord {
+    if (proposal.quote !== null && proposal.quote.length > 300) {
+      throw new Error("proposal quote must be at most 300 characters");
+    }
+    const copy: ProposalRecord = {
+      ...proposal,
+      sourceEventIds: dedupeStrings(proposal.sourceEventIds),
+    };
+    this.proposals.set(copy.proposalId, copy);
+    return copy;
+  }
+
+  getProposal(proposalId: string): ProposalRecord | null {
+    return this.proposals.get(proposalId) ?? null;
+  }
+
+  listProposals(workspaceId: string, status?: ProposalStatus): readonly ProposalRecord[] {
+    return [...this.proposals.values()]
+      .filter((item) => item.workspaceId === workspaceId && (status === undefined || item.status === status))
+      .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt) || a.proposalId.localeCompare(b.proposalId));
+  }
+
+  upsertClaudeMdPin(pin: ClaudeMdPinRecord): ClaudeMdPinRecord {
+    if (!/^[0-9a-f]{64}$/iu.test(pin.approvedSha256)) {
+      throw new Error("approvedSha256 must be a 64-character hex SHA-256 digest");
+    }
+    const normalized: ClaudeMdPinRecord = {
+      ...pin,
+      approvedSha256: pin.approvedSha256.toLowerCase(),
+    };
+    this.claudeMdPins.set(normalized.workspaceId, normalized);
+    return normalized;
+  }
+
+  getClaudeMdPin(workspaceId: string): ClaudeMdPinRecord | null {
+    return this.claudeMdPins.get(workspaceId) ?? null;
+  }
+
+  getWakeLease(workspaceId: string): WakeLeaseRecord | null {
+    return this.wakeLeases.get(workspaceId) ?? null;
+  }
+
+  acquireWakeLeaseRow(input: AcquireWakeLeaseInput): AcquireWakeLeaseResult {
+    const nowIso = input.nowIso ?? new Date().toISOString();
+    const nowMs = Date.parse(nowIso);
+    const ttlMs = Math.max(1, Math.floor(input.ttlMs));
+    const existing = this.wakeLeases.get(input.workspaceId);
+    if (existing !== undefined) {
+      const expiresMs = Date.parse(existing.expiresAt);
+      if (expiresMs > nowMs && existing.holderId !== input.holderId) {
+        return { acquired: false, existing };
+      }
+    }
+    const lease: WakeLeaseRecord = {
+      workspaceId: input.workspaceId,
+      holderId: input.holderId,
+      acquiredAt: nowIso,
+      expiresAt: new Date(nowMs + ttlMs).toISOString(),
+      wakePending: false,
+    };
+    this.wakeLeases.set(input.workspaceId, lease);
+    return { acquired: true, lease };
+  }
+
+  heartbeatWakeLeaseRow(input: {
+    readonly workspaceId: string;
+    readonly holderId: string;
+    readonly ttlMs: number;
+    readonly nowIso?: string;
+  }): WakeLeaseRecord | null {
+    const existing = this.wakeLeases.get(input.workspaceId);
+    if (existing === undefined || existing.holderId !== input.holderId) return null;
+    const nowIso = input.nowIso ?? new Date().toISOString();
+    const nowMs = Date.parse(nowIso);
+    const ttlMs = Math.max(1, Math.floor(input.ttlMs));
+    const updated: WakeLeaseRecord = {
+      ...existing,
+      expiresAt: new Date(nowMs + ttlMs).toISOString(),
+    };
+    this.wakeLeases.set(input.workspaceId, updated);
+    return updated;
+  }
+
+  markWakeLeasePendingRow(workspaceId: string): WakeLeaseRecord | null {
+    const existing = this.wakeLeases.get(workspaceId);
+    if (existing === undefined) return null;
+    const updated: WakeLeaseRecord = { ...existing, wakePending: true };
+    this.wakeLeases.set(workspaceId, updated);
+    return updated;
+  }
+
+  releaseWakeLeaseRow(input: { readonly workspaceId: string; readonly holderId: string }): ReleaseWakeLeaseResult {
+    const existing = this.wakeLeases.get(input.workspaceId);
+    if (existing === undefined || existing.holderId !== input.holderId) {
+      return { released: false, wakePending: false };
+    }
+    this.wakeLeases.delete(input.workspaceId);
+    return { released: true, wakePending: existing.wakePending };
+  }
+
+  getMemoryWatermark(workspaceId: string): MemoryWatermarkRecord | null {
+    return this.memoryWatermarks.get(workspaceId) ?? null;
+  }
+
+  advanceMemoryWatermark(
+    workspaceId: string,
+    coldMaxSeq: number,
+    updatedAt: string = new Date().toISOString(),
+  ): MemoryWatermarkRecord {
+    const safeSeq = Math.max(0, Math.floor(coldMaxSeq));
+    const existing = this.memoryWatermarks.get(workspaceId);
+    const nextSeq = existing === undefined ? safeSeq : Math.max(existing.coldMaxSeq, safeSeq);
+    const record: MemoryWatermarkRecord = {
+      workspaceId,
+      coldMaxSeq: nextSeq,
+      updatedAt,
+    };
+    this.memoryWatermarks.set(workspaceId, record);
+    return record;
   }
 
   upsertMilestone(milestone: MilestoneRecord): MilestoneRecord {
@@ -1220,6 +1720,39 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
   hydrateEvent(record: StoredEventRecord): void {
     this.events.push(record);
     if (record.seq > this.eventSeq) this.eventSeq = record.seq;
+    if (!this.eventLineage.has(record.event_id)) {
+      const originTrust: OriginTrust =
+        record.originTrust ??
+        record.origin_trust ??
+        (record.zone === "trusted" ? "human_verified" : "external_untrusted");
+      const parentEventIds = dedupeStrings(record.parentEventIds ?? record.parent_event_ids ?? record.source_event_ids);
+      this.eventLineage.set(record.event_id, {
+        eventId: record.event_id,
+        seq: record.seq,
+        workspaceId: record.workspace_id,
+        parentEventIds,
+        originTrust,
+        quarantinedAt: record.quarantinedAt ?? record.quarantined_at ?? null,
+      });
+    }
+  }
+
+  /** Hydrate a persisted event_lineage row directly into the in-memory cache. */
+  hydrateEventLineage(record: EventLineageRecord): void {
+    this.eventLineage.set(record.eventId, {
+      ...record,
+      parentEventIds: dedupeStrings(record.parentEventIds),
+    });
+  }
+
+  /** Hydrate a persisted wake lease row directly into the in-memory cache. */
+  hydrateWakeLease(record: WakeLeaseRecord): void {
+    this.wakeLeases.set(record.workspaceId, record);
+  }
+
+  /** Hydrate a persisted memory watermark row directly into the in-memory cache. */
+  hydrateMemoryWatermark(record: MemoryWatermarkRecord): void {
+    this.memoryWatermarks.set(record.workspaceId, record);
   }
 
   /** Hydrate a persisted spec claim directly into the in-memory cache. */

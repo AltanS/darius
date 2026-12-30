@@ -2,8 +2,8 @@
 -- Djinns query these read-only views (and raw workspace_events) via DuckDB SQL.
 -- Expects a base table or Parquet relation named `raw_events` with columns:
 --   event_id VARCHAR, seq BIGINT, workspace_id VARCHAR, djinn_id VARCHAR,
---   run_id VARCHAR, kind VARCHAR, zone VARCHAR, source_event_ids VARCHAR[],
---   payload_json JSON, created_at TIMESTAMP
+--   run_id VARCHAR, kind VARCHAR, zone VARCHAR, origin_trust VARCHAR,
+--   source_event_ids VARCHAR[], payload_json JSON, created_at TIMESTAMP
 
 CREATE OR REPLACE VIEW v_workspace_events AS
 SELECT
@@ -14,6 +14,7 @@ SELECT
   run_id,
   kind,
   zone,
+  COALESCE(origin_trust, CASE WHEN zone = 'trusted' THEN 'human_verified' ELSE 'external_untrusted' END) AS origin_trust,
   source_event_ids,
   payload_json,
   created_at
@@ -27,6 +28,7 @@ SELECT
   djinn_id,
   kind,
   zone,
+  COALESCE(origin_trust, CASE WHEN zone = 'trusted' THEN 'human_verified' ELSE 'external_untrusted' END) AS origin_trust,
   source_event_ids,
   json_extract_string(payload_json, '$.key') AS subject_key,
   json_extract_string(payload_json, '$.decision') AS decision,
@@ -35,6 +37,7 @@ SELECT
   created_at
 FROM raw_events
 WHERE zone = 'trusted'
+  AND COALESCE(origin_trust, CASE WHEN zone = 'trusted' THEN 'human_verified' ELSE 'external_untrusted' END) = 'human_verified'
   AND kind IN ('candle.answered', 'candle.accepted', 'operator.ruling', 'approval.resolved');
 
 CREATE OR REPLACE VIEW v_lit_candles AS
