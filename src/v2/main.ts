@@ -7,12 +7,34 @@
 import { join } from "node:path";
 
 import { errorMessage } from "../runtime.ts";
+import { createCollieWireV2Client } from "./collie/schema-client.ts";
+import { publishHubTreeScreens } from "./collie/tree-screens.ts";
+import {
+  createCollieWsRpcTransport,
+  parseCollieDeviceKeyJson,
+  resolveCollieEndpoints,
+  type CloseableCollieWsRpcTransport,
+  type CollieDeviceKeyBundle,
+} from "./collie/ws-transport.ts";
 import type { AuthConfig } from "./control-plane/auth.ts";
+import { CollieJobDispatcher } from "./control-plane/collie-dispatcher.ts";
 import { applyMigrations, createPsqlExecutor, loadMigrationFiles } from "./control-plane/db.ts";
 import { PostgresControlPlaneStore } from "./control-plane/pg-store.ts";
 import { MemoryControlPlaneStore, type ControlPlaneStore } from "./control-plane/store.ts";
 import type { S3EventSinkConfig } from "./memory/event-sink.ts";
 import { startControlPlaneServer } from "./server.ts";
+
+export interface CollieDispatcherEnvConfig {
+  readonly baseUrl: string;
+  readonly machineId: string;
+  readonly dispatchWarrant: string;
+  readonly candlePushWarrant: string | null;
+  readonly deviceKey: CollieDeviceKeyBundle | null;
+  readonly deviceId: string | null;
+  readonly bearerToken: string | null;
+  readonly hubProjectId: string | null;
+  readonly treePublishIntervalMs: number;
+}
 
 export interface ControlPlaneEnvConfig {
   readonly host: string;
@@ -22,6 +44,7 @@ export interface ControlPlaneEnvConfig {
   readonly passkeyBootstrapSecret?: string | null;
   readonly bayWriteAllowedDomains?: readonly string[];
   readonly eventSink?: S3EventSinkConfig | null;
+  readonly collieDispatch?: CollieDispatcherEnvConfig | null;
 }
 
 interface MutableControlPlaneEnvConfig {
@@ -32,6 +55,7 @@ interface MutableControlPlaneEnvConfig {
   passkeyBootstrapSecret?: string | null;
   bayWriteAllowedDomains?: readonly string[];
   eventSink?: S3EventSinkConfig | null;
+  collieDispatch?: CollieDispatcherEnvConfig | null;
 }
 
 interface MutableAuthConfig {
@@ -112,6 +136,61 @@ function parseS3EventSinkEnv(
   };
 }
 
+function parseCollieDispatchEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): CollieDispatcherEnvConfig | null {
+  const baseUrl = env.COLLIE_BASE_URL?.trim() ?? "";
+  if (baseUrl.length === 0) return null;
+
+  resolveCollieEndpoints(baseUrl);
+
+  const dispatchWarrant = env.COLLIE_DISPATCH_WARRANT?.trim() ?? "";
+  if (dispatchWarrant.length === 0) {
+    throw new Error("COLLIE_DISPATCH_WARRANT is required when COLLIE_BASE_URL is set");
+  }
+  const rawCandleWarrant = env.COLLIE_CANDLE_WARRANT?.trim() ?? "";
+  const candlePushWarrant = rawCandleWarrant.length > 0 ? rawCandleWarrant : null;
+
+  const rawDeviceId = env.COLLIE_DEVICE_ID?.trim() ?? "";
+  const deviceId = rawDeviceId.length > 0 ? rawDeviceId : null;
+
+  const rawKeyJson = env.COLLIE_DEVICE_KEY_JSON?.trim() ?? "";
+  const rawAuthToken = env.COLLIE_AUTH_TOKEN?.trim() ?? "";
+  let deviceKey: CollieDeviceKeyBundle | null = null;
+  let bearerToken: string | null = null;
+  if (rawKeyJson.length > 0) {
+    deviceKey = parseCollieDeviceKeyJson(rawKeyJson, deviceId);
+  } else if (rawAuthToken.length > 0) {
+    bearerToken = rawAuthToken;
+  } else {
+    throw new Error("COLLIE_DEVICE_KEY_JSON or COLLIE_AUTH_TOKEN is required when COLLIE_BASE_URL is set");
+  }
+
+  const machineId = env.COLLIE_MACHINE_ID?.trim() || "minibuch-v2";
+  const rawHubProjectId = env.COLLIE_HUB_PROJECT_ID?.trim() ?? "";
+  const hubProjectId = rawHubProjectId.length > 0 ? rawHubProjectId : null;
+
+  const rawTreeInterval = env.COLLIE_TREE_PUBLISH_INTERVAL_MS?.trim() ?? "60000";
+  const treePublishIntervalMs = Number.parseInt(rawTreeInterval, 10);
+  if (!Number.isInteger(treePublishIntervalMs) || (treePublishIntervalMs !== 0 && treePublishIntervalMs < 10_000)) {
+    throw new Error(
+      `invalid COLLIE_TREE_PUBLISH_INTERVAL_MS: ${rawTreeInterval} (must be 0 or an integer >= 10000)`,
+    );
+  }
+
+  return {
+    baseUrl,
+    machineId,
+    dispatchWarrant,
+    candlePushWarrant,
+    deviceKey,
+    deviceId: deviceKey?.deviceId ?? deviceId,
+    bearerToken,
+    hubProjectId,
+    treePublishIntervalMs,
+  };
+}
+
 /** Parse and validate Control Plane environment variables fail-closed in production. */
 export function parseControlPlaneEnv(env: Readonly<Record<string, string | undefined>>): ControlPlaneEnvConfig {
   const isProd = env.NODE_ENV === "production";
@@ -179,6 +258,7 @@ export function parseControlPlaneEnv(env: Readonly<Record<string, string | undef
     authConfig,
   };
   const eventSink = parseS3EventSinkEnv(env);
+  const collieDispatch = parseCollieDispatchEnv(env);
   if (passkeyBootstrapSecret !== null) {
     result.passkeyBootstrapSecret = passkeyBootstrapSecret;
   }
@@ -187,6 +267,9 @@ export function parseControlPlaneEnv(env: Readonly<Record<string, string | undef
   }
   if (eventSink !== null) {
     result.eventSink = eventSink;
+  }
+  if (collieDispatch !== null) {
+    result.collieDispatch = collieDispatch;
   }
   return result;
 }
@@ -223,6 +306,29 @@ async function runMain(): Promise<void> {
     store = new MemoryControlPlaneStore();
   }
 
+  let collieWsTransport: CloseableCollieWsRpcTransport | null = null;
+  let collieDispatcher: CollieJobDispatcher | null = null;
+  let collieClient: ReturnType<typeof createCollieWireV2Client> | null = null;
+  if (cfg.collieDispatch !== undefined && cfg.collieDispatch !== null) {
+    const c = cfg.collieDispatch;
+    collieWsTransport = createCollieWsRpcTransport({
+      baseUrl: c.baseUrl,
+      deviceKey: c.deviceKey,
+      deviceId: c.deviceId,
+      bearerToken: c.bearerToken,
+      machineId: c.machineId,
+    });
+    collieClient = createCollieWireV2Client({
+      dispatchWarrant: c.dispatchWarrant,
+      candlePushWarrant: c.candlePushWarrant,
+      transport: collieWsTransport,
+    });
+    collieDispatcher = new CollieJobDispatcher({
+      store,
+      collieClient,
+    });
+  }
+
   const running = await startControlPlaneServer({
     host: cfg.host,
     port: cfg.port,
@@ -232,7 +338,40 @@ async function runMain(): Promise<void> {
     passkeyBootstrapSecret: cfg.passkeyBootstrapSecret,
     bayWriteAllowedDomains: cfg.bayWriteAllowedDomains,
     eventSinkConfig: cfg.eventSink ?? null,
+    collieDispatcher,
   });
+
+  let treePublishTimer: ReturnType<typeof setInterval> | null = null;
+  if (
+    collieClient !== null &&
+    cfg.collieDispatch !== undefined &&
+    cfg.collieDispatch !== null &&
+    cfg.collieDispatch.treePublishIntervalMs > 0
+  ) {
+    const activeClient = collieClient;
+    const configuredHubProject = cfg.collieDispatch.hubProjectId;
+    const publishOnce = async (): Promise<void> => {
+      const targetProjectId =
+        configuredHubProject ??
+        store.getProjectBinding("ws_darius")?.projectId ??
+        null;
+      if (targetProjectId === null) return;
+      try {
+        await publishHubTreeScreens(store, activeClient, { projectId: targetProjectId });
+      } catch (cause) {
+        console.error(
+          JSON.stringify({
+            event: "darius.v2.collie_tree_publish_error",
+            error: errorMessage(cause),
+          }),
+        );
+      }
+    };
+    treePublishTimer = setInterval(() => {
+      void publishOnce();
+    }, cfg.collieDispatch.treePublishIntervalMs);
+    treePublishTimer.unref();
+  }
 
   console.log(
     JSON.stringify({
@@ -249,6 +388,18 @@ async function runMain(): Promise<void> {
       eventSinkConfigured: running.eventSink !== null,
       eventSinkBucket: cfg.eventSink?.bucket ?? null,
       duckdbAvailable: running.eventSink?.status().duckdbAvailable ?? false,
+      collieDispatcherConfigured: collieDispatcher !== null,
+      collieBaseUrl: cfg.collieDispatch?.baseUrl ?? null,
+      collieAuthMode:
+        cfg.collieDispatch === undefined || cfg.collieDispatch === null
+          ? null
+          : cfg.collieDispatch.deviceKey !== null
+            ? "ed25519"
+            : "bearer",
+      collieSeparateCandleWarrant:
+        cfg.collieDispatch !== undefined &&
+        cfg.collieDispatch !== null &&
+        cfg.collieDispatch.candlePushWarrant !== null,
     }),
   );
 
@@ -261,6 +412,8 @@ async function runMain(): Promise<void> {
     forceTimer.unref();
     void (async () => {
       try {
+        if (treePublishTimer !== null) clearInterval(treePublishTimer);
+        if (collieWsTransport !== null) collieWsTransport.close();
         await running.close();
         process.exit(0);
       } catch (cause) {

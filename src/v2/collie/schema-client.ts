@@ -19,6 +19,7 @@ import {
   type JsonRecord,
 } from "../contracts/json.ts";
 import type { OrderCause } from "../control-plane/store.ts";
+import { parseCollieSchemaDocument } from "./ws-transport.ts";
 
 export type CollieWireOpName =
   | "runners.list"
@@ -509,22 +510,7 @@ function createHttpCollieRpcTransport(
       if (!response.ok) {
         throw new Error(`Collie Wire v2 GET /v2/schema failed: HTTP ${String(response.status)}`);
       }
-      const parsed: JsonValue = JSON.parse(text);
-      if (!isJsonRecord(parsed) || !Array.isArray(parsed.ops)) {
-        throw new Error("Collie Wire v2 /v2/schema returned invalid schema document");
-      }
-      const ops: { readonly op: string; readonly requiredParams?: readonly string[] }[] = [];
-      for (const item of parsed.ops) {
-        if (!isJsonRecord(item) || !isNonEmptyString(item.op)) continue;
-        const reqParams = Array.isArray(item.requiredParams)
-          ? item.requiredParams.filter((v): v is string => isString(v))
-          : undefined;
-        ops.push(reqParams !== undefined ? { op: item.op, requiredParams: reqParams } : { op: item.op });
-      }
-      return {
-        version: isFiniteNumber(parsed.version) ? parsed.version : 2,
-        ops,
-      };
+      return parseCollieSchemaDocument(JSON.parse(text));
     },
   };
 }
