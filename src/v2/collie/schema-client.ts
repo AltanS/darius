@@ -399,7 +399,12 @@ function asRunnerStatus(val: JsonValue | undefined): CollieRunnerStatus {
 }
 
 function asSandboxMode(val: JsonValue | undefined): CollieSandboxMode {
-  if (val === "bwrap_net_none" || val === "bwrap_net_proxy" || val === "container") {
+  if (
+    val === "bwrap_net_none" ||
+    val === "bwrap_egress" ||
+    val === "bwrap_net_proxy" ||
+    val === "container"
+  ) {
     return val;
   }
   return "bwrap_net_none";
