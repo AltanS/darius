@@ -33,6 +33,7 @@ class DocPage:
 PUBLIC_DOC_PATHS: tuple[str, ...] = (
     "v2/quickstart.md",
     "v2/install.md",
+    "v2/collie-hub-setup.md",
     "v2/architecture.md",
     "v2/mcp.md",
     "v2/console-and-ui.md",
@@ -40,6 +41,7 @@ PUBLIC_DOC_PATHS: tuple[str, ...] = (
     "v2/security.md",
     "v2/bay-deploy.md",
     "v2/cutover.md",
+    "v2/m118-cutover-parity.md",
     "glossary.md",
     "marker.md",
     "keys.md",
