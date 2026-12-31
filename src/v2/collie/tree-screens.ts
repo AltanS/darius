@@ -7,7 +7,7 @@
  * a separate Darius web app.
  */
 
-import type { CollieWireV2Client } from "./schema-client.ts";
+import type { CollieTrickTreeNode, CollieWireV2Client } from "./schema-client.ts";
 import {
   computeWorkspaceSpendMonth,
   resolveWorkspaceMonthlyBudgetUsd,
@@ -25,7 +25,7 @@ export interface TreeScreenNode {
 
 export interface HubTreeScreenDocument {
   readonly screen: "jobs" | "tracker" | "spend";
-  readonly ref: string;
+  readonly ref: "tree/jobs" | "tree/tracker" | "tree/spend";
   readonly generatedAt: string;
   readonly title: string;
   readonly summary: string;
@@ -194,6 +194,44 @@ export function buildHubTreeScreens(
   };
 }
 
+function safeTreeId(prefix: string, raw: string, index: number): string {
+  const cleaned = raw.replaceAll(/[^A-Za-z0-9_]/gu, "_").slice(0, 40);
+  return `${prefix}_${cleaned}_${String(index)}`;
+}
+
+/** Convert a `HubTreeScreenDocument` into a Trick-safe Collie `TreeNode` (`card` + `para` kids). */
+export function toCollieTrickTree(screen: HubTreeScreenDocument): CollieTrickTreeNode {
+  const kids: CollieTrickTreeNode[] = [
+    {
+      kind: "para",
+      id: safeTreeId("par_sum", screen.screen, 0),
+      text: `${screen.title}: ${screen.summary}`,
+    },
+  ];
+  let idx = 1;
+  for (const node of screen.nodes) {
+    kids.push({
+      kind: "para",
+      id: safeTreeId("par_row", node.id, idx),
+      text: `[${node.status}] ${node.label} (${node.meta})`,
+    });
+    idx += 1;
+    for (const child of node.children ?? []) {
+      kids.push({
+        kind: "para",
+        id: safeTreeId("par_sub", child.id, idx),
+        text: `  - [${child.status}] ${child.label} (${child.meta})`,
+      });
+      idx += 1;
+    }
+  }
+  return {
+    kind: "card",
+    id: safeTreeId("crd_hub", screen.screen, 0),
+    kids,
+  };
+}
+
 /** Publish all 3 Hub Tree API screens (`jobs`, `tracker`, `spend`) to Collie via `tree.publish`. */
 export async function publishHubTreeScreens(
   store: ControlPlaneStore,
@@ -207,8 +245,10 @@ export async function publishHubTreeScreens(
   const publishedRefs: string[] = [];
   for (const screen of [bundle.jobs, bundle.tracker, bundle.spend]) {
     const res = await collieClient.treePublish({
+      screenId: screen.ref,
+      title: screen.title,
       projectId: opts.projectId,
-      ref: screen.ref,
+      tree: toCollieTrickTree(screen),
     });
     publishedRefs.push(res.publishedRef);
   }

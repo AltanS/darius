@@ -164,7 +164,7 @@ test("011_m118_orders_and_collie_dispatch.sql loads idempotently with all Spec 0
 });
 
 test("typed Collie Wire v2 client separates dispatch vs narrow candle_push Warrants and passes schema parity verifier", async () => {
-  assert.equal(COLLIE_WIRE_V2_OPS.length, 11);
+  assert.equal(COLLIE_WIRE_V2_OPS.length, 12);
   const fixture = buildCanonicalCollieSchemaFixture();
   assert.equal(verifyCollieSchemaParity(fixture).ok, true);
 
@@ -231,12 +231,24 @@ test("typed Collie Wire v2 client separates dispatch vs narrow candle_push Warra
     severity: "high",
   });
   await client.asksList({ projectId: "proj_1" });
+  await client.runnersPropose({
+    candidateId: "cand_codex_acp",
+    projectId: "proj_1",
+    wakeTrust: "human_verified",
+    unattended: "boxed",
+    sandbox: "bwrap_egress",
+  });
   await client.warrantVerify({ warrant: "warrant_dispatch_broad" });
-  await client.treePublish({ projectId: "proj_1", ref: "darius/fix" });
+  await client.treePublish({
+    screenId: "tree/jobs",
+    title: "Hub Jobs",
+    projectId: "proj_1",
+    tree: { kind: "card", id: "crd_jobs_test", kids: [{ kind: "para", id: "par_1", text: "ok" }] },
+  });
 
-  assert.equal(rpc.calls.length, 11);
+  assert.equal(rpc.calls.length, 12);
   for (const call of rpc.calls) {
-    if (call.op === "asks.post" || call.op === "asks.list") {
+    if (call.op === "asks.post" || call.op === "asks.list" || call.op === "tree.publish") {
       assert.equal(call.warrant, "warrant_candle_push_narrow");
       assert.equal(call.warrantScope, "candle_push");
     } else {

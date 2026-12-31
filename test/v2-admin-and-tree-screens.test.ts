@@ -297,12 +297,13 @@ describe("Spec 06 Foundations: `darius admin` SSH CLI, Hub Tree Screens, and Cut
     const transport: CollieWireV2RpcTransport = {
       async call(req: CollieWireV2RpcCall): Promise<JsonRecord> {
         calls.push(req);
-        return { ok: true, publishedRef: String(req.params.ref ?? "") };
+        return { ok: true, screen_id: String(req.params.screen_id ?? ""), rev: 1 };
       },
     };
     const client = createCollieWireV2Client({
       transport,
       dispatchWarrant: "warrant-dispatch-demo",
+      candlePushWarrant: "warrant-candle-demo",
     });
     const pub = await publishHubTreeScreens(store, client, {
       projectId: "prj_0123456789abcdef",
@@ -310,7 +311,16 @@ describe("Spec 06 Foundations: `darius admin` SSH CLI, Hub Tree Screens, and Cut
     });
     assert.deepEqual(pub.publishedRefs, ["tree/jobs", "tree/tracker", "tree/spend"]);
     assert.equal(calls.length, 3);
-    assert.ok(calls.every((c) => c.op === "tree.publish"));
+    assert.ok(calls.every((c) => c.op === "tree.publish" && c.warrantScope === "candle_push"));
+    assert.ok(
+      calls.every(
+        (c) =>
+          isString(c.params.screen_id) &&
+          isString(c.params.title) &&
+          isJsonRecord(c.params.tree) &&
+          c.params.tree.kind === "card",
+      ),
+    );
   });
 
   it("exposes `darius admin --help`, rejects unknown subcommands with exit 2, and keeps parity docs and legacy dirs intact", () => {

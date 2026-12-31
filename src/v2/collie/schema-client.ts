@@ -24,6 +24,7 @@ export type CollieWireOpName =
   | "runners.list"
   | "runners.discover"
   | "runners.doctor"
+  | "runners.propose"
   | "session.run"
   | "session.send"
   | "session.stop"
@@ -61,6 +62,12 @@ export const COLLIE_WIRE_V2_OPS: readonly CollieOpSchemaEntry[] = [
     warrantScope: "dispatch",
     requiredParams: ["runnerId"],
     description: "Run health and sandbox diagnostics for one runner.",
+  },
+  {
+    op: "runners.propose",
+    warrantScope: "dispatch",
+    requiredParams: ["candidate_id", "project_id", "wake_trust"],
+    description: "Propose a host-discovered runner candidate for signed human Hill approval into runners.d/.",
   },
   {
     op: "session.run",
@@ -106,14 +113,14 @@ export const COLLIE_WIRE_V2_OPS: readonly CollieOpSchemaEntry[] = [
   },
   {
     op: "tree.publish",
-    warrantScope: "dispatch",
-    requiredParams: ["projectId", "ref"],
-    description: "Publish a verified worktree ref or snapshot artifact to Collie.",
+    warrantScope: "candle_push",
+    requiredParams: ["screen_id", "title", "tree"],
+    description: "Publish a Trick-safe Hub Tree screen (`tree/jobs`, `tree/tracker`, `tree/spend`) to Collie.",
   },
 ];
 
 export type CollieRunnerStatus = "ready" | "needs_login" | "offline" | "degraded";
-export type CollieSandboxMode = "bwrap_net_none" | "bwrap_net_proxy" | "container";
+export type CollieSandboxMode = "bwrap_net_none" | "bwrap_egress" | "bwrap_net_proxy" | "container";
 
 export interface CollieRunnerInfo {
   readonly runnerId: string;
@@ -278,15 +285,58 @@ export interface WarrantVerifyResponse {
   readonly expiresAt: string | null;
 }
 
-export interface TreePublishRequest {
+export interface RunnersProposeRequest {
+  readonly candidateId: string;
   readonly projectId: string;
-  readonly ref: string;
-  readonly commitSha?: string;
+  readonly wakeTrust: "human_verified";
+  readonly name?: string;
+  readonly targetRole?: "worker" | "brain";
+  readonly unattended?: "never" | "boxed";
+  readonly sandbox?: "bwrap_net_none" | "bwrap_egress";
+}
+
+export interface RunnersProposeResponse {
+  readonly ok: boolean;
+  readonly proposalId: string;
+  readonly askId: string;
+  readonly stanzaSha256: string;
+}
+
+export interface CollieTrickTreeNode {
+  readonly kind: string;
+  readonly id?: string;
+  readonly text?: string;
+  readonly attrs?: { readonly [k: string]: string };
+  readonly kids?: readonly CollieTrickTreeNode[];
+}
+
+export interface TreePublishRequest {
+  readonly screenId: "tree/jobs" | "tree/tracker" | "tree/spend";
+  readonly title: string;
+  readonly tree: CollieTrickTreeNode;
+  readonly projectId?: string;
 }
 
 export interface TreePublishResponse {
   readonly ok: boolean;
   readonly publishedRef: string;
+  readonly rev: number;
+}
+
+function serializeTrickTreeNode(node: CollieTrickTreeNode): JsonRecord {
+  const out: { [k: string]: JsonValue } = {};
+  out.kind = node.kind;
+  if (node.id !== undefined) out.id = node.id;
+  if (node.text !== undefined) out.text = node.text;
+  if (node.attrs !== undefined) {
+    const attrsObj: { [k: string]: JsonValue } = {};
+    for (const [k, v] of Object.entries(node.attrs)) attrsObj[k] = v;
+    out.attrs = attrsObj;
+  }
+  if (node.kids !== undefined && node.kids.length > 0) {
+    out.kids = node.kids.map(serializeTrickTreeNode);
+  }
+  return out;
 }
 
 export interface CollieWireSchemaDocument {
@@ -329,6 +379,7 @@ export interface CollieWireV2Client {
   runnersList(params?: RunnersListRequest): Promise<RunnersListResponse>;
   runnersDiscover(params?: RunnersDiscoverRequest): Promise<RunnersDiscoverResponse>;
   runnersDoctor(params: RunnersDoctorRequest): Promise<RunnersDoctorResponse>;
+  runnersPropose(params: RunnersProposeRequest): Promise<RunnersProposeResponse>;
   sessionRun(params: SessionRunRequest): Promise<SessionRunResponse>;
   sessionSend(params: SessionSendRequest): Promise<SessionSendResponse>;
   sessionStop(params: SessionStopRequest): Promise<SessionStopResponse>;
@@ -659,15 +710,47 @@ export function createCollieWireV2Client(opts: CollieWireV2ClientOptions): Colli
       };
     },
 
-    async treePublish(params: TreePublishRequest): Promise<TreePublishResponse> {
+    async runnersPropose(params: RunnersProposeRequest): Promise<RunnersProposeResponse> {
       const payload: { [k: string]: JsonValue } = {};
-      payload.projectId = params.projectId;
-      payload.ref = params.ref;
-      if (params.commitSha !== undefined) payload.commitSha = params.commitSha;
-      const res = await callOp("tree.publish", "dispatch", payload);
+      payload.candidate_id = params.candidateId;
+      payload.project_id = params.projectId;
+      payload.wake_trust = params.wakeTrust;
+      if (params.name !== undefined) payload.name = params.name;
+      if (params.targetRole !== undefined) payload.target_role = params.targetRole;
+      if (params.unattended !== undefined) payload.unattended = params.unattended;
+      if (params.sandbox !== undefined) payload.sandbox = params.sandbox;
+      const res = await callOp("runners.propose", "dispatch", payload);
       return {
         ok: res.ok !== false,
-        publishedRef: isString(res.publishedRef) ? res.publishedRef : params.ref,
+        proposalId: isString(res.proposal_id)
+          ? res.proposal_id
+          : isString(res.proposalId)
+            ? res.proposalId
+            : "",
+        askId: isString(res.ask_id) ? res.ask_id : isString(res.askId) ? res.askId : "",
+        stanzaSha256: isString(res.stanza_sha256)
+          ? res.stanza_sha256
+          : isString(res.stanzaSha256)
+            ? res.stanzaSha256
+            : "",
+      };
+    },
+
+    async treePublish(params: TreePublishRequest): Promise<TreePublishResponse> {
+      const payload: { [k: string]: JsonValue } = {};
+      payload.screen_id = params.screenId;
+      payload.title = params.title;
+      payload.tree = serializeTrickTreeNode(params.tree);
+      if (params.projectId !== undefined) payload.project_id = params.projectId;
+      const res = await callOp("tree.publish", "candle_push", payload);
+      return {
+        ok: res.ok !== false,
+        publishedRef: isString(res.screen_id)
+          ? res.screen_id
+          : isString(res.publishedRef)
+            ? res.publishedRef
+            : params.screenId,
+        rev: isFiniteNumber(res.rev) ? res.rev : 1,
       };
     },
 
