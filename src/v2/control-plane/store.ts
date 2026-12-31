@@ -78,6 +78,9 @@ export interface DjinnMessageRecord {
   readonly createdAt: string;
 }
 
+export type JobExecutor = "worker" | "collie";
+export type JobOnOfflinePolicy = "skip" | "queue" | `fallback:${string}`;
+
 export interface JobRecord {
   readonly id: string;
   readonly workspaceId: string;
@@ -98,6 +101,72 @@ export interface JobRecord {
   readonly skillPath?: string | null;
   readonly instructions?: string | null;
   readonly fixedAllowedUrls?: readonly string[];
+  readonly executor?: JobExecutor;
+  readonly onOffline?: JobOnOfflinePolicy;
+  readonly runnerId?: string | null;
+  readonly bucket?: string | null;
+  readonly bucketPerHour?: number | null;
+  readonly missedPeriods?: number;
+  readonly consecutiveEqualFailures?: number;
+  readonly lastFailureHash?: string | null;
+}
+
+export type OrderCause = "cron_job" | "djinn_wake" | "operator";
+export type OrderStatus =
+  | "queued"
+  | "running"
+  | "human_held"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "skipped_offline";
+
+export interface OrderRecord {
+  readonly orderId: string;
+  readonly workspaceId: string;
+  readonly projectId: string;
+  readonly cause: OrderCause;
+  readonly jobId: string | null;
+  readonly runnerId: string;
+  readonly machineId: string | null;
+  readonly collieSessionId: string | null;
+  readonly status: OrderStatus;
+  readonly runEpoch: number;
+  readonly chainDepth: number;
+  readonly originPrincipal: string;
+  readonly holdReason: string | null;
+  readonly resultSummary: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export type OrderUpdatePatch = Partial<
+  Pick<
+    OrderRecord,
+    "machineId" | "collieSessionId" | "status" | "runEpoch" | "holdReason" | "resultSummary" | "updatedAt"
+  >
+>;
+
+export interface PairedDeviceRecord {
+  readonly deviceId: string;
+  readonly publicKeyEd25519B64: string;
+  readonly label: string | null;
+  readonly revokedAt: string | null;
+  readonly createdAt: string;
+}
+
+export interface HillNonceRecord {
+  readonly nonce: string;
+  readonly askId: string;
+  readonly usedAt: string;
+}
+
+export interface BucketUsageRecord {
+  readonly id: number;
+  readonly bucket: string;
+  readonly machineId: string;
+  readonly orderId: string;
+  readonly startedAt: string;
 }
 
 export interface RunRecord {
@@ -664,6 +733,25 @@ export interface ControlPlaneStore {
   getMemoryWatermark(workspaceId: string): MemoryWatermarkRecord | null;
   advanceMemoryWatermark(workspaceId: string, coldMaxSeq: number, updatedAt?: string): MemoryWatermarkRecord;
 
+  createOrder(order: OrderRecord): OrderRecord;
+  updateOrder(orderId: string, patch: OrderUpdatePatch): OrderRecord | null;
+  getOrder(orderId: string): OrderRecord | null;
+  listOrders(
+    workspaceId?: string,
+    opts?: { readonly jobId?: string; readonly status?: OrderStatus },
+  ): readonly OrderRecord[];
+
+  upsertPairedDevice(device: PairedDeviceRecord): PairedDeviceRecord;
+  getPairedDevice(deviceId: string): PairedDeviceRecord | null;
+  listPairedDevices(): readonly PairedDeviceRecord[];
+  revokePairedDevice(deviceId: string, revokedAt: string): PairedDeviceRecord | null;
+
+  consumeHillNonceOnce(nonce: string, askId: string, usedAt: string): boolean;
+
+  recordBucketUsage(entry: Omit<BucketUsageRecord, "id">): BucketUsageRecord;
+  countBucketUsageSince(bucket: string, sinceIso: string): number;
+  listBucketUsage(bucket?: string): readonly BucketUsageRecord[];
+
   upsertMilestone(milestone: MilestoneRecord): MilestoneRecord;
   getMilestone(workspaceId: string, slugOrId: string): MilestoneRecord | null;
   listMilestones(workspaceId?: string): readonly MilestoneRecord[];
@@ -745,7 +833,12 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
   private readonly claudeMdPins = new Map<string, ClaudeMdPinRecord>();
   private readonly wakeLeases = new Map<string, WakeLeaseRecord>();
   private readonly memoryWatermarks = new Map<string, MemoryWatermarkRecord>();
+  private readonly orders = new Map<string, OrderRecord>();
+  private readonly pairedDevices = new Map<string, PairedDeviceRecord>();
+  private readonly hillNonces = new Map<string, HillNonceRecord>();
+  private readonly bucketUsageLog: BucketUsageRecord[] = [];
   private readonly scrubberSecrets = new Set<string>();
+  private bucketUsageSeq = 0;
   private readonly milestones = new Map<string, MilestoneRecord>();
   private readonly specs = new Map<string, SpecRecord>();
   private readonly specChecks = new Map<string, SpecCheckRecord>();
@@ -1576,6 +1669,96 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
     return record;
   }
 
+  createOrder(order: OrderRecord): OrderRecord {
+    this.orders.set(order.orderId, { ...order });
+    return this.orders.get(order.orderId) ?? order;
+  }
+
+  updateOrder(orderId: string, patch: OrderUpdatePatch): OrderRecord | null {
+    const existing = this.orders.get(orderId);
+    if (existing === undefined) return null;
+    const next: OrderRecord = { ...existing, ...patch };
+    this.orders.set(orderId, next);
+    return next;
+  }
+
+  getOrder(orderId: string): OrderRecord | null {
+    return this.orders.get(orderId) ?? null;
+  }
+
+  listOrders(
+    workspaceId?: string,
+    opts?: { readonly jobId?: string; readonly status?: OrderStatus },
+  ): readonly OrderRecord[] {
+    return [...this.orders.values()]
+      .filter((item) => {
+        if (workspaceId !== undefined && item.workspaceId !== workspaceId) return false;
+        if (opts?.jobId !== undefined && item.jobId !== opts.jobId) return false;
+        if (opts?.status !== undefined && item.status !== opts.status) return false;
+        return true;
+      })
+      .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt) || a.orderId.localeCompare(b.orderId));
+  }
+
+  upsertPairedDevice(device: PairedDeviceRecord): PairedDeviceRecord {
+    this.pairedDevices.set(device.deviceId, { ...device });
+    return this.pairedDevices.get(device.deviceId) ?? device;
+  }
+
+  getPairedDevice(deviceId: string): PairedDeviceRecord | null {
+    return this.pairedDevices.get(deviceId) ?? null;
+  }
+
+  listPairedDevices(): readonly PairedDeviceRecord[] {
+    return [...this.pairedDevices.values()].toSorted((a, b) => a.deviceId.localeCompare(b.deviceId));
+  }
+
+  revokePairedDevice(deviceId: string, revokedAt: string): PairedDeviceRecord | null {
+    const existing = this.pairedDevices.get(deviceId);
+    if (existing === undefined) return null;
+    const updated: PairedDeviceRecord = { ...existing, revokedAt };
+    this.pairedDevices.set(deviceId, updated);
+    return updated;
+  }
+
+  consumeHillNonceOnce(nonce: string, askId: string, usedAt: string): boolean {
+    if (nonce.trim().length === 0 || this.hillNonces.has(nonce)) return false;
+    this.hillNonces.set(nonce, { nonce, askId, usedAt });
+    return true;
+  }
+
+  recordBucketUsage(entry: Omit<BucketUsageRecord, "id">): BucketUsageRecord {
+    this.bucketUsageSeq += 1;
+    const record: BucketUsageRecord = {
+      id: this.bucketUsageSeq,
+      bucket: entry.bucket,
+      machineId: entry.machineId,
+      orderId: entry.orderId,
+      startedAt: entry.startedAt,
+    };
+    this.bucketUsageLog.push(record);
+    return record;
+  }
+
+  countBucketUsageSince(bucket: string, sinceIso: string): number {
+    const sinceMs = Date.parse(sinceIso);
+    let count = 0;
+    for (const row of this.bucketUsageLog) {
+      if (row.bucket !== bucket) continue;
+      const startedMs = Date.parse(row.startedAt);
+      if (Number.isFinite(sinceMs) && Number.isFinite(startedMs) && startedMs >= sinceMs) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  listBucketUsage(bucket?: string): readonly BucketUsageRecord[] {
+    return bucket === undefined
+      ? [...this.bucketUsageLog]
+      : this.bucketUsageLog.filter((item) => item.bucket === bucket);
+  }
+
   upsertMilestone(milestone: MilestoneRecord): MilestoneRecord {
     for (const existing of this.milestones.values()) {
       if (existing.workspaceId === milestone.workspaceId && existing.slug === milestone.slug && existing.id !== milestone.id) {
@@ -1753,6 +1936,17 @@ export class MemoryControlPlaneStore implements ControlPlaneStore {
   /** Hydrate a persisted memory watermark row directly into the in-memory cache. */
   hydrateMemoryWatermark(record: MemoryWatermarkRecord): void {
     this.memoryWatermarks.set(record.workspaceId, record);
+  }
+
+  /** Hydrate a persisted Hill nonce row directly into the in-memory cache. */
+  hydrateHillNonce(record: HillNonceRecord): void {
+    this.hillNonces.set(record.nonce, record);
+  }
+
+  /** Hydrate a persisted bucket_usage_log row directly into the in-memory cache. */
+  hydrateBucketUsage(record: BucketUsageRecord): void {
+    this.bucketUsageLog.push(record);
+    if (record.id > this.bucketUsageSeq) this.bucketUsageSeq = record.id;
   }
 
   /** Hydrate a persisted spec claim directly into the in-memory cache. */

@@ -111,6 +111,7 @@ import {
 } from "../memory/duckdb-memory.ts";
 import { createHybridMemoryBackend } from "../memory/hybrid-backend.ts";
 import { isDuckDbCliAvailable, type EventSinkController, type EventSinkStatus } from "../memory/event-sink.ts";
+import { decodeEd25519PublicKey, verifySignedHillAnswer } from "../collie/hill-auth.ts";
 import { buildMilestoneFinder } from "../tracker/finder.ts";
 import { exportTrackerSnapshotMarkdown } from "../tracker/migrate-from-tree.ts";
 import { parseJsonValue } from "../mcp/protocol.ts";
@@ -3991,6 +3992,134 @@ async function dispatchControlPlaneRequest(
     } catch (cause) {
       return jsonError(400, cause instanceof Error ? cause.message : String(cause));
     }
+  }
+
+  // POST /v2/paired-devices (human-only registration of paired Ed25519 operator devices for Hill signatures)
+  if (req.method === "POST" && path === "/v2/paired-devices") {
+    const denied = requireAuth(principal, "policy.write", null);
+    if (denied !== null) return denied;
+    const parsed = parseJsonRecord(req.body);
+    if (!parsed.ok) return jsonError(400, parsed.error);
+    const rec = parsed.value;
+    if (!isNonEmptyString(rec.deviceId) || !isNonEmptyString(rec.publicKeyEd25519B64)) {
+      return jsonError(400, "deviceId and publicKeyEd25519B64 are required");
+    }
+    if (decodeEd25519PublicKey(rec.publicKeyEd25519B64) === null) {
+      return jsonError(400, "publicKeyEd25519B64 must be a valid Ed25519 SPKI or raw 32-byte base64 key");
+    }
+    const saved = deps.store.upsertPairedDevice({
+      deviceId: rec.deviceId.trim(),
+      publicKeyEd25519B64: rec.publicKeyEd25519B64.trim(),
+      label: isNonEmptyString(rec.label) ? rec.label.trim() : null,
+      revokedAt: null,
+      createdAt: new Date().toISOString(),
+    });
+    return {
+      status: 201,
+      body: {
+        ok: true,
+        device: {
+          deviceId: saved.deviceId,
+          label: saved.label,
+          createdAt: saved.createdAt,
+        },
+      },
+    };
+  }
+
+  // POST /v2/collie/hill-answer (end-to-end paired-device Ed25519 signed Hill Candle resolution)
+  if (req.method === "POST" && path === "/v2/collie/hill-answer") {
+    const parsed = parseJsonRecord(req.body);
+    if (!parsed.ok) return jsonError(400, parsed.error);
+    const rec = parsed.value;
+    if (
+      !isNonEmptyString(rec.deviceId) ||
+      !isNonEmptyString(rec.askId) ||
+      !isNonEmptyString(rec.workspaceId) ||
+      !isNonEmptyString(rec.candleKey) ||
+      !isNonEmptyString(rec.answerJson) ||
+      !isNonEmptyString(rec.nonce) ||
+      !isNonEmptyString(rec.signatureB64)
+    ) {
+      return jsonError(
+        400,
+        "deviceId, askId, workspaceId, candleKey, answerJson, nonce, and signatureB64 are required",
+      );
+    }
+    const nowIso = isNonEmptyString(rec.answeredAt) ? rec.answeredAt : new Date().toISOString();
+    const verified = verifySignedHillAnswer(deps.store, {
+      deviceId: rec.deviceId.trim(),
+      askId: rec.askId.trim(),
+      answerJson: rec.answerJson,
+      nonce: rec.nonce.trim(),
+      signatureB64: rec.signatureB64.trim(),
+      nowIso,
+    });
+    if (!verified.ok) {
+      const status = verified.reason === "replayed_nonce" ? 409 : 403;
+      return jsonError(status, verified.error, verified.reason);
+    }
+
+    const answerParsed = parseJsonRecord(rec.answerJson);
+    if (!answerParsed.ok) {
+      return jsonError(400, `invalid answerJson: ${answerParsed.error}`);
+    }
+    const ansRec = answerParsed.value;
+    const rawAction = isString(ansRec.action)
+      ? ansRec.action
+      : isString(ansRec.optionId)
+        ? ansRec.optionId
+        : "answer";
+    const action: "answer" | "accept" | "out" =
+      rawAction === "accept" ? "accept" : rawAction === "out" ? "out" : "answer";
+    const note = isString(ansRec.note) ? ansRec.note : null;
+
+    const existingCandle = deps.store.getCandleByKey(rec.workspaceId.trim(), rec.candleKey.trim());
+    if (existingCandle === null) {
+      return jsonError(404, `unknown Candle ${rec.workspaceId}/${rec.candleKey}`);
+    }
+    if (existingCandle.state !== "lit") {
+      return jsonError(409, `Candle '${existingCandle.key}' is already '${existingCandle.state}'`, "already_resolved");
+    }
+    if (action === "answer" && (note === null || note.trim().length === 0)) {
+      return jsonError(400, "answer action requires a non-empty note inside answerJson");
+    }
+
+    const { candle, event } = applyCandleAction(deps.store, {
+      workspaceId: existingCandle.workspaceId,
+      key: existingCandle.key,
+      action,
+      note,
+      actorId: `collie:${verified.device.deviceId}`,
+      isHumanOperator: true,
+      resolvedVia: "collie_hill",
+      nowIso,
+    });
+    deps.eventsHub.publish({
+      name: "candle.updated",
+      workspaceId: candle.workspaceId,
+      data: {
+        candleId: candle.id,
+        key: candle.key,
+        state: candle.state,
+        eventId: event.event_id,
+        via: "collie_hill",
+      },
+      timestamp: nowIso,
+    });
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        candleId: candle.id,
+        key: candle.key,
+        state: candle.state,
+        trustedEventId: event.event_id,
+        originTrust: event.originTrust ?? "human_verified",
+        resolvedVia: "collie_hill",
+        verifiedDeviceId: verified.device.deviceId,
+      },
+    };
   }
 
   // Streamable HTTP MCP JSON-RPC 2.0 endpoint (`POST /v2/mcp`)

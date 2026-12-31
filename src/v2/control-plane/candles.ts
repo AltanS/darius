@@ -83,6 +83,7 @@ export interface ApplyCandleActionInput {
   readonly note: string | null;
   readonly actorId: string;
   readonly isHumanOperator: boolean;
+  readonly resolvedVia?: "web" | "collie_hill" | "cli";
   readonly nowIso?: string;
 }
 
@@ -137,6 +138,7 @@ export function applyCandleAction(
       decision: input.action,
       note: input.note,
       actorId: input.actorId,
+      resolvedVia: input.resolvedVia ?? null,
     },
     createdAt: nowIso,
   });

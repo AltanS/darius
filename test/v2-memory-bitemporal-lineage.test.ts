@@ -69,7 +69,7 @@ test("010_m118_memory_and_leases.sql defines all Spec 04 tables, views, checks, 
 
   const { db } = createFakeMigrationDb();
   const first = await applyMigrations(db, files);
-  assert.equal(first.applied.at(-1), "010_m118_memory_and_leases.sql");
+  assert.equal(first.applied[9], "010_m118_memory_and_leases.sql");
   const second = await applyMigrations(db, files);
   assert.deepEqual(second.applied, []);
 });

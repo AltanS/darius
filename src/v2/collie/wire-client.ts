@@ -43,6 +43,9 @@ export interface CollieFormAskAnswer {
   readonly optionId: string | null;
   readonly note: string | null;
   readonly answeredAt: string;
+  readonly answerJson?: string;
+  readonly nonce?: string;
+  readonly signatureB64?: string;
 }
 
 export interface CollieWireClientOptions {
@@ -110,6 +113,18 @@ export class WireFrameDecoder {
   }
 }
 
+interface MutableCollieFormAskAnswer {
+  askId: string;
+  canonicalId: string;
+  operatorDevice: string;
+  optionId: string | null;
+  note: string | null;
+  answeredAt: string;
+  answerJson?: string;
+  nonce?: string;
+  signatureB64?: string;
+}
+
 function parseFormAskAnswer(rawText: string): CollieFormAskAnswer | null {
   const parsed = parseJsonRecord(rawText);
   if (!parsed.ok) return null;
@@ -123,7 +138,7 @@ function parseFormAskAnswer(rawText: string): CollieFormAskAnswer | null {
   const optionId = rec.optionId === undefined || rec.optionId === null ? null : isString(rec.optionId) ? rec.optionId : undefined;
   const note = rec.note === undefined || rec.note === null ? null : isString(rec.note) ? rec.note : undefined;
   if (optionId === undefined || note === undefined) return null;
-  return {
+  const out: MutableCollieFormAskAnswer = {
     askId: rec.askId,
     canonicalId: idCheck.value,
     operatorDevice: rec.operatorDevice,
@@ -131,6 +146,10 @@ function parseFormAskAnswer(rawText: string): CollieFormAskAnswer | null {
     note,
     answeredAt: rec.answeredAt,
   };
+  if (isString(rec.answerJson)) out.answerJson = rec.answerJson;
+  if (isString(rec.nonce)) out.nonce = rec.nonce;
+  if (isString(rec.signatureB64)) out.signatureB64 = rec.signatureB64;
+  return out;
 }
 
 function serializeRegisterParams(params: DjinnRegisterParams): JsonValue {

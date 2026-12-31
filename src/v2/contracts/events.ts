@@ -51,7 +51,13 @@ export type EventKind =
   | "proposal.decided"
   | "event.quarantined"
   | "event.purged"
-  | "claude_md.pinned";
+  | "claude_md.pinned"
+  | "job.check_ok"
+  | "job.offline_skipped"
+  | "job.offline_queued"
+  | "job.offline_alert"
+  | "order.created"
+  | "order.updated";
 
 const TRUST_ZONES: ReadonlySet<string> = new Set<TrustZone>(["trusted", "untrusted"]);
 const TRUST_LABELS: ReadonlySet<string> = new Set<TrustLabel>(["trusted", "untrusted_internal", "untrusted_external"]);
@@ -100,6 +106,12 @@ export const EVENT_KINDS: ReadonlySet<string> = new Set<EventKind>([
   "event.quarantined",
   "event.purged",
   "claude_md.pinned",
+  "job.check_ok",
+  "job.offline_skipped",
+  "job.offline_queued",
+  "job.offline_alert",
+  "order.created",
+  "order.updated",
 ]);
 
 export interface ImmutableEvent {

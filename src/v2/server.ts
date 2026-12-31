@@ -16,6 +16,7 @@ import { registerCommands } from "../cli/commands.ts";
 import { listCommands } from "../cli/registry.ts";
 import { isString } from "./contracts/json.ts";
 import { authenticateRequest, type AuthConfig } from "./control-plane/auth.ts";
+import type { CollieJobDispatcher } from "./control-plane/collie-dispatcher.ts";
 import { MasterDjinnRunner, type DjinnProviderFactoryInput } from "./control-plane/djinn-runner.ts";
 import { createControlPlaneNodeHandler } from "./control-plane/http.ts";
 import type { PiModelProvider } from "./worker/pi-runtime.ts";
@@ -150,6 +151,7 @@ export interface StartControlPlaneOptions {
   readonly eventSinkController?: EventSinkController | null;
   readonly coldArchiveDir?: string | null;
   readonly memoryBackend?: DuckDbSqlBackend;
+  readonly collieDispatcher?: CollieJobDispatcher | null;
 }
 
 export interface RunningControlPlane {
@@ -304,11 +306,15 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
     attachRfc6455Socket(socket, workerHub, socketAuth);
   });
 
+  const collieDispatcher = opts.collieDispatcher ?? null;
   const tickTimer = setInterval(() => {
     expireStaleApprovals(store, new Date().toISOString(), (resolved) => {
       workerHub.notifyApprovalResolved(resolved);
     });
     tickDueJobs(store);
+    if (collieDispatcher !== null) {
+      void collieDispatcher.tickDueJobs();
+    }
     workerHub.dispatchQueuedRuns();
     workerHub.pruneStaleWorkers();
   }, opts.tickIntervalMs ?? 15_000);

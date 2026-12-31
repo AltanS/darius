@@ -61,6 +61,7 @@ import {
   type ApprovalUpdatePatch,
   type BeliefRecord,
   type BeliefStatus,
+  type BucketUsageRecord,
   type CandleRecord,
   type ClaudeMdPinRecord,
   type ControlPlaneStore,
@@ -70,12 +71,19 @@ import {
   type EventLineageRecord,
   type HandoffKind,
   type HandoffStatus,
+  type JobExecutor,
+  type JobOnOfflinePolicy,
   type JobRecord,
   type MemoryWatermarkRecord,
   type MilestoneRecord,
   type MilestoneStatus,
   type ModelOverrideRecord,
   type OperatorAuditRecord,
+  type OrderCause,
+  type OrderRecord,
+  type OrderStatus,
+  type OrderUpdatePatch,
+  type PairedDeviceRecord,
   type ProjectBindingRecord,
   type ProposalRecord,
   type ProposalStatus,
@@ -176,7 +184,9 @@ SELECT json_build_object(
     SELECT id, workspace_id, djinn_id, slug, title, trigger_kind, schedule_cron,
            check_command, isolation_override, reads_untrusted_ext, paused,
            blocked_reason, consecutive_same_failures, last_failure_reason, next_due_at,
-           fast_path_pin_json, skill_path, instructions, fixed_allowed_urls
+           fast_path_pin_json, skill_path, instructions, fixed_allowed_urls,
+           executor, on_offline, runner_id, missed_periods,
+           consecutive_equal_failures, last_failure_hash
     FROM jobs ORDER BY created_at ASC
   ) t), '[]'::json),
   'runs', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
@@ -263,6 +273,26 @@ SELECT json_build_object(
   'memory_watermarks', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
     SELECT workspace_id, cold_max_seq, updated_at
     FROM memory_watermarks ORDER BY workspace_id ASC
+  ) t), '[]'::json),
+  'orders', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT order_id, workspace_id, project_id, cause, job_id, runner_id, machine_id,
+           collie_session_id, status, run_epoch, chain_depth, origin_principal,
+           hold_reason, result_summary, created_at, updated_at
+    FROM orders ORDER BY created_at ASC
+  ) t), '[]'::json),
+  'paired_devices', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT device_id, public_key_ed25519_b64, label, revoked_at, created_at
+    FROM paired_devices ORDER BY device_id ASC
+  ) t), '[]'::json),
+  'hill_nonces', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT nonce, ask_id, used_at
+    FROM hill_nonces ORDER BY used_at DESC LIMIT 10000
+  ) t), '[]'::json),
+  'bucket_usage_log', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
+    SELECT id, bucket, machine_id, order_id, started_at
+    FROM bucket_usage_log
+    WHERE started_at > NOW() - INTERVAL '24 hours'
+    ORDER BY id ASC
   ) t), '[]'::json),
   'milestones', COALESCE((SELECT json_agg(row_to_json(t)) FROM (
     SELECT id, workspace_id, number, slug, title, summary, status, owner,
@@ -480,6 +510,38 @@ function asProposalStatus(val: JsonValue | undefined): ProposalStatus {
   return "pending";
 }
 
+function asJobExecutor(val: JsonValue | undefined): JobExecutor {
+  return val === "collie" ? "collie" : "worker";
+}
+
+function asJobOnOffline(val: JsonValue | undefined): JobOnOfflinePolicy {
+  if (val === "queue") return "queue";
+  if (isString(val) && val.startsWith("fallback:") && val.length > "fallback:".length) {
+    return `fallback:${val.slice("fallback:".length)}`;
+  }
+  return "skip";
+}
+
+function asOrderCause(val: JsonValue | undefined): OrderCause {
+  if (val === "djinn_wake" || val === "operator") return val;
+  return "cron_job";
+}
+
+function asOrderStatus(val: JsonValue | undefined): OrderStatus {
+  if (
+    val === "queued" ||
+    val === "running" ||
+    val === "human_held" ||
+    val === "completed" ||
+    val === "failed" ||
+    val === "cancelled" ||
+    val === "skipped_offline"
+  ) {
+    return val;
+  }
+  return "queued";
+}
+
 function asRunBlobKind(val: JsonValue | undefined): RunBlobKind {
   if (val === "git_bundle" || val === "http_cassette" || val === "fast_path_script" || val === "opaque_handle") {
     return val;
@@ -692,6 +754,12 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
         skillPath: nullableStr(row.skill_path),
         instructions: nullableStr(row.instructions),
         fixedAllowedUrls: asStringArray(row.fixed_allowed_urls),
+        executor: asJobExecutor(row.executor),
+        onOffline: asJobOnOffline(row.on_offline),
+        runnerId: nullableStr(row.runner_id),
+        missedPeriods: numOr(row.missed_periods, 0),
+        consecutiveEqualFailures: numOr(row.consecutive_equal_failures, 0),
+        lastFailureHash: nullableStr(row.last_failure_hash),
       });
     }
 
@@ -957,6 +1025,55 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
         workspaceId: strOr(row.workspace_id),
         coldMaxSeq: numOr(row.cold_max_seq, 0),
         updatedAt: strOr(row.updated_at),
+      });
+    }
+
+    for (const row of asRecords(snap.orders)) {
+      this.cache.createOrder({
+        orderId: strOr(row.order_id),
+        workspaceId: strOr(row.workspace_id),
+        projectId: strOr(row.project_id),
+        cause: asOrderCause(row.cause),
+        jobId: nullableStr(row.job_id),
+        runnerId: strOr(row.runner_id),
+        machineId: nullableStr(row.machine_id),
+        collieSessionId: nullableStr(row.collie_session_id),
+        status: asOrderStatus(row.status),
+        runEpoch: numOr(row.run_epoch, 1),
+        chainDepth: numOr(row.chain_depth, 0),
+        originPrincipal: strOr(row.origin_principal),
+        holdReason: nullableStr(row.hold_reason),
+        resultSummary: nullableStr(row.result_summary),
+        createdAt: strOr(row.created_at),
+        updatedAt: strOr(row.updated_at),
+      });
+    }
+
+    for (const row of asRecords(snap.paired_devices)) {
+      this.cache.upsertPairedDevice({
+        deviceId: strOr(row.device_id),
+        publicKeyEd25519B64: strOr(row.public_key_ed25519_b64),
+        label: nullableStr(row.label),
+        revokedAt: nullableStr(row.revoked_at),
+        createdAt: strOr(row.created_at),
+      });
+    }
+
+    for (const row of asRecords(snap.hill_nonces)) {
+      this.cache.hydrateHillNonce({
+        nonce: strOr(row.nonce),
+        askId: strOr(row.ask_id),
+        usedAt: strOr(row.used_at),
+      });
+    }
+
+    for (const row of asRecords(snap.bucket_usage_log)) {
+      this.cache.hydrateBucketUsage({
+        id: numOr(row.id, 0),
+        bucket: strOr(row.bucket),
+        machineId: strOr(row.machine_id),
+        orderId: strOr(row.order_id),
+        startedAt: strOr(row.started_at),
       });
     }
 
@@ -1312,18 +1429,29 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
       job.fixedAllowedUrls !== undefined && job.fixedAllowedUrls.length > 0
         ? sqlTextArray(job.fixedAllowedUrls)
         : "NULL";
+    const executor = job.executor ?? "worker";
+    const onOffline = job.onOffline ?? "skip";
+    const runnerId = job.runnerId ?? null;
+    const missedPeriods = job.missedPeriods ?? 0;
+    const consecutiveEqualFailures = job.consecutiveEqualFailures ?? 0;
+    const lastFailureHash = job.lastFailureHash ?? null;
     this.driver.exec(`
       INSERT INTO jobs (id, workspace_id, djinn_id, slug, title, trigger_kind, schedule_cron, check_command,
                         isolation_override, reads_untrusted_ext, paused, blocked_reason,
                         consecutive_same_failures, last_failure_reason, next_due_at, fast_path_pin_json,
-                        skill_path, instructions, fixed_allowed_urls, updated_at)
+                        skill_path, instructions, fixed_allowed_urls,
+                        executor, on_offline, runner_id, missed_periods,
+                        consecutive_equal_failures, last_failure_hash, updated_at)
       VALUES (${sqlLiteral(job.id)}, ${sqlLiteral(job.workspaceId)}, ${sqlLiteral(job.djinnId)},
               ${sqlLiteral(job.slug)}, ${sqlLiteral(job.title)}, ${sqlLiteral(job.triggerKind)},
               ${sqlLiteral(job.scheduleCron)}, ${sqlLiteral(job.checkCommand)}, ${sqlLiteral(job.isolationOverride)},
               ${sqlLiteral(job.readsUntrustedExt)}, ${sqlLiteral(job.paused)}, ${sqlLiteral(job.blockedReason)},
               ${sqlLiteral(job.consecutiveSameFailures)}, ${sqlLiteral(job.lastFailureReason)},
               ${sqlLiteral(job.nextDueAt)}::TIMESTAMPTZ, ${fastPathSql},
-              ${sqlLiteral(job.skillPath ?? null)}, ${sqlLiteral(job.instructions ?? null)}, ${fixedUrlsSql}, now())
+              ${sqlLiteral(job.skillPath ?? null)}, ${sqlLiteral(job.instructions ?? null)}, ${fixedUrlsSql},
+              ${sqlLiteral(executor)}, ${sqlLiteral(onOffline)}, ${sqlLiteral(runnerId)},
+              ${sqlLiteral(missedPeriods)}, ${sqlLiteral(consecutiveEqualFailures)},
+              ${sqlLiteral(lastFailureHash)}, now())
       ON CONFLICT (id) DO UPDATE SET
         djinn_id = EXCLUDED.djinn_id,
         slug = EXCLUDED.slug,
@@ -1342,6 +1470,12 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
         skill_path = EXCLUDED.skill_path,
         instructions = EXCLUDED.instructions,
         fixed_allowed_urls = EXCLUDED.fixed_allowed_urls,
+        executor = EXCLUDED.executor,
+        on_offline = EXCLUDED.on_offline,
+        runner_id = EXCLUDED.runner_id,
+        missed_periods = EXCLUDED.missed_periods,
+        consecutive_equal_failures = EXCLUDED.consecutive_equal_failures,
+        last_failure_hash = EXCLUDED.last_failure_hash,
         updated_at = now();
     `);
     return this.cache.upsertJob(job);
@@ -2287,6 +2421,149 @@ export class PostgresControlPlaneStore implements ControlPlaneStore {
         updated_at = EXCLUDED.updated_at;
     `);
     return this.cache.advanceMemoryWatermark(workspaceId, safeSeq, updatedAt);
+  }
+
+  createOrder(order: OrderRecord): OrderRecord {
+    this.driver.exec(`
+      INSERT INTO orders (
+        order_id, workspace_id, project_id, cause, job_id, runner_id, machine_id,
+        collie_session_id, status, run_epoch, chain_depth, origin_principal,
+        hold_reason, result_summary, created_at, updated_at
+      )
+      VALUES (
+        ${sqlLiteral(order.orderId)}, ${sqlLiteral(order.workspaceId)}, ${sqlLiteral(order.projectId)},
+        ${sqlLiteral(order.cause)}, ${sqlLiteral(order.jobId)}, ${sqlLiteral(order.runnerId)},
+        ${sqlLiteral(order.machineId)}, ${sqlLiteral(order.collieSessionId)}, ${sqlLiteral(order.status)},
+        ${sqlLiteral(order.runEpoch)}, ${sqlLiteral(order.chainDepth)}, ${sqlLiteral(order.originPrincipal)},
+        ${sqlLiteral(order.holdReason)}, ${sqlLiteral(order.resultSummary)},
+        ${sqlLiteral(order.createdAt)}::TIMESTAMPTZ, ${sqlLiteral(order.updatedAt)}::TIMESTAMPTZ
+      )
+      ON CONFLICT (order_id) DO UPDATE SET
+        machine_id = EXCLUDED.machine_id,
+        collie_session_id = EXCLUDED.collie_session_id,
+        status = EXCLUDED.status,
+        run_epoch = EXCLUDED.run_epoch,
+        hold_reason = EXCLUDED.hold_reason,
+        result_summary = EXCLUDED.result_summary,
+        updated_at = EXCLUDED.updated_at;
+    `);
+    return this.cache.createOrder(order);
+  }
+
+  updateOrder(orderId: string, patch: OrderUpdatePatch): OrderRecord | null {
+    const updated = this.cache.updateOrder(orderId, patch);
+    if (updated === null) return null;
+    this.driver.exec(`
+      UPDATE orders
+      SET machine_id = ${sqlLiteral(updated.machineId)},
+          collie_session_id = ${sqlLiteral(updated.collieSessionId)},
+          status = ${sqlLiteral(updated.status)},
+          run_epoch = ${sqlLiteral(updated.runEpoch)},
+          hold_reason = ${sqlLiteral(updated.holdReason)},
+          result_summary = ${sqlLiteral(updated.resultSummary)},
+          updated_at = ${sqlLiteral(updated.updatedAt)}::TIMESTAMPTZ
+      WHERE order_id = ${sqlLiteral(orderId)};
+    `);
+    return updated;
+  }
+
+  getOrder(orderId: string): OrderRecord | null {
+    return this.cache.getOrder(orderId);
+  }
+
+  listOrders(
+    workspaceId?: string,
+    opts?: { readonly jobId?: string; readonly status?: OrderStatus },
+  ): readonly OrderRecord[] {
+    return this.cache.listOrders(workspaceId, opts);
+  }
+
+  upsertPairedDevice(device: PairedDeviceRecord): PairedDeviceRecord {
+    this.driver.exec(`
+      INSERT INTO paired_devices (device_id, public_key_ed25519_b64, label, revoked_at, created_at)
+      VALUES (${sqlLiteral(device.deviceId)}, ${sqlLiteral(device.publicKeyEd25519B64)},
+              ${sqlLiteral(device.label)}, ${sqlLiteral(device.revokedAt)}::TIMESTAMPTZ,
+              ${sqlLiteral(device.createdAt)}::TIMESTAMPTZ)
+      ON CONFLICT (device_id) DO UPDATE SET
+        public_key_ed25519_b64 = EXCLUDED.public_key_ed25519_b64,
+        label = EXCLUDED.label,
+        revoked_at = EXCLUDED.revoked_at;
+    `);
+    return this.cache.upsertPairedDevice(device);
+  }
+
+  getPairedDevice(deviceId: string): PairedDeviceRecord | null {
+    return this.cache.getPairedDevice(deviceId);
+  }
+
+  listPairedDevices(): readonly PairedDeviceRecord[] {
+    return this.cache.listPairedDevices();
+  }
+
+  revokePairedDevice(deviceId: string, revokedAt: string): PairedDeviceRecord | null {
+    const updated = this.cache.revokePairedDevice(deviceId, revokedAt);
+    if (updated === null) return null;
+    this.driver.exec(`
+      UPDATE paired_devices
+      SET revoked_at = ${sqlLiteral(revokedAt)}::TIMESTAMPTZ
+      WHERE device_id = ${sqlLiteral(deviceId)};
+    `);
+    return updated;
+  }
+
+  consumeHillNonceOnce(nonce: string, askId: string, usedAt: string): boolean {
+    if (nonce.trim().length === 0) return false;
+    const returned = this.driver.queryJsonValue(`
+      INSERT INTO hill_nonces (nonce, ask_id, used_at)
+      VALUES (${sqlLiteral(nonce)}, ${sqlLiteral(askId)}, ${sqlLiteral(usedAt)}::TIMESTAMPTZ)
+      ON CONFLICT (nonce) DO NOTHING
+      RETURNING json_build_object('nonce', nonce)::text;
+    `);
+    if (isJsonRecord(returned)) {
+      if (!isString(returned.nonce)) return false;
+      this.cache.hydrateHillNonce({ nonce, askId, usedAt });
+      return true;
+    }
+    if (returned === false) return false;
+    return this.cache.consumeHillNonceOnce(nonce, askId, usedAt);
+  }
+
+  recordBucketUsage(entry: Omit<BucketUsageRecord, "id">): BucketUsageRecord {
+    const returned = this.driver.queryJsonValue(`
+      INSERT INTO bucket_usage_log (bucket, machine_id, order_id, started_at)
+      VALUES (${sqlLiteral(entry.bucket)}, ${sqlLiteral(entry.machineId)},
+              ${sqlLiteral(entry.orderId)}, ${sqlLiteral(entry.startedAt)}::TIMESTAMPTZ)
+      RETURNING json_build_object('id', id)::text;
+    `);
+    if (isJsonRecord(returned) && isFiniteNumber(returned.id)) {
+      const rec: BucketUsageRecord = {
+        id: returned.id,
+        bucket: entry.bucket,
+        machineId: entry.machineId,
+        orderId: entry.orderId,
+        startedAt: entry.startedAt,
+      };
+      this.cache.hydrateBucketUsage(rec);
+      return rec;
+    }
+    return this.cache.recordBucketUsage(entry);
+  }
+
+  countBucketUsageSince(bucket: string, sinceIso: string): number {
+    const returned = this.driver.queryJsonValue(`
+      SELECT json_build_object('count', COUNT(*)::int)::text
+      FROM bucket_usage_log
+      WHERE bucket = ${sqlLiteral(bucket)}
+        AND started_at >= ${sqlLiteral(sinceIso)}::TIMESTAMPTZ;
+    `);
+    if (isJsonRecord(returned) && isFiniteNumber(returned.count)) {
+      return returned.count;
+    }
+    return this.cache.countBucketUsageSince(bucket, sinceIso);
+  }
+
+  listBucketUsage(bucket?: string): readonly BucketUsageRecord[] {
+    return this.cache.listBucketUsage(bucket);
   }
 
   upsertMilestone(milestone: MilestoneRecord): MilestoneRecord {

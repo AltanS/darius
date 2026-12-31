@@ -175,6 +175,7 @@ export function tickDueJobs(store: ControlPlaneStore, now: Date = new Date()): r
   const queued: RunRecord[] = [];
 
   for (const job of store.listJobs()) {
+    if ((job.executor ?? "worker") === "collie") continue;
     if (job.paused || job.blockedReason !== null) continue;
     if (job.nextDueAt === null) continue;
     const dueMs = Date.parse(job.nextDueAt);

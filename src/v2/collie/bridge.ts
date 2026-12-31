@@ -31,6 +31,7 @@ import type {
   WorkspaceRecord,
 } from "../control-plane/store.ts";
 import type { WorkerHub } from "../control-plane/worker-hub.ts";
+import { verifySignedHillAnswer } from "./hill-auth.ts";
 import type { CollieFormAskAnswer, CollieWireTransport } from "./wire-client.ts";
 
 export interface CollieV2BridgeOptions {
@@ -40,12 +41,23 @@ export interface CollieV2BridgeOptions {
   readonly eventsHub: McpEventsHub;
   readonly workerHub: WorkerHub;
   readonly transport: CollieWireTransport;
+  /** Require paired-device Ed25519 signature + single-use nonce on every Hill answer. */
+  readonly requireSignedHillAnswers?: boolean;
 }
 
 export type HillAnswerOutcome =
   | { readonly ok: true; readonly kind: "candle"; readonly state: string; readonly trustedEventId: string }
   | { readonly ok: true; readonly kind: "approval"; readonly status: "approved" | "denied"; readonly trustedEventId: string }
-  | { readonly ok: false; readonly reason: "unauthorized_device" | "unknown_ask" | "already_resolved" | "invalid_answer" };
+  | {
+      readonly ok: false;
+      readonly reason:
+        | "unauthorized_device"
+        | "unknown_ask"
+        | "already_resolved"
+        | "invalid_answer"
+        | "invalid_signature"
+        | "replayed_nonce";
+    };
 
 export type OperatorSteerOutcome =
   | { readonly ok: true; readonly djinnId: string; readonly messageId: string; readonly deliveredLive: boolean }
@@ -88,6 +100,7 @@ export class CollieV2Bridge {
   private readonly eventsHub: McpEventsHub;
   private readonly workerHub: WorkerHub;
   private readonly transport: CollieWireTransport;
+  private readonly requireSignedHillAnswers: boolean;
   private readonly trackedAsks = new Map<string, TrackedAsk>();
 
   constructor(opts: CollieV2BridgeOptions) {
@@ -97,6 +110,7 @@ export class CollieV2Bridge {
     this.eventsHub = opts.eventsHub;
     this.workerHub = opts.workerHub;
     this.transport = opts.transport;
+    this.requireSignedHillAnswers = opts.requireSignedHillAnswers === true;
 
     this.transport.onFormAskAnswer((answer) => {
       this.handleHillAnswer(answer);
@@ -188,10 +202,32 @@ export class CollieV2Bridge {
     this.transport.dismissFormAsk(askId, reason);
   }
 
-  /** Handle an inbound Hill FormAsk answer with fail-closed auth and first-answer-wins parity. */
+  /** Handle an inbound Hill FormAsk answer with fail-closed auth, Ed25519 device signature verification, and first-answer-wins parity. */
   handleHillAnswer(answer: CollieFormAskAnswer): HillAnswerOutcome {
     if (!this.allowedDevices.has(answer.operatorDevice)) {
       return { ok: false, reason: "unauthorized_device" };
+    }
+    const hasPairedDevice = this.store.getPairedDevice(answer.operatorDevice) !== null;
+    const hasSignatureFields =
+      answer.signatureB64 !== undefined || answer.nonce !== undefined || answer.answerJson !== undefined;
+    if (this.requireSignedHillAnswers || hasPairedDevice || hasSignatureFields) {
+      const answerJson =
+        answer.answerJson ?? JSON.stringify({ optionId: answer.optionId, note: answer.note });
+      const verified = verifySignedHillAnswer(this.store, {
+        deviceId: answer.operatorDevice,
+        askId: answer.askId,
+        answerJson,
+        nonce: answer.nonce ?? "",
+        signatureB64: answer.signatureB64 ?? "",
+        nowIso: answer.answeredAt,
+      });
+      if (!verified.ok) {
+        if (verified.reason === "replayed_nonce") return { ok: false, reason: "replayed_nonce" };
+        if (verified.reason === "unknown_device" || verified.reason === "revoked_device") {
+          return { ok: false, reason: "unauthorized_device" };
+        }
+        return { ok: false, reason: "invalid_signature" };
+      }
     }
     const tracked = this.trackedAsks.get(answer.askId);
     if (tracked === undefined) {
@@ -219,6 +255,7 @@ export class CollieV2Bridge {
         note: answer.note,
         actorId: `collie:${answer.operatorDevice}`,
         isHumanOperator: true,
+        resolvedVia: "collie_hill",
         nowIso: answer.answeredAt,
       });
       this.trackedAsks.delete(answer.askId);
