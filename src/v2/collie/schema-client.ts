@@ -366,8 +366,13 @@ export interface CollieWireV2ClientOptions {
   /** Signed Collie `dispatch` Warrant used for runner, session, warrant, and tree ops. */
   readonly dispatchWarrant: string;
   /**
-   * Optional separate narrow `candle_push` Warrant used exclusively for `asks.post`
-   * and `asks.list` so Hill Candle pushes never carry dispatch privileges.
+   * Optional map of immutable Collie `project_id` (`prj_<16hex>`) -> project-scoped
+   * signed `dispatch` Warrant so multi-workspace hubs obey strict per-project Warrant scope.
+   */
+  readonly dispatchWarrantsByProject?: ReadonlyMap<string, string> | Readonly<Record<string, string>> | null;
+  /**
+   * Optional separate narrow `candle_push` Warrant used exclusively for `asks.post`,
+   * `asks.list`, and `tree.publish` so Hill/Tree ops never carry dispatch privileges.
    */
   readonly candlePushWarrant?: string | null;
   /** Optional custom RPC transport (for tests or Unix socket adapters). */
@@ -535,12 +540,36 @@ export function createCollieWireV2Client(opts: CollieWireV2ClientOptions): Colli
     transport = createHttpCollieRpcTransport(opts.baseUrl, opts.fetchFn ?? fetch);
   }
 
+  const projectWarrants = new Map<string, string>();
+  if (opts.dispatchWarrantsByProject !== undefined && opts.dispatchWarrantsByProject !== null) {
+    const entries =
+      opts.dispatchWarrantsByProject instanceof Map
+        ? Array.from(opts.dispatchWarrantsByProject.entries())
+        : Object.entries(opts.dispatchWarrantsByProject);
+    for (const [projectId, token] of entries) {
+      if (isNonEmptyString(projectId) && isNonEmptyString(token)) {
+        projectWarrants.set(projectId.trim(), token.trim());
+      }
+    }
+  }
+
   const callOp = (
     op: CollieWireOpName,
     warrantScope: CollieWarrantScope,
     params: JsonRecord,
   ): Promise<JsonRecord> => {
-    const warrant = warrantScope === "candle_push" ? candleWarrant : opts.dispatchWarrant;
+    let warrant: string;
+    if (warrantScope === "candle_push") {
+      warrant = candleWarrant;
+    } else {
+      const targetProject = isNonEmptyString(params.projectId)
+        ? params.projectId.trim()
+        : isNonEmptyString(params.project_id)
+          ? params.project_id.trim()
+          : null;
+      const scoped = targetProject !== null ? projectWarrants.get(targetProject) : undefined;
+      warrant = scoped ?? opts.dispatchWarrant;
+    }
     return transport.call({ op, warrant, warrantScope, params });
   };
 

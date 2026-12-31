@@ -264,7 +264,10 @@ test("Collie WS transport authenticates over live /v2/ws, translates ops, answer
     machineId: "minibuch-v2",
   });
   const client = createCollieWireV2Client({
-    dispatchWarrant: "w_dispatch_live_1",
+    dispatchWarrant: "w_dispatch_default",
+    dispatchWarrantsByProject: {
+      prj_fcdcf200fa78d5b9: "w_dispatch_klaracase",
+    },
     candlePushWarrant: "w_candle_live_1",
     transport,
   });
@@ -317,7 +320,7 @@ test("Collie WS transport authenticates over live /v2/ws, translates ops, answer
     assert.deepEqual(verifyRes.scopes, ["dispatch"]);
 
     const runRpc = seenRpcs.find((r) => r.op === "session.run");
-    assert.equal(runRpc?.params.warrant_id, "w_dispatch_live_1");
+    assert.equal(runRpc?.params.warrant_id, "w_dispatch_klaracase");
     const treeRpc = seenRpcs.find((r) => r.op === "tree.publish");
     assert.equal(treeRpc?.params.warrant_id, "w_candle_live_1");
   } finally {

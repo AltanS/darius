@@ -7,6 +7,7 @@
 import { join } from "node:path";
 
 import { errorMessage } from "../runtime.ts";
+import { isNonEmptyString, parseJsonRecord } from "./contracts/json.ts";
 import { createCollieWireV2Client } from "./collie/schema-client.ts";
 import { publishHubTreeScreens } from "./collie/tree-screens.ts";
 import {
@@ -24,10 +25,13 @@ import { MemoryControlPlaneStore, type ControlPlaneStore } from "./control-plane
 import type { S3EventSinkConfig } from "./memory/event-sink.ts";
 import { startControlPlaneServer } from "./server.ts";
 
+export type ProjectWarrantMap = ReadonlyMap<string, string>;
+
 export interface CollieDispatcherEnvConfig {
   readonly baseUrl: string;
   readonly machineId: string;
   readonly dispatchWarrant: string;
+  readonly dispatchWarrantsByProject: ProjectWarrantMap;
   readonly candlePushWarrant: string | null;
   readonly deviceKey: CollieDeviceKeyBundle | null;
   readonly deviceId: string | null;
@@ -136,6 +140,26 @@ function parseS3EventSinkEnv(
   };
 }
 
+function parseProjectWarrantsJson(raw: string): ProjectWarrantMap {
+  const out = new Map<string, string>();
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return out;
+  const jsonText = trimmed.startsWith("{")
+    ? trimmed
+    : Buffer.from(trimmed, "base64").toString("utf8").trim();
+  const parsed = parseJsonRecord(jsonText);
+  if (!parsed.ok) {
+    throw new Error("COLLIE_PROJECT_DISPATCH_WARRANTS_JSON must be a JSON object mapping project_id -> warrant_id");
+  }
+  for (const [k, v] of Object.entries(parsed.value)) {
+    if (!isNonEmptyString(v) || k.trim().length === 0) {
+      throw new Error(`COLLIE_PROJECT_DISPATCH_WARRANTS_JSON has invalid entry for '${k}'`);
+    }
+    out.set(k.trim(), v.trim());
+  }
+  return out;
+}
+
 function parseCollieDispatchEnv(
   env: Readonly<Record<string, string | undefined>>,
 ): CollieDispatcherEnvConfig | null {
@@ -144,9 +168,16 @@ function parseCollieDispatchEnv(
 
   resolveCollieEndpoints(baseUrl);
 
-  const dispatchWarrant = env.COLLIE_DISPATCH_WARRANT?.trim() ?? "";
+  const dispatchWarrantsByProject = parseProjectWarrantsJson(
+    env.COLLIE_PROJECT_DISPATCH_WARRANTS_JSON ?? "",
+  );
+  const rawDefaultWarrant = env.COLLIE_DISPATCH_WARRANT?.trim() ?? "";
+  const firstScopedWarrant = dispatchWarrantsByProject.values().next().value ?? "";
+  const dispatchWarrant = rawDefaultWarrant.length > 0 ? rawDefaultWarrant : firstScopedWarrant;
   if (dispatchWarrant.length === 0) {
-    throw new Error("COLLIE_DISPATCH_WARRANT is required when COLLIE_BASE_URL is set");
+    throw new Error(
+      "COLLIE_DISPATCH_WARRANT or COLLIE_PROJECT_DISPATCH_WARRANTS_JSON is required when COLLIE_BASE_URL is set",
+    );
   }
   const rawCandleWarrant = env.COLLIE_CANDLE_WARRANT?.trim() ?? "";
   const candlePushWarrant = rawCandleWarrant.length > 0 ? rawCandleWarrant : null;
@@ -182,6 +213,7 @@ function parseCollieDispatchEnv(
     baseUrl,
     machineId,
     dispatchWarrant,
+    dispatchWarrantsByProject,
     candlePushWarrant,
     deviceKey,
     deviceId: deviceKey?.deviceId ?? deviceId,
@@ -320,6 +352,7 @@ async function runMain(): Promise<void> {
     });
     collieClient = createCollieWireV2Client({
       dispatchWarrant: c.dispatchWarrant,
+      dispatchWarrantsByProject: c.dispatchWarrantsByProject,
       candlePushWarrant: c.candlePushWarrant,
       transport: collieWsTransport,
     });
