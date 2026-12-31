@@ -39,6 +39,7 @@ import {
   spawnTaskDjinn,
   transitionDjinnStatus,
 } from "./djinn-engine.ts";
+import { checkWorkspaceSpendCaps } from "./djinn-harness.ts";
 import type { McpEventsHub } from "./mcp-events-hub.ts";
 import {
   parseModelProvider,
@@ -696,24 +697,27 @@ export class MasterDjinnRunner {
       nowIso,
     });
 
-    // 1. Enforce daily spend cap before running.
-    if (ws !== null && ws.dailySpendCap !== null) {
-      const spentToday = computeWorkspaceSpendToday(store, ws.id, nowIso);
-      if (spentToday >= ws.dailySpendCap) {
-        const reply = `Daily spend cap reached ($${spentToday.toFixed(4)} / $${ws.dailySpendCap.toFixed(2)}). Raise the workspace cap or wait for tomorrow's UTC reset.`;
-        transitionDjinnStatus(store, djinn.id, "waiting_human", nowIso);
-        this.persistReply({
-          djinn,
-          runId: null,
-          body: reply,
-          model: null,
-          costUsd: 0,
-          toolsUsed: [],
-          sourceEventIds: history.sourceEventIds,
-          nowIso,
-        });
-        return { ok: false, djinnId: djinn.id, runId: null, reply, model: null, costUsd: 0, toolsUsed: [] };
-      }
+    // 1. Enforce daily and monthly spend caps before running.
+    const capCheck = checkWorkspaceSpendCaps(store, {
+      workspaceId: djinn.workspaceId,
+      nowIso,
+      lightCapCandle: true,
+    });
+    if (!capCheck.allowed) {
+      const reply = `${capCheck.error}. Raise the workspace cap or wait for the next UTC reset.`;
+      transitionDjinnStatus(store, djinn.id, "waiting_human", nowIso);
+      const replyEvId = this.persistReply({
+        djinn,
+        runId: null,
+        body: reply,
+        model: null,
+        costUsd: 0,
+        toolsUsed: [],
+        sourceEventIds: history.sourceEventIds,
+        nowIso,
+      });
+      store.appendWakeEmittedEvents(wakeRead.wakeId, [replyEvId]);
+      return { ok: false, djinnId: djinn.id, runId: null, reply, model: null, costUsd: 0, toolsUsed: [] };
     }
 
     // 2. Resolve model via Option A (fail closed and light Candle on missing key).

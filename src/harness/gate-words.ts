@@ -35,6 +35,8 @@ import { UsageError } from "../core/model.ts";
  * so a new command must be added here in the same change.
  */
 export const DARIUS_COMMANDS: ReadonlySet<string> = new Set([
+  "acp",
+  "admin",
   "box",
   "candle",
   "collie",
@@ -85,7 +87,7 @@ export const DARIUS_COMMANDS: ReadonlySet<string> = new Set([
 ]);
 
 /** The commands whose verb (the second positional) must be a literal word as well. */
-const VERB_COMMANDS: ReadonlySet<string> = new Set(["run", "ritual", "collie", "watch", "login", "key", "memory", "v2", "vault"]);
+const VERB_COMMANDS: ReadonlySet<string> = new Set(["admin", "run", "ritual", "collie", "watch", "login", "key", "memory", "v2", "vault"]);
 /** A literal command or verb word. */
 const PLAIN_WORD = /^[a-z][a-z0-9-]*$/u;
 

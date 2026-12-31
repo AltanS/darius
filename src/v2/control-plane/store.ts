@@ -35,6 +35,7 @@ export interface WorkspaceRecord {
   readonly iconKind: "emoji" | "icon" | "image" | null;
   readonly iconValue: string | null;
   readonly dailySpendCap: number | null;
+  readonly monthlyBudgetUsd?: number | null;
   readonly createdAt: string;
 }
 

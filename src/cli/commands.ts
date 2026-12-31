@@ -12,6 +12,8 @@
  */
 
 import { register, type Command } from "./registry.ts";
+import { acpCommand } from "./acp.ts";
+import { adminCommand } from "./admin.ts";
 import { boxCommand } from "./box.ts";
 import { dueCommand } from "./due.ts";
 import { emailCommand } from "./email.ts";
@@ -60,6 +62,8 @@ import { watchCommand } from "./watch.ts";
 import { workCommand } from "./work.ts";
 
 const COMMANDS: readonly Command[] = [
+  acpCommand,
+  adminCommand,
   boxCommand,
   dueCommand,
   emailCommand,

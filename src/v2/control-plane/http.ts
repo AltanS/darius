@@ -47,10 +47,8 @@ import { applyCandleAction, lightCandle } from "./candles.ts";
 import { computeApprovalPayloadHash } from "./causal-kernel.ts";
 import { checkCrossSiteRequest, type CsrfAuthKind } from "./csrf.ts";
 import { enqueueDjinnMessage, ensureWorkspaceMasterDjinn, spawnTaskDjinn } from "./djinn-engine.ts";
-import {
-  computeWorkspaceSpendToday,
-  type DjinnProviderFactoryInput,
-} from "./djinn-runner.ts";
+import { checkWorkspaceSpendCaps } from "./djinn-harness.ts";
+import type { DjinnProviderFactoryInput } from "./djinn-runner.ts";
 import type { McpEventsHub } from "./mcp-events-hub.ts";
 import { ProviderModelCatalogCache } from "./model-catalog.ts";
 import {
@@ -3430,12 +3428,13 @@ async function dispatchControlPlaneRequest(
     }
 
     const nowIso = new Date().toISOString();
-    const ws = deps.store.getWorkspace(rec.workspaceId);
-    if (ws !== null && ws.dailySpendCap !== null) {
-      const spentToday = computeWorkspaceSpendToday(deps.store, ws.id, nowIso);
-      if (spentToday >= ws.dailySpendCap) {
-        return jsonError(402, `workspace dailySpendCap reached ($${spentToday.toFixed(4)} >= $${ws.dailySpendCap.toFixed(2)})`);
-      }
+    const spendCheck = checkWorkspaceSpendCaps(deps.store, {
+      workspaceId: rec.workspaceId,
+      nowIso,
+      lightCapCandle: true,
+    });
+    if (!spendCheck.allowed) {
+      return jsonError(402, spendCheck.error);
     }
 
     const requested = isNonEmptyString(rec.requestedModel) ? rec.requestedModel : "balanced";
