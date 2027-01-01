@@ -838,6 +838,7 @@ export async function dispatchCollieJob(
 /** Scheduled tick driver for `executor === 'collie'` jobs (leaves `worker` jobs untouched for `tickDueJobs`). */
 export class CollieJobDispatcher {
   private readonly deps: CollieDispatcherDeps;
+  private ticking = false;
 
   constructor(deps: CollieDispatcherDeps) {
     this.deps = deps;
@@ -850,22 +851,56 @@ export class CollieJobDispatcher {
 
   /** Find all due active jobs with `executor === 'collie'`, dispatch each, and re-arm its next cron slot. */
   async tickDueJobs(now: Date = new Date()): Promise<readonly { readonly jobId: string; readonly result: CollieDispatchOutcome }[]> {
+    if (this.ticking) return [];
+    this.ticking = true;
     const nowMs = now.getTime();
+    const nowIso = now.toISOString();
     const results: { readonly jobId: string; readonly result: CollieDispatchOutcome }[] = [];
 
-    for (const job of this.deps.store.listJobs()) {
-      if ((job.executor ?? "worker") !== "collie") continue;
-      if (job.paused || job.blockedReason !== null) continue;
-      if (job.nextDueAt === null) continue;
-      const dueMs = Date.parse(job.nextDueAt);
-      if (Number.isNaN(dueMs) || dueMs > nowMs) continue;
+    try {
+      for (const job of this.deps.store.listJobs()) {
+        if ((job.executor ?? "worker") !== "collie") continue;
+        if (job.paused || job.blockedReason !== null) continue;
+        if (job.nextDueAt === null) continue;
+        const dueMs = Date.parse(job.nextDueAt);
+        if (Number.isNaN(dueMs) || dueMs > nowMs) continue;
 
-      const result = await dispatchCollieJob(this.deps, job, now);
-      results.push({ jobId: job.id, result });
-
-      const refreshed = this.deps.store.getJob(job.id) ?? job;
-      const nextDueAt = refreshed.scheduleCron !== null ? computeNextCronDueAt(refreshed.scheduleCron, now) : null;
-      this.deps.store.upsertJob({ ...refreshed, nextDueAt });
+        let result: CollieDispatchOutcome;
+        try {
+          result = await dispatchCollieJob(this.deps, job, now);
+        } catch (cause) {
+          const reason = cause instanceof Error ? cause.message : String(cause);
+          const binding = this.deps.store.getProjectBinding(job.workspaceId);
+          const projectId = binding?.projectId ?? job.workspaceId;
+          const failedOrder = this.deps.store.createOrder(
+            makeOrder({
+              workspaceId: job.workspaceId,
+              projectId,
+              jobId: job.id,
+              runnerId: job.runnerId ?? "default",
+              machineId: null,
+              status: "failed",
+              resultSummary: reason,
+              nowIso,
+            }),
+          );
+          const blockRes = await recordStepFailureAndCheckBlock(this.deps, projectId, job, reason, nowIso);
+          result = {
+            outcome: "failed",
+            step: blockRes.blockedNow ? 4 : 3,
+            order: failedOrder,
+            blockedNow: blockRes.blockedNow,
+            candle: blockRes.candle,
+          };
+        } finally {
+          const refreshed = this.deps.store.getJob(job.id) ?? job;
+          const nextDueAt = refreshed.scheduleCron !== null ? computeNextCronDueAt(refreshed.scheduleCron, now) : null;
+          this.deps.store.upsertJob({ ...refreshed, nextDueAt });
+        }
+        results.push({ jobId: job.id, result });
+      }
+    } finally {
+      this.ticking = false;
     }
 
     return results;

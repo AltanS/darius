@@ -313,7 +313,14 @@ export async function startControlPlaneServer(opts: StartControlPlaneOptions): P
     });
     tickDueJobs(store);
     if (collieDispatcher !== null) {
-      void collieDispatcher.tickDueJobs();
+      void collieDispatcher.tickDueJobs().catch((cause) => {
+        console.error(
+          JSON.stringify({
+            event: "darius.v2.collie_tick_error",
+            error: cause instanceof Error ? cause.message : String(cause),
+          }),
+        );
+      });
     }
     workerHub.dispatchQueuedRuns();
     workerHub.pruneStaleWorkers();

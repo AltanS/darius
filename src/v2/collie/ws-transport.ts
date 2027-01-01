@@ -366,6 +366,8 @@ export function translateDariusCallToLiveWire(req: CollieWireV2RpcCall): Transla
       liveParams.sandbox = p.sandboxMode === "bwrap_net_proxy" ? "bwrap_egress" : p.sandboxMode;
     }
     if (isNonEmptyString(p.machineId)) liveParams.machine = p.machineId;
+    if (isNonEmptyString(p.cwd)) liveParams.cwd = p.cwd;
+    if (isBoolean(p.worktree)) liveParams.worktree = p.worktree;
     if (isNonEmptyString(p.prompt)) {
       liveParams.briefing = p.prompt;
     } else if (isNonEmptyString(p.command)) {

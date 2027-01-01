@@ -178,6 +178,8 @@ export interface SessionRunRequest {
   readonly command?: string;
   readonly scriptPath?: string;
   readonly prompt?: string;
+  readonly cwd?: string;
+  readonly worktree?: boolean;
   readonly runEpoch?: number;
   readonly chainDepth?: number;
   readonly idempotencyKey?: string;
@@ -621,6 +623,8 @@ export function createCollieWireV2Client(opts: CollieWireV2ClientOptions): Colli
       if (params.command !== undefined) payload.command = params.command;
       if (params.scriptPath !== undefined) payload.scriptPath = params.scriptPath;
       if (params.prompt !== undefined) payload.prompt = params.prompt;
+      if (params.cwd !== undefined) payload.cwd = params.cwd;
+      if (params.worktree !== undefined) payload.worktree = params.worktree;
       if (params.runEpoch !== undefined) payload.runEpoch = params.runEpoch;
       if (params.chainDepth !== undefined) payload.chainDepth = params.chainDepth;
       if (params.idempotencyKey !== undefined) payload.idempotencyKey = params.idempotencyKey;

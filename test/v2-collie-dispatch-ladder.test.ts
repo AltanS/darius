@@ -886,3 +886,93 @@ test("paired-device Ed25519 Hill answer verification enforces signatures, reject
   assert.equal(pgStore.countBucketUsageSince("claude-pro", "2026-12-30T09:30:00.000Z"), 1);
   assert.ok(pgSql.some((s) => s.includes("ON CONFLICT (nonce) DO NOTHING")));
 });
+
+test("CollieJobDispatcher.tickDueJobs blocks re-entrancy, catches RPC errors, advances nextDueAt, and blocks on 3rd equal error", async () => {
+  const store = new MemoryControlPlaneStore();
+  seedBoundWorkspace(store, "ws_klaracase", "prj_fcdcf200fa78d5b9");
+  const job = store.upsertJob(
+    makeCollieJob({
+      id: "job_tick_guard",
+      slug: "tick-guard",
+      scheduleCron: "0 * * * *",
+      nextDueAt: "2026-12-30T10:00:00.000Z",
+      runnerId: "agy",
+    }),
+  );
+
+  const slowWaiters: (() => void)[] = [];
+  const enteredWaiters: (() => void)[] = [];
+  const enteredFirstRun = new Promise<void>((resolve) => {
+    enteredWaiters.push(resolve);
+  });
+  let sessionRunCount = 0;
+  const transport: CollieWireV2RpcTransport = {
+    async call(req: CollieWireV2RpcCall): Promise<JsonRecord> {
+      if (req.op === "runners.list") {
+        return {
+          ok: true,
+          runners: [
+            {
+              runnerId: "agy",
+              machineId: "minibuch-v2",
+              harness: "agy",
+              status: "ready",
+              online: true,
+              sandboxMode: "bwrap_egress",
+              bucket: "google",
+              bucketPerHour: 10,
+              loginCommand: null,
+              isFallbackApi: false,
+            },
+          ],
+        };
+      }
+      if (req.op === "session.run") {
+        sessionRunCount += 1;
+        if (sessionRunCount === 1) {
+          for (const notify of enteredWaiters) notify();
+          await new Promise<void>((resolve) => {
+            slowWaiters.push(resolve);
+          });
+        }
+        throw new Error("Collie Wire v2 invalid_input: sandbox='bwrap' requires worktree");
+      }
+      return { ok: true, askId: "ask_1", deduplicated: false };
+    },
+  };
+
+  const client = createCollieWireV2Client({
+    dispatchWarrant: "w_dispatch_1",
+    candlePushWarrant: "w_candle_1",
+    transport,
+  });
+  const dispatcher = new CollieJobDispatcher({ store, collieClient: client });
+
+  // Fire two overlapping ticks: the second MUST be ignored while the first is in flight.
+  const t1 = new Date("2026-12-30T10:00:05.000Z");
+  const firstTick = dispatcher.tickDueJobs(t1);
+  await enteredFirstRun;
+  const overlappingTick = await dispatcher.tickDueJobs(t1);
+  assert.equal(overlappingTick.length, 0);
+  for (const w of slowWaiters) w();
+  const res1 = await firstTick;
+  assert.equal(sessionRunCount, 1);
+  assert.equal(res1.length, 1);
+  assert.equal(res1[0]?.result.outcome, "failed");
+
+  const after1 = store.getJob(job.id);
+  assert.ok(after1 !== null);
+  assert.equal(after1.consecutiveEqualFailures, 1);
+  assert.equal(after1.nextDueAt, "2026-12-30T11:00:00.000Z");
+
+  // 2nd and 3rd scheduled failures block the job and light a deduplicated Candle.
+  const res2 = await dispatcher.tickDueJobs(new Date("2026-12-30T11:00:05.000Z"));
+  assert.equal(res2[0]?.result.outcome, "failed");
+  const res3 = await dispatcher.tickDueJobs(new Date("2026-12-30T12:00:05.000Z"));
+  assert.equal(res3[0]?.result.outcome, "failed");
+  if (res3[0]?.result.outcome === "failed") {
+    assert.equal(res3[0].result.blockedNow, true);
+  }
+  const after3 = store.getJob(job.id);
+  assert.ok(after3?.blockedReason !== null);
+});

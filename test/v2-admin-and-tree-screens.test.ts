@@ -14,6 +14,7 @@ import {
 import {
   buildHubTreeScreens,
   publishHubTreeScreens,
+  toCollieTrickTree,
 } from "../src/v2/collie/tree-screens.ts";
 import { isJsonRecord, isString, type JsonRecord } from "../src/v2/contracts/json.ts";
 import { decryptVaultSecret } from "../src/v2/control-plane/auth.ts";
@@ -349,5 +350,49 @@ describe("Spec 06 Foundations: `darius admin` SSH CLI, Hub Tree Screens, and Cut
     assert.equal(existsSync(resolve(process.cwd(), "src/v2/worker")), true);
     assert.equal(existsSync(resolve(process.cwd(), "src/v2/web")), true);
     assert.equal(existsSync(resolve(process.cwd(), "src/v2/console")), true);
+  });
+
+  it("emits strictly lowercase Collie Tree IDs, strips dangerous chars, and stays under 256 KiB with 1,200 milestones", () => {
+    const store = new MemoryControlPlaneStore();
+    const { wsId } = seedAdminStore(store);
+    const nowIso = "2026-12-30T12:00:00.000Z";
+
+    for (let i = 1; i <= 1200; i += 1) {
+      const status = i <= 650 ? "archived" : i <= 850 ? "complete" : i <= 1050 ? "in_progress" : "not_started";
+      store.upsertMilestone({
+        id: `ms:WS_UPPER:M${String(i)}-MixedCase-Slug`,
+        workspaceId: wsId,
+        number: i,
+        slug: `m${String(i)}-slug`,
+        title: `Milestone\u202E #${String(i)}\u0007 Title`,
+        summary: "Summary",
+        status,
+        owner: null,
+        targetDate: null,
+        readmeMd: "# M",
+        lastWorkAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+    }
+
+    const bundle = buildHubTreeScreens(store, { nowIso });
+    const validIdRe = /^[a-z][a-z0-9:_-]{0,63}$/u;
+    for (const screen of [bundle.jobs, bundle.tracker, bundle.spend]) {
+      const tree = toCollieTrickTree(screen);
+      const serialized = JSON.stringify(tree);
+      assert.ok(Buffer.byteLength(serialized, "utf8") < 256 * 1024, `${screen.ref} exceeded 256 KiB`);
+      assert.ok(validIdRe.test(tree.id), `invalid root id: ${tree.id}`);
+      const seen = new Set<string>([tree.id]);
+      for (const kid of tree.kids ?? []) {
+        assert.ok(validIdRe.test(kid.id), `invalid child id: ${kid.id}`);
+        assert.equal(seen.has(kid.id), false, `duplicate child id: ${kid.id}`);
+        seen.add(kid.id);
+        assert.equal(kid.text?.includes("\u202E") ?? false, false);
+        assert.equal(kid.text?.includes("\u0007") ?? false, false);
+      }
+    }
+    assert.ok(bundle.tracker.summary.includes("1200 milestones"));
+    assert.ok((bundle.tracker.nodes[0]?.children?.length ?? 0) <= 16);
   });
 });

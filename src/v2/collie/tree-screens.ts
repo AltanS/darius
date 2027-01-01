@@ -39,6 +39,21 @@ export interface HubTreeScreenBundle {
 }
 
 const ONE_HOUR_MS = 60 * 60 * 1_000;
+const MAX_TRACKER_MILESTONES_PER_WORKSPACE = 15;
+const MAX_TRICK_TREE_BYTES = 192 * 1024;
+const DANGEROUS_INVISIBLE_RE = /[\u061C\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/gu;
+
+function sanitizeTreeText(raw: string): string {
+  const withoutInvisible = raw.replaceAll(DANGEROUS_INVISIBLE_RE, "");
+  let out = "";
+  for (const ch of withoutInvisible) {
+    const cp = ch.codePointAt(0) ?? 0;
+    const isForbiddenControl =
+      (cp >= 0x00 && cp <= 0x1f && cp !== 0x09 && cp !== 0x0a && cp !== 0x0d) || cp === 0x7f;
+    out += isForbiddenControl ? " " : ch;
+  }
+  return out;
+}
 
 /** Build the `jobs`, `tracker`, and `spend` Collie Tree API screen documents from ControlPlaneStore. */
 export function buildHubTreeScreens(
@@ -105,7 +120,13 @@ export function buildHubTreeScreens(
     const milestones = store.listMilestones(ws.id).toSorted((a, b) => a.number - b.number);
     const litCandles = store.listCandles(ws.id).filter((c) => c.state === "lit");
     totalMilestones += milestones.length;
-    const children: TreeScreenNode[] = milestones.map((ms) => {
+
+    let activeCount = 0;
+    let completeCount = 0;
+    let archivedCount = 0;
+    const activeEntries: { readonly statusRank: number; readonly number: number; readonly node: TreeScreenNode }[] = [];
+
+    for (const ms of milestones) {
       const specs = store.listSpecs(ms.id);
       let msVerified = 0;
       let msTotal = 0;
@@ -116,19 +137,46 @@ export function buildHubTreeScreens(
       }
       totalVerifiedChecks += msVerified;
       totalChecks += msTotal;
-      return {
-        id: `ms:${ms.id}`,
-        label: `M${String(ms.number)} ${ms.title}`,
-        status: ms.status,
-        meta: `${String(specs.length)} specs, ${String(msVerified)}/${String(msTotal)} checks verified`,
-      };
-    });
+
+      if (ms.status === "archived") {
+        archivedCount += 1;
+        continue;
+      }
+      if (ms.status === "complete") {
+        completeCount += 1;
+        continue;
+      }
+      activeCount += 1;
+      activeEntries.push({
+        statusRank: ms.status === "in_progress" ? 0 : 1,
+        number: ms.number,
+        node: {
+          id: `ms:${ms.id}`,
+          label: `M${String(ms.number)} ${ms.title}`,
+          status: ms.status,
+          meta: `${String(specs.length)} specs, ${String(msVerified)}/${String(msTotal)} checks verified`,
+        },
+      });
+    }
+
+    activeEntries.sort((a, b) => a.statusRank - b.statusRank || b.number - a.number);
+    const shown = activeEntries.slice(0, MAX_TRACKER_MILESTONES_PER_WORKSPACE).map((e) => e.node);
+    const omittedActive = Math.max(0, activeEntries.length - shown.length);
+    if (omittedActive > 0) {
+      shown.push({
+        id: `more:${ws.id}`,
+        label: `+${String(omittedActive)} more active milestone(s)`,
+        status: "summary",
+        meta: `${String(completeCount)} complete, ${String(archivedCount)} archived`,
+      });
+    }
+
     trackerNodes.push({
       id: `ws:${ws.id}`,
       label: `${ws.displayName} (${ws.slug})`,
       status: litCandles.length > 0 ? "attention" : "ok",
-      meta: `${String(milestones.length)} milestones, ${String(litCandles.length)} lit candles`,
-      children,
+      meta: `${String(milestones.length)} milestones (${String(activeCount)} active, ${String(completeCount)} complete, ${String(archivedCount)} archived), ${String(litCandles.length)} lit candles`,
+      children: shown,
     });
   }
 
@@ -195,8 +243,11 @@ export function buildHubTreeScreens(
 }
 
 function safeTreeId(prefix: string, raw: string, index: number): string {
-  const cleaned = raw.replaceAll(/[^A-Za-z0-9_]/gu, "_").slice(0, 40);
-  return `${prefix}_${cleaned}_${String(index)}`;
+  const safePrefix = prefix.toLowerCase().replaceAll(/[^a-z0-9_]/gu, "_");
+  const suffix = `_${String(index)}`;
+  const maxBody = Math.max(1, 64 - safePrefix.length - 1 - suffix.length);
+  const cleaned = raw.toLowerCase().replaceAll(/[^a-z0-9_]/gu, "_").slice(0, maxBody);
+  return `${safePrefix}_${cleaned}${suffix}`;
 }
 
 /** Convert a `HubTreeScreenDocument` into a Trick-safe Collie `TreeNode` (`card` + `para` kids). */
@@ -205,25 +256,39 @@ export function toCollieTrickTree(screen: HubTreeScreenDocument): CollieTrickTre
     {
       kind: "para",
       id: safeTreeId("par_sum", screen.screen, 0),
-      text: `${screen.title}: ${screen.summary}`,
+      text: sanitizeTreeText(`${screen.title}: ${screen.summary}`),
     },
   ];
+  let approxBytes = 256;
+  let truncated = false;
   let idx = 1;
+  const pushPara = (prefix: string, rawId: string, text: string): boolean => {
+    const cleanText = sanitizeTreeText(text);
+    const id = safeTreeId(prefix, rawId, idx);
+    const entryBytes = Buffer.byteLength(cleanText, "utf8") + id.length + 48;
+    if (approxBytes + entryBytes > MAX_TRICK_TREE_BYTES) {
+      truncated = true;
+      return false;
+    }
+    approxBytes += entryBytes;
+    kids.push({ kind: "para", id, text: cleanText });
+    idx += 1;
+    return true;
+  };
+
   for (const node of screen.nodes) {
+    if (!pushPara("par_row", node.id, `[${node.status}] ${node.label} (${node.meta})`)) break;
+    for (const child of node.children ?? []) {
+      if (!pushPara("par_sub", child.id, `  - [${child.status}] ${child.label} (${child.meta})`)) break;
+    }
+    if (truncated) break;
+  }
+  if (truncated) {
     kids.push({
       kind: "para",
-      id: safeTreeId("par_row", node.id, idx),
-      text: `[${node.status}] ${node.label} (${node.meta})`,
+      id: safeTreeId("par_trunc", screen.screen, idx),
+      text: "(truncated to stay within Collie Tree size budget)",
     });
-    idx += 1;
-    for (const child of node.children ?? []) {
-      kids.push({
-        kind: "para",
-        id: safeTreeId("par_sub", child.id, idx),
-        text: `  - [${child.status}] ${child.label} (${child.meta})`,
-      });
-      idx += 1;
-    }
   }
   return {
     kind: "card",
