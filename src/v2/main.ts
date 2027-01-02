@@ -197,7 +197,7 @@ function parseCollieDispatchEnv(
     throw new Error("COLLIE_DEVICE_KEY_JSON or COLLIE_AUTH_TOKEN is required when COLLIE_BASE_URL is set");
   }
 
-  const machineId = env.COLLIE_MACHINE_ID?.trim() || "minibuch-v2";
+  const machineId = env.COLLIE_MACHINE_ID?.trim() || "collie-v2";
   const rawHubProjectId = env.COLLIE_HUB_PROJECT_ID?.trim() ?? "";
   const hubProjectId = rawHubProjectId.length > 0 ? rawHubProjectId : null;
 

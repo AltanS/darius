@@ -2,6 +2,22 @@
 
 All notable changes to darius. SemVer; see CLAUDE.md, "Versioning".
 
+## [0.181.0] - 2027-01-02
+
+Unified Collie v2 + Darius Hub architecture (M118): 4-layer Djinn memory, live Collie Wire v2 WebSocket dispatch, stateless `darius acp`, Hub Tree screens, and SSH break-glass `darius admin`.
+
+### Added
+
+- **4-layer Djinn memory engine (`sql/v2/010_m118_memory_and_leases.sql`, `src/v2/memory/`).** Added pre-insert secret scrubbing (including encoded vault secrets), 3-level non-malleable `origin_trust`, permanent `event_lineage` and `wake_reads`, bi-temporal `beliefs` with `current_beliefs` view, recursive causal quarantine with displaced-belief restoration, SHA-256 `CLAUDE.md` pinning, durable Postgres `project_wake_leases`, locked-down hybrid DuckDB hot/cold queries, and `darius memory purge`.
+- **Collie Wire v2 dispatch and Ed25519 Hill auth (`sql/v2/011_m118_orders_and_collie_dispatch.sql`, `src/v2/collie/`, `src/v2/control-plane/collie-dispatcher.ts`).** Added typed Wire v2 client (`12` ops), live `/v2/ws` Ed25519 challenge-response transport with per-project `dispatch` Warrants and separate narrow `post_candle` Warrants, `POST /v2/collie/hill-answer` signature + single-use nonce verification, 4-step dispatch ladder, fleet-wide `bucket_usage_log` budgets, and `on_offline` policies.
+- **Per-Project Djinn harness, Global Front Desk, and stateless `darius acp` (`src/v2/control-plane/djinn-harness.ts`, `src/v2/control-plane/front-desk.ts`, `src/v2/collie/darius-acp.ts`, `src/cli/acp.ts`).** Added bounded 12-tool harness with trust-split wake coalescing, monthly spend caps, Human Hold/Steer `run_epoch` guards, read-only tainted Global Front Desk, and stateless ACP brain adapter (`darius acp --project <prj_16hex>`).
+- **Hub Tree screens and SSH break-glass CLI (`src/v2/collie/tree-screens.ts`, `src/cli/admin.ts`).** Added Trick-safe Hub screens (`tree/jobs`, `tree/tracker`, `tree/spend`) published to Collie and `darius admin` (`answer-candle`, stdin `set-key`, `pause-all-jobs`, `resume-all-jobs`, `set-spend-cap`, `reissue-warrant`).
+- **3-step adoption docs and parity checklist (`docs/v2/collie-hub-setup.md`, `docs/v2/m118-cutover-parity.md`).** Documented standalone Collie, Cron + net-none checks, and Darius Hub setup alongside the cutover parity matrix.
+
+### Changed
+
+- **Control Plane startup (`src/v2/main.ts`, `src/v2/contracts/env-spec.ts`).** Wired optional fail-closed `COLLIE_*` dispatch and Hub Tree publishing config directly into `main.ts` and documented all 10 variables in `DARIUS_V2_ENV_SPECS`.
+
 ## [0.180.0] - 2026-12-23
 
 Public documentation overhaul and code-generated `schemaVersion: 1` reference exporter for Darius v2.

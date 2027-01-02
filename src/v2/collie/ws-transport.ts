@@ -543,7 +543,7 @@ export function createCollieWsRpcTransport(
   if (deviceKey === null && bearerToken === null) {
     throw new Error("Collie WS transport requires either deviceKey (Ed25519) or bearerToken");
   }
-  const defaultMachineId = isNonEmptyString(opts.machineId) ? opts.machineId.trim() : "minibuch-v2";
+  const defaultMachineId = isNonEmptyString(opts.machineId) ? opts.machineId.trim() : "collie-v2";
   const clientName = isNonEmptyString(opts.clientName) ? opts.clientName.trim() : "darius-hub";
   const clientVersion = isNonEmptyString(opts.clientVersion) ? opts.clientVersion.trim() : "2.0.0";
   const connectTimeoutMs = opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
